@@ -580,6 +580,7 @@ def test_paper_portfolio_clears_expired_mark_without_a_new_tick() -> None:
     clock = [datetime.now(UTC)]
     window._paper_session._now_provider = lambda: clock[0]
     ticket = window.product_selector.paper_ticket
+    window.product_selector.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     window.product_selector.set_selected_product(_cash_product_for_ui())
     window.product_selector.set_live_quote(_quote_for_ui())
     clock[0] = datetime.now(UTC) + timedelta(seconds=5)
@@ -636,6 +637,7 @@ def test_main_window_routes_approved_ticket_to_local_paper_views() -> None:
     assert app is not None
     window = MainWindow()
     ticket = window.product_selector.paper_ticket
+    window.product_selector.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     window.product_selector.set_selected_product(_cash_product_for_ui())
     window.product_selector.set_live_quote(_quote_for_ui())
     ticket.absolute_levels.setChecked(True)
@@ -664,6 +666,7 @@ def test_main_window_controls_selected_position_inside_local_paper_session() -> 
     assert app is not None
     window = MainWindow()
     ticket = window.product_selector.paper_ticket
+    window.product_selector.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     window.product_selector.set_selected_product(_cash_product_for_ui())
     window.product_selector.set_live_quote(_quote_for_ui())
     ticket.absolute_levels.setChecked(True)
@@ -709,6 +712,7 @@ def test_main_window_saves_and_restores_paper_only_on_explicit_actions(tmp_path)
     assert database_path.exists() is False
 
     ticket = source.product_selector.paper_ticket
+    source.product_selector.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     source.product_selector.set_selected_product(_cash_product_for_ui())
     source.product_selector.set_live_quote(_quote_for_ui())
     ticket.absolute_levels.setChecked(True)

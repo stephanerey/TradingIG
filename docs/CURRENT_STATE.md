@@ -1,7 +1,7 @@
 # CURRENT_STATE.md — TradingIG
 
 ## Dernière mise à jour
-- Date : 2026-11-06
+- Date : 2026-11-14
 - Auteur : Codex / humain
 
 ## Résumé court
@@ -19,6 +19,32 @@ Application desktop PyQt5 existante, conservée et reprise sans reconstruction. 
   sont terminés localement, sans commit.
 
 ## Tranche active
+- Le périmètre d'implémentation demandé par le prompt consolidé R10 est désormais
+  couvert jusqu'aux fondations R10-07 et dashboard prévues à ce stade. Les ordres
+  conditionnels logiciels et les clôtures partielles sont inclus dans le checkpoint
+  local ; une restauration ne recrée jamais une observation de marché fugitive.
+  Le contexte macro/IA est conservé point-in-time avec modèle, version, sources et
+  validité, sans corps d'article, afin que les replays ne puissent pas consommer une
+  information future. Les expériences ont une identité déterministe et des statuts
+  gouvernés : l'ex-post reste hypothèse et `OOS_VALIDATED` exige plusieurs partitions
+  chronologiques positives. Les vues V2 exposent qualité de données, expériences,
+  propositions, transitions et corrélations. La campagne hors ligne passe avec
+  803 tests unitaires au total (778 dans la suite large et 25 dans le harnais
+  GUI/stream Windows isolé), le replay/intégration passe,
+  et `ruff check src tests` est vert. La pertinence financière, les parcours GUI
+  longs et les hypothèses de fill restent à valider humainement ; AUTO et toute
+  exécution broker LIVE demeurent désactivés.
+- Première passe R10 implémentée, en attente de validation humaine groupée : une
+  ouverture en Simulation exige désormais une preuve de prix immuable et fraîche,
+  liée au produit, au compte pseudonymisé et à l'environnement exacts. Les bougies
+  M1 clôturées sont persistées dans SQLite par périmètre strict puis rechargées de
+  façon bornée au redémarrage. Le journal technique distingue évaluations,
+  indisponibilités, échecs et rétablissements sans répéter indéfiniment le même état.
+  L'audit R10-02 confirme les contrats versionnés et future-blind des quatre moteurs
+  existants ; le profil scanner demeure explicitement non validé pour AUTO. Aucun
+  ordre IG ni chemin d'exécution LIVE/AUTO n'a été ajouté. La campagne unitaire
+  élargie passe avec 759 tests ; le teardown PyQt/Lightstreamer Windows du fichier
+  `test_gui_v2_selected_market_stream.py` reste isolé de la campagne monolithique.
 - Le moteur technique écrit désormais chaque évaluation de stratégie et chaque échec explicite
   dans le journal SQLite append-only existant, avec bougies closes, indicateurs, niveaux,
   décisions et provenance. Le compte IG est pseudonymisé dans la base. Une commande dédiée

@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
+from trading_ig_assistant.app.projections.research_diagnostics import ResearchExperimentVM
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
@@ -18,6 +19,7 @@ class HistoryPage(QtWidgets.QWidget):
         self._snapshot: DashboardVM | None = None
         self._paper_history: PaperHistoryVM | None = None
         self._optimization: OptimizationReviewVM | None = None
+        self._research: tuple[ResearchExperimentVM, ...] = ()
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -76,6 +78,17 @@ class HistoryPage(QtWidgets.QWidget):
         self.optimization_table.horizontalHeader().setStretchLastSection(True)
         optimization_layout.addWidget(self.optimization_table, stretch=1)
         self.tabs.addTab(optimization_panel, "")
+        strategy_lab_panel = QtWidgets.QWidget()
+        strategy_lab_layout = QtWidgets.QVBoxLayout(strategy_lab_panel)
+        self.strategy_lab_summary = QtWidgets.QLabel()
+        self.strategy_lab_summary.setWordWrap(True)
+        strategy_lab_layout.addWidget(self.strategy_lab_summary)
+        self.strategy_lab_table = QtWidgets.QTableWidget(0, 10)
+        self.strategy_lab_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.strategy_lab_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.strategy_lab_table.horizontalHeader().setStretchLastSection(True)
+        strategy_lab_layout.addWidget(self.strategy_lab_table, stretch=1)
+        self.tabs.addTab(strategy_lab_panel, "")
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -100,6 +113,10 @@ class HistoryPage(QtWidgets.QWidget):
     def set_optimization(self, snapshot: OptimizationReviewVM) -> None:
         self._optimization = snapshot
         self._refresh_optimization()
+
+    def set_research(self, snapshots: tuple[ResearchExperimentVM, ...]) -> None:
+        self._research = snapshots
+        self._refresh_research()
 
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.history"))
@@ -146,9 +163,24 @@ class HistoryPage(QtWidgets.QWidget):
                 self._language.text("optimization.value"),
             )
         )
+        self.strategy_lab_table.setHorizontalHeaderLabels(
+            (
+                "Expérience",
+                "Stratégie",
+                "Dataset",
+                "Rejeu",
+                "Partition",
+                "Statut",
+                "Trades",
+                "Esp. R",
+                "PF",
+                "DD / incertitudes",
+            )
+        )
         self._refresh()
         self._refresh_journal()
         self._refresh_optimization()
+        self._refresh_research()
 
     def _refresh(self) -> None:
         snapshot = self._snapshot
@@ -268,6 +300,37 @@ class HistoryPage(QtWidgets.QWidget):
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
                 self.optimization_table.setItem(
+                    row,
+                    column,
+                    QtWidgets.QTableWidgetItem(value),
+                )
+
+    def _refresh_research(self) -> None:
+        self.strategy_lab_summary.setText(
+            f"{len(self._research)} résultat(s) reproductible(s), en lecture seule. "
+            "La promotion d'un candidat exige une validation hors échantillon explicite."
+        )
+        self.strategy_lab_table.setRowCount(len(self._research))
+        for row, snapshot in enumerate(self._research):
+            values = (
+                snapshot.experiment_id,
+                snapshot.strategy_id,
+                snapshot.dataset_version,
+                snapshot.replay_mode,
+                snapshot.partition_label,
+                snapshot.candidate_status,
+                str(snapshot.trade_count),
+                format(snapshot.expectancy_r, "f"),
+                (
+                    format(snapshot.profit_factor, "f")
+                    if snapshot.profit_factor is not None
+                    else "N/A"
+                ),
+                f"{snapshot.max_drawdown} · "
+                f"{', '.join(snapshot.uncertainty_codes) or 'aucune'}",
+            )
+            for column, value in enumerate(values):
+                self.strategy_lab_table.setItem(
                     row,
                     column,
                     QtWidgets.QTableWidgetItem(value),

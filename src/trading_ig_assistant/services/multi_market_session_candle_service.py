@@ -1,4 +1,4 @@
-"""Route session-only M1 updates to explicitly bound Scanner markets."""
+"""Route canonical M1 updates to explicitly bound Scanner markets."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class BoundSessionCandleSeries:
 
 
 class MultiMarketSessionCandleService:
-    """Keep independent in-memory series; never read REST history or persisted candle caches."""
+    """Keep independent series and optionally reload exact-scope closed M1 from SQLite."""
 
     def __init__(
         self,

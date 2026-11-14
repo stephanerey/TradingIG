@@ -10,7 +10,15 @@ from trading_ig_assistant.domain.market_data import (
     ChartCandleUpdate,
     ChartPriceBasis,
     PriceSeries,
+    opaque_ig_account_ref,
 )
+from trading_ig_assistant.domain.market_history import MarketDataIssueKind
+from trading_ig_assistant.persistence.repositories import (
+    MarketCandleRepository,
+    MarketCandleScope,
+    MarketDataEventRepository,
+)
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.candle_history_service import CandleHistoryService
 
 
@@ -86,6 +94,237 @@ def test_session_m1_accumulates_and_reprojects_timeframes_without_disk(
     assert len(hourly.candles) == 1
     assert hourly.candles[0].close == Decimal("124.6")
     assert list(tmp_path.rglob("*.jsonl")) == []
+
+
+def test_session_m1_reprojects_a_complete_h4_without_temporal_fill(tmp_path: Path) -> None:
+    service = CandleHistoryService(cache_root_provider=lambda: tmp_path)
+    start = datetime(2026, 11, 5, 8, 0, tzinfo=UTC)
+    for index in range(240):
+        value = Decimal("100") + index
+        service.apply_session_m1_update(
+            environment=IGEnvironment.LIVE,
+            account_id="ACC-H4",
+            selected_product_epic="PRODUCT",
+            chart_source_epic="SOURCE",
+            resolution_seconds=60,
+            price_basis=ChartPriceBasis.MID,
+            chart_update=ChartCandleUpdate(
+                epic="SOURCE",
+                interval="1MINUTE",
+                timestamp_ms=int((start + timedelta(minutes=index)).timestamp() * 1000),
+                end_of_candle=True,
+                raw={
+                    "BID_OPEN": str(value),
+                    "BID_HIGH": str(value + 1),
+                    "BID_LOW": str(value - 1),
+                    "BID_CLOSE": str(value + Decimal("0.5")),
+                    "OFR_OPEN": str(value + Decimal("0.2")),
+                    "OFR_HIGH": str(value + Decimal("1.2")),
+                    "OFR_LOW": str(value - Decimal("0.8")),
+                    "OFR_CLOSE": str(value + Decimal("0.7")),
+                },
+            ),
+        )
+
+    h4 = service.session_series(
+        environment=IGEnvironment.LIVE,
+        account_id="ACC-H4",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=14400,
+        price_basis=ChartPriceBasis.MID,
+    )
+
+    assert len(h4.candles) == 1
+    assert h4.candles[0].timestamp == start
+    assert h4.candles[0].open == Decimal("100.1")
+    assert h4.candles[0].close == Decimal("339.6")
+
+
+def test_closed_session_m1_history_reloads_from_sqlite_after_restart(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    service = CandleHistoryService(market_candle_repository=repository)
+    start = datetime(2026, 11, 14, 8, 0, tzinfo=UTC)
+    for index in range(3):
+        value = Decimal("100") + index
+        service.apply_session_m1_update(
+            environment=IGEnvironment.LIVE,
+            account_id="ACC-LIVE",
+            selected_product_epic="PRODUCT",
+            chart_source_epic="SOURCE",
+            resolution_seconds=60,
+            price_basis=ChartPriceBasis.BID,
+            chart_update=ChartCandleUpdate(
+                epic="SOURCE",
+                interval="1MINUTE",
+                timestamp_ms=int((start + timedelta(minutes=index)).timestamp() * 1000),
+                end_of_candle=True,
+                raw={
+                    "BID_OPEN": str(value),
+                    "BID_HIGH": str(value + 1),
+                    "BID_LOW": str(value - 1),
+                    "BID_CLOSE": str(value + Decimal("0.5")),
+                    "OFR_OPEN": str(value + Decimal("0.2")),
+                    "OFR_HIGH": str(value + Decimal("1.2")),
+                    "OFR_LOW": str(value - Decimal("0.8")),
+                    "OFR_CLOSE": str(value + Decimal("0.7")),
+                },
+            ),
+        )
+
+    restarted = CandleHistoryService(market_candle_repository=repository)
+    restored = restarted.session_series(
+        environment=IGEnvironment.LIVE,
+        account_id="ACC-LIVE",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+    )
+    wrong_account = restarted.session_series(
+        environment=IGEnvironment.LIVE,
+        account_id="OTHER-ACCOUNT",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+    )
+
+    assert len(restored.candles) == 3
+    assert restored.candles[-1].close == Decimal("102.5")
+    assert restored.sources == (CandleSource.CACHE,)
+    assert wrong_account.candles == ()
+
+
+def test_closed_session_m1_records_one_idempotent_unknown_gap(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    candle_repository = MarketCandleRepository(store)
+    event_repository = MarketDataEventRepository(store)
+    observed_at = datetime(2026, 11, 14, 8, 4, tzinfo=UTC)
+    service = CandleHistoryService(
+        market_candle_repository=candle_repository,
+        market_data_event_repository=event_repository,
+        now_provider=lambda: observed_at,
+    )
+    start = datetime(2026, 11, 14, 8, 0, tzinfo=UTC)
+    for minute in (0, 3):
+        value = Decimal("100") + minute
+        service.apply_session_m1_update(
+            environment=IGEnvironment.LIVE,
+            account_id="ACC-LIVE",
+            selected_product_epic="PRODUCT",
+            chart_source_epic="SOURCE",
+            resolution_seconds=60,
+            price_basis=ChartPriceBasis.BID,
+            chart_update=ChartCandleUpdate(
+                epic="SOURCE",
+                interval="1MINUTE",
+                timestamp_ms=int((start + timedelta(minutes=minute)).timestamp() * 1000),
+                end_of_candle=True,
+                raw={
+                    "BID_OPEN": str(value),
+                    "BID_HIGH": str(value + 1),
+                    "BID_LOW": str(value - 1),
+                    "BID_CLOSE": str(value + Decimal("0.5")),
+                },
+            ),
+        )
+
+    scope = MarketCandleScope(
+        environment="live",
+        account_ref=opaque_ig_account_ref("ACC-LIVE"),
+        source_epic="SOURCE",
+        price_basis=ChartPriceBasis.BID,
+        resolution_seconds=60,
+    )
+    events = event_repository.list_for_scope(scope)
+
+    assert len(events) == 1
+    assert events[0].issue_kind is MarketDataIssueKind.UNKNOWN_GAP
+    assert events[0].starts_at_utc == start + timedelta(minutes=1)
+    assert events[0].ends_at_utc == start + timedelta(minutes=2)
+    assert events[0].reason_code == "NO_ATTESTED_SESSION_CALENDAR"
+
+
+def test_unclosed_session_m1_candle_is_not_persisted(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    service = CandleHistoryService(market_candle_repository=repository)
+    service.apply_session_m1_update(
+        environment=IGEnvironment.DEMO,
+        account_id="ACC-DEMO",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+        chart_update=ChartCandleUpdate(
+            epic="SOURCE",
+            interval="1MINUTE",
+            timestamp_ms=int(datetime(2026, 11, 14, 8, 0, tzinfo=UTC).timestamp() * 1000),
+            end_of_candle=False,
+            raw={
+                "BID_OPEN": "100",
+                "BID_HIGH": "101",
+                "BID_LOW": "99",
+                "BID_CLOSE": "100.5",
+            },
+        ),
+    )
+
+    restarted = CandleHistoryService(market_candle_repository=repository)
+    restored = restarted.session_series(
+        environment=IGEnvironment.DEMO,
+        account_id="ACC-DEMO",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+    )
+    assert restored.candles == ()
+
+
+def test_closed_session_m1_without_account_is_not_persisted(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    service = CandleHistoryService(market_candle_repository=repository)
+    service.apply_session_m1_update(
+        environment=IGEnvironment.DEMO,
+        account_id="",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+        chart_update=ChartCandleUpdate(
+            epic="SOURCE",
+            interval="1MINUTE",
+            timestamp_ms=int(
+                datetime(2026, 11, 14, 8, 0, tzinfo=UTC).timestamp() * 1000
+            ),
+            end_of_candle=True,
+            raw={
+                "BID_OPEN": "100",
+                "BID_HIGH": "101",
+                "BID_LOW": "99",
+                "BID_CLOSE": "100.5",
+            },
+        ),
+    )
+
+    restarted = CandleHistoryService(market_candle_repository=repository)
+    restored = restarted.session_series(
+        environment=IGEnvironment.DEMO,
+        account_id="ACC-DEMO",
+        selected_product_epic="PRODUCT",
+        chart_source_epic="SOURCE",
+        resolution_seconds=60,
+        price_basis=ChartPriceBasis.BID,
+    )
+    assert restored.candles == ()
 
 
 def test_session_m1_revision_and_price_basis_are_preserved_in_memory(tmp_path: Path) -> None:

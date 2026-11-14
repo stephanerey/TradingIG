@@ -83,6 +83,9 @@ class PaperPosition:
     closing_fee: Decimal | None = None
     realized_pnl: Decimal | None = None
     exit_reason: PaperExitReason | None = None
+    original_quantity: Decimal | None = None
+    partial_realized_pnl: Decimal = Decimal("0")
+    partial_closing_fee: Decimal = Decimal("0")
 
     def __post_init__(self) -> None:
         required = (
@@ -98,6 +101,10 @@ class PaperPosition:
             raise ValueError("paper position identifiers and provenance are required")
         if self.quantity <= 0 or self.entry_price <= 0:
             raise ValueError("paper position quantity and entry must be positive")
+        if self.original_quantity is not None and self.original_quantity < self.quantity:
+            raise ValueError("paper original quantity cannot be below remaining quantity")
+        if self.partial_closing_fee < 0:
+            raise ValueError("paper partial closing fee must not be negative")
         if self.opening_fee < 0 or self.entry_slippage < 0:
             raise ValueError("paper position fee and slippage must not be negative")
         for timestamp in (self.opened_at_utc, self.closed_at_utc):
@@ -117,3 +124,9 @@ class PaperPosition:
             raise ValueError("paper close price must be positive")
         if self.closing_fee is not None and self.closing_fee < 0:
             raise ValueError("paper closing fee must not be negative")
+
+    @property
+    def initial_quantity(self) -> Decimal:
+        """Quantity initially opened, including portions already closed locally."""
+
+        return self.original_quantity or self.quantity

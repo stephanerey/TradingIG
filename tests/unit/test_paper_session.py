@@ -6,11 +6,25 @@ from decimal import Decimal
 import pytest
 
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus, OrderDirection
-from trading_ig_assistant.domain.market_data import Quote
+from trading_ig_assistant.domain.market_data import (
+    PriceEvidence,
+    Quote,
+    QuoteIdentity,
+    opaque_ig_account_ref,
+)
+from trading_ig_assistant.domain.pending_orders import (
+    PendingGate,
+    PendingObservation,
+    PendingOrderState,
+    PendingTriggerType,
+    SoftwarePendingOrder,
+)
 from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuote
 from trading_ig_assistant.domain.risk import (
     AccountRiskState,
     PortfolioRiskSnapshot,
+    RiskDecision,
+    RiskDecisionStatus,
     RiskSettingsLayer,
 )
 from trading_ig_assistant.persistence.paper_session_codec import (
@@ -33,6 +47,7 @@ def _submission(
     *,
     observed_at: datetime = NOW,
     target: str = "105",
+    quantity: str = "1",
 ) -> PaperTicketSubmission:
     quote = PaperQuote(
         product_id="PAPER.EUR.ONE",
@@ -53,7 +68,7 @@ def _submission(
         quote=quote,
         underlying_id="PAPER.EUR.ONE",
         direction=OrderDirection.BUY,
-        quantity=Decimal("1"),
+        quantity=Decimal(quantity),
         stop=Decimal("95"),
         target=Decimal(target),
         knockout=None,
@@ -79,11 +94,33 @@ def _submission(
         risk_settings=resolve_risk_settings(),
         quote=quote,
         assumptions=assumptions,
+        price_evidence=PriceEvidence(
+            identity=QuoteIdentity(
+                product_epic=quote.product_id,
+                source_epic=quote.product_id,
+                environment="DEMO",
+                account_ref=opaque_ig_account_ref("PAPER-SESSION-TEST-ACCOUNT"),
+                product_type="cash_or_dfb",
+                currency=quote.currency,
+                price_scale=0,
+                rights=("price:bid", "price:ask", "use:simulation-only"),
+            ),
+            bid=quote.bid,
+            ask=quote.ask,
+            mid=(quote.bid + quote.ask) / Decimal("2"),
+            market_timestamp_utc=observed_at,
+            received_at_utc=observed_at,
+            source="ig-lightstreamer",
+            fresh_until_utc=observed_at + timedelta(seconds=30),
+            market_state="TRADEABLE",
+            delayed=False,
+            provenance=("fixture:paper-session",),
+        ),
     )
 
 
 def test_paper_session_records_one_idempotent_local_submission() -> None:
-    session = PaperSessionService()
+    session = PaperSessionService(now_provider=lambda: NOW)
     submission = _submission()
 
     first = session.submit(submission)
@@ -100,8 +137,34 @@ def test_paper_session_records_one_idempotent_local_submission() -> None:
     assert len(session.open_exposures()) == 1
 
 
+def test_paper_session_rejects_quote_that_differs_from_immutable_evidence() -> None:
+    session = PaperSessionService(now_provider=lambda: NOW)
+    submission = _submission()
+    mismatched_quote = replace(submission.quote, ask=Decimal("102"))
+
+    with pytest.raises(ValueError, match="submitted bid/ask"):
+        session.submit(replace(submission, quote=mismatched_quote))
+
+
+def test_paper_session_rejects_evidence_without_simulation_rights() -> None:
+    session = PaperSessionService(now_provider=lambda: NOW)
+    submission = _submission()
+    evidence = submission.price_evidence
+    assert evidence is not None
+    restricted_identity = replace(evidence.identity, rights=("price:bid", "price:ask"))
+
+    with pytest.raises(ValueError, match="rights do not allow simulation"):
+        session.submit(
+            replace(
+                submission,
+                price_evidence=replace(evidence, identity=restricted_identity),
+            )
+        )
+
+
 def test_paper_session_quote_closes_target_and_allows_next_opening() -> None:
-    session = PaperSessionService()
+    clock = [NOW]
+    session = PaperSessionService(now_provider=lambda: clock[0])
     session.submit(_submission())
 
     results = session.process_market_quote(
@@ -121,6 +184,7 @@ def test_paper_session_quote_closes_target_and_allows_next_opening() -> None:
     assert closed.net_pnl == closed.position.realized_pnl
     assert session.events()[-1].event_type == "PAPER_POSITION_CLOSED"
 
+    clock[0] = NOW + timedelta(minutes=2)
     second = session.submit(
         _submission(
             "GUI-PAPER-2",
@@ -134,7 +198,7 @@ def test_paper_session_quote_closes_target_and_allows_next_opening() -> None:
 def test_delayed_quote_cannot_trigger_or_manually_close_paper_position() -> None:
     clock = [NOW + timedelta(minutes=1)]
     session = PaperSessionService(now_provider=lambda: clock[0])
-    opened = session.submit(_submission())
+    opened = session.submit(_submission(observed_at=clock[0]))
     position_id = opened.outcome.execution_result.broker_reference or ""
     results = session.process_market_quote(
         Quote(
@@ -164,7 +228,7 @@ def test_delayed_quote_cannot_trigger_or_manually_close_paper_position() -> None
 
 def test_paper_session_audits_stop_tightening_and_manual_close() -> None:
     session = PaperSessionService(now_provider=lambda: NOW + timedelta(minutes=1))
-    opened = session.submit(_submission())
+    opened = session.submit(_submission(observed_at=NOW + timedelta(minutes=1)))
     position_id = opened.outcome.execution_result.broker_reference or ""
 
     widened = session.move_stop(position_id, Decimal("94"))
@@ -194,8 +258,57 @@ def test_paper_session_audits_stop_tightening_and_manual_close() -> None:
     assert session.events()[-1].event_type == "PAPER_POSITION_CLOSED"
 
 
+def test_paper_partial_close_is_persistent_and_final_pnl_includes_all_fees() -> None:
+    clock = [NOW]
+    session = PaperSessionService(now_provider=lambda: clock[0])
+    opened = session.submit(_submission(quantity="2"))
+    position_id = opened.outcome.execution_result.broker_reference or ""
+    clock[0] = NOW + timedelta(seconds=10)
+    session.process_market_quote(
+        Quote(epic="PAPER.EUR.ONE", bid=103, offer=104, market_state="TRADEABLE"),
+        observed_at_utc=clock[0],
+    )
+
+    partial = session.close_position_partial(position_id, Decimal("0.5"))
+
+    assert partial.status is ExecutionStatus.CONFIRMED
+    snapshot = session.position_snapshots()[0]
+    assert snapshot.position.quantity == Decimal("1.5")
+    assert snapshot.position.initial_quantity == Decimal("2")
+    assert snapshot.position.partial_realized_pnl == Decimal("0.80")
+    assert session.events()[-1].event_type == "PAPER_POSITION_PARTIALLY_CLOSED"
+
+    restored = PaperSessionService.from_checkpoint_state(
+        decode_paper_session_state(
+            json.loads(json.dumps(encode_paper_session_state(session.checkpoint_state())))
+        ),
+        now_provider=lambda: clock[0],
+    )
+    assert restored.position_snapshots()[0].position.quantity == Decimal("1.5")
+    final = restored.close_position(position_id)
+    assert final.status is ExecutionStatus.CONFIRMED
+    closed = restored.position_snapshots()[0].position
+    assert closed.realized_pnl == Decimal("3.2")
+    assert closed.closing_fee == Decimal("0.20")
+
+
+def test_paper_partial_close_rejects_zero_or_full_quantity() -> None:
+    session = PaperSessionService(now_provider=lambda: NOW)
+    opened = session.submit(_submission(quantity="2"))
+    position_id = opened.outcome.execution_result.broker_reference or ""
+
+    assert (
+        session.close_position_partial(position_id, Decimal("0")).message
+        == "INVALID_PARTIAL_QUANTITY"
+    )
+    assert (
+        session.close_position_partial(position_id, Decimal("2")).message
+        == "INVALID_PARTIAL_QUANTITY"
+    )
+
+
 def test_paper_session_ignores_untracked_market_quote() -> None:
-    session = PaperSessionService()
+    session = PaperSessionService(now_provider=lambda: NOW)
 
     results = session.process_market_quote(
         Quote(epic="OTHER", bid=1.0, offer=2.0, market_state="TRADEABLE"),
@@ -243,7 +356,7 @@ def test_connection_invalidation_cannot_close_at_previous_session_price() -> Non
 
 
 def test_paper_session_reuses_the_exact_preview_risk_settings() -> None:
-    session = PaperSessionService()
+    session = PaperSessionService(now_provider=lambda: NOW)
     submission = _submission()
     conservative = replace(
         submission,
@@ -262,15 +375,16 @@ def test_paper_session_reuses_the_exact_preview_risk_settings() -> None:
 
 def test_paper_session_checkpoint_round_trip_restores_open_risk_and_can_close() -> None:
     session = PaperSessionService(now_provider=lambda: NOW + timedelta(minutes=1))
-    opened = session.submit(_submission())
+    opened = session.submit(_submission(observed_at=NOW + timedelta(minutes=1)))
     position_id = opened.outcome.execution_result.broker_reference or ""
     session.move_stop(position_id, Decimal("100"))
 
     payload = encode_paper_session_state(session.checkpoint_state())
     transported = json.loads(json.dumps(payload))
+    restored_clock = [NOW + timedelta(minutes=2)]
     restored = PaperSessionService.from_checkpoint_state(
         decode_paper_session_state(transported),
-        now_provider=lambda: NOW + timedelta(minutes=2),
+        now_provider=lambda: restored_clock[0],
     )
 
     assert restored.session_id == session.session_id
@@ -286,6 +400,7 @@ def test_paper_session_checkpoint_round_trip_restores_open_risk_and_can_close() 
     closed = restored.close_position(position_id)
     assert closed.status is ExecutionStatus.CONFIRMED
     assert restored.open_exposures() == ()
+    restored_clock[0] = NOW + timedelta(minutes=3)
     second = restored.submit(
         _submission(
             "GUI-PAPER-AFTER-RESTORE",
@@ -297,7 +412,7 @@ def test_paper_session_checkpoint_round_trip_restores_open_risk_and_can_close() 
 
 
 def test_paper_checkpoint_uses_decimal_text_and_rejects_unknown_format() -> None:
-    session = PaperSessionService()
+    session = PaperSessionService(now_provider=lambda: NOW)
     session.submit(_submission())
     payload = encode_paper_session_state(session.checkpoint_state())
 
@@ -306,3 +421,50 @@ def test_paper_checkpoint_uses_decimal_text_and_rejects_unknown_format() -> None
     payload["format_version"] = 2
     with pytest.raises(ValueError, match="Unsupported"):
         decode_paper_session_state(payload)
+
+
+def test_pending_order_state_survives_checkpoint_and_rechecks_condition() -> None:
+    session = PaperSessionService(now_provider=lambda: NOW)
+    intent = _submission().ticket.intent
+    pending = SoftwarePendingOrder(
+        pending_id="PENDING-CHECKPOINT-1",
+        intent=intent,
+        trigger_type=PendingTriggerType.CANDLE_CLOSE_ABOVE,
+        trigger_level=Decimal("102"),
+        trigger_zone=None,
+        tolerance=Decimal("0"),
+        hold_seconds=0,
+        expires_at_utc=NOW + timedelta(minutes=10),
+        confirmation_required=True,
+    )
+    session.add_pending_order(pending)
+    session.arm_pending_order(pending.pending_id, NOW)
+
+    restored = PaperSessionService.from_checkpoint_state(
+        decode_paper_session_state(
+            json.loads(json.dumps(encode_paper_session_state(session.checkpoint_state())))
+        ),
+        now_provider=lambda: NOW + timedelta(minutes=1),
+    )
+
+    assert restored.pending_orders()[0].state is PendingOrderState.ARMED
+    observation = PendingObservation(
+        observed_at_utc=NOW + timedelta(minutes=1),
+        price=Decimal("103"),
+        high=Decimal("104"),
+        low=Decimal("101"),
+        close=Decimal("103"),
+        candle_closed=True,
+        data_fresh=True,
+        market_open=True,
+        product_supported=True,
+        macro_allows_entry=True,
+    )
+    result = restored.evaluate_pending_order(
+        pending.pending_id,
+        observation,
+        PendingGate(RiskDecision(status=RiskDecisionStatus.APPROVED)),
+    )
+
+    assert result.order.state is PendingOrderState.AWAITING_CONFIRMATION
+    assert restored.events()[-1].event_type == "PENDING_STATE_CHANGED"

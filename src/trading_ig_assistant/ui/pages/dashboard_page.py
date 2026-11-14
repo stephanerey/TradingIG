@@ -10,6 +10,7 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.app.projections.common import Amount
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
+from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
 from trading_ig_assistant.domain.journal import PnlPeriod
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
@@ -21,6 +22,7 @@ class DashboardPage(QtWidgets.QWidget):
         self._language = language
         self._snapshot: DashboardVM | None = None
         self._optimization: OptimizationReviewVM | None = None
+        self._research: ResearchDashboardVM | None = None
         self._kpis: dict[str, _KpiCard] = {}
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -129,9 +131,30 @@ class DashboardPage(QtWidgets.QWidget):
         self.ai_evidence.horizontalHeader().setStretchLastSection(True)
         ai_layout.addWidget(self.ai_evidence, stretch=1)
 
+        self.simulation_monitoring = QtWidgets.QWidget()
+        monitoring_layout = QtWidgets.QVBoxLayout(self.simulation_monitoring)
+        self.monitoring_summary = QtWidgets.QLabel()
+        self.monitoring_summary.setWordWrap(True)
+        monitoring_layout.addWidget(self.monitoring_summary)
+        monitoring_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.proposal_table = QtWidgets.QTableWidget(0, 7)
+        self.position_review_table = QtWidgets.QTableWidget(0, 5)
+        self.decision_table = QtWidgets.QTableWidget(0, 5)
+        for table in (
+            self.proposal_table,
+            self.position_review_table,
+            self.decision_table,
+        ):
+            table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+            table.horizontalHeader().setStretchLastSection(True)
+            monitoring_splitter.addWidget(table)
+        monitoring_layout.addWidget(monitoring_splitter, stretch=1)
+
         self.tabs.addTab(self.overview, "")
         self.tabs.addTab(self.performance, "")
         self.tabs.addTab(self.ai_improvement, "")
+        self.tabs.addTab(self.simulation_monitoring, "")
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -144,11 +167,25 @@ class DashboardPage(QtWidgets.QWidget):
         self._optimization = snapshot
         self._refresh_optimization()
 
+    def set_research_snapshot(self, snapshot: ResearchDashboardVM) -> None:
+        self._research = snapshot
+        self._refresh_research()
+
     def retranslate_ui(self) -> None:
         self.title_label.setText(self._language.text("nav.dashboard"))
         self.tabs.setTabText(0, self._language.text("tab.overview"))
         self.tabs.setTabText(1, self._language.text("tab.performance"))
         self.tabs.setTabText(2, self._language.text("tab.ai_improvement"))
+        self.tabs.setTabText(3, self._language.text("tab.simulation_monitoring"))
+        self.proposal_table.setHorizontalHeaderLabels(
+            ("Proposition", "Produit", "Stratégie", "État", "Mise à jour", "Expiration", "Raisons")
+        )
+        self.position_review_table.setHorizontalHeaderLabels(
+            ("Position", "Proposition", "Produit", "État", "Observée à")
+        )
+        self.decision_table.setHorizontalHeaderLabels(
+            ("Décision", "Proposition", "État", "Horodatage", "Raisons")
+        )
         self.ai_evidence.setHorizontalHeaderLabels(
             (
                 self._language.text("optimization.evidence"),
@@ -188,6 +225,7 @@ class DashboardPage(QtWidgets.QWidget):
         )
         self._refresh_values()
         self._refresh_optimization()
+        self._refresh_research()
 
     def _refresh_values(self) -> None:
         snapshot = self._snapshot
@@ -281,6 +319,71 @@ class DashboardPage(QtWidgets.QWidget):
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
                 self.ai_evidence.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+
+    def _refresh_research(self) -> None:
+        snapshot = self._research
+        if snapshot is None:
+            self.monitoring_summary.setText(
+                "Aucune proposition simulée attestée. Aucun ordre IG n'est envoyé depuis cet écran."
+            )
+            for table in (
+                self.proposal_table,
+                self.position_review_table,
+                self.decision_table,
+            ):
+                table.setRowCount(0)
+            return
+        self.monitoring_summary.setText(
+            f"{len(snapshot.proposals)} proposition(s) · {len(snapshot.positions)} position(s) "
+            f"à suivre · {len(snapshot.decisions)} décision(s) récente(s) · SIMULATION UNIQUEMENT"
+        )
+        self.proposal_table.setRowCount(len(snapshot.proposals))
+        for row, item in enumerate(snapshot.proposals):
+            values = (
+                item.proposal_id,
+                item.instrument_id,
+                item.strategy_id,
+                item.state.upper(),
+                _utc_text(item.updated_at_utc),
+                _utc_text(item.expires_at_utc),
+                ", ".join(item.reason_codes) or "N/A",
+            )
+            self._set_table_row(self.proposal_table, row, values)
+        self.position_review_table.setRowCount(len(snapshot.positions))
+        for row, item in enumerate(snapshot.positions):
+            self._set_table_row(
+                self.position_review_table,
+                row,
+                (
+                    item.position_id,
+                    item.proposal_id,
+                    item.instrument_id,
+                    item.state.upper(),
+                    _utc_text(item.observed_at_utc),
+                ),
+            )
+        self.decision_table.setRowCount(len(snapshot.decisions))
+        for row, item in enumerate(snapshot.decisions):
+            self._set_table_row(
+                self.decision_table,
+                row,
+                (
+                    item.decision_id,
+                    item.proposal_id,
+                    item.decision.upper(),
+                    _utc_text(item.occurred_at_utc),
+                    ", ".join(item.reason_codes) or "N/A",
+                ),
+            )
+
+    @staticmethod
+    def _set_table_row(
+        table: QtWidgets.QTableWidget,
+        row: int,
+        values: tuple[str, ...],
+    ) -> None:
+        for column, value in enumerate(values):
+            table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
 
     def _sync_performance_currencies(self) -> None:
         snapshot = self._snapshot

@@ -12,6 +12,7 @@ from trading_ig_assistant.domain.positions import (
 )
 from trading_ig_assistant.domain.replay import (
     ReplayExperimentConfig,
+    ReplayMode,
     ReplayPricePrecision,
     ReplayTradeEvidence,
 )
@@ -79,9 +80,20 @@ def _evidence(index: int, pnl: str, risk: str = "10") -> ReplayTradeEvidence:
 
 
 def test_summary_uses_net_pnl_and_reports_r_drawdown_and_expectancy() -> None:
+    winning_trade = replace(
+        _evidence(0, "10"),
+        maximum_favorable_excursion=Decimal("12"),
+        maximum_adverse_excursion=Decimal("2"),
+    )
+    losing_trade = replace(
+        _evidence(1, "-5"),
+        maximum_favorable_excursion=Decimal("3"),
+        maximum_adverse_excursion=Decimal("7"),
+        execution_uncertainty_codes=("MID_PRICE_APPROXIMATION",),
+    )
     metrics = summarize_replay(
         _config(),
-        (_evidence(0, "10"), _evidence(1, "-5")),
+        (winning_trade, losing_trade),
     )
 
     assert metrics.trade_count == 2
@@ -94,6 +106,12 @@ def test_summary_uses_net_pnl_and_reports_r_drawdown_and_expectancy() -> None:
     assert metrics.win_rate == Decimal("0.5")
     assert metrics.max_drawdown == Decimal("5")
     assert metrics.max_drawdown_r == Decimal("0.5")
+    assert metrics.gross_profit == Decimal("10")
+    assert metrics.gross_loss == Decimal("5")
+    assert metrics.profit_factor == Decimal("2")
+    assert metrics.average_mfe == Decimal("7.5")
+    assert metrics.average_mae == Decimal("4.5")
+    assert metrics.uncertain_trade_count == 1
 
 
 def test_empty_replay_is_explicitly_zero_not_profitable() -> None:
@@ -104,6 +122,7 @@ def test_empty_replay_is_explicitly_zero_not_profitable() -> None:
     assert metrics.total_r == Decimal("0")
     assert metrics.expectancy_r == Decimal("0")
     assert metrics.win_rate == Decimal("0")
+    assert metrics.profit_factor is None
 
 
 def test_source_newer_than_decision_is_rejected_as_look_ahead() -> None:
@@ -196,3 +215,13 @@ def test_mode_comparison_requires_same_provenance_and_unique_modes() -> None:
                 ),
             )
         )
+
+    ex_post = replace(
+        trailing,
+        config=replace(
+            trailing.config,
+            replay_mode=ReplayMode.EX_POST_DISCOVERY,
+        ),
+    )
+    with pytest.raises(ValueError, match="identical experiment provenance"):
+        compare_replay_modes((fixed, ex_post))

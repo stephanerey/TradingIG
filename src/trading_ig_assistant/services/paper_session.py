@@ -15,7 +15,18 @@ from trading_ig_assistant.domain.adapter_contracts import (
     ExecutionStatus,
 )
 from trading_ig_assistant.domain.journal import JournalEvent, PnlStatus
-from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
+from trading_ig_assistant.domain.market_data import (
+    QUOTE_FRESHNESS_SECONDS,
+    PriceEvidence,
+    Quote,
+)
+from trading_ig_assistant.domain.pending_orders import (
+    PendingEvaluation,
+    PendingGate,
+    PendingObservation,
+    PendingTransition,
+    SoftwarePendingOrder,
+)
 from trading_ig_assistant.domain.positions import (
     PaperFillAssumptions,
     PaperPosition,
@@ -34,6 +45,7 @@ from trading_ig_assistant.services.order_execution_coordinator import (
     PaperOrderExecutionCoordinator,
 )
 from trading_ig_assistant.services.paper_broker import PaperBroker
+from trading_ig_assistant.services.pending_order_engine import PendingOrderEngine
 from trading_ig_assistant.services.risk_engine import RiskEngine
 
 LOCAL_PAPER_ACCOUNT = AccountRef(
@@ -51,6 +63,7 @@ class PaperTicketSubmission:
     risk_settings: ResolvedRiskSettings
     quote: PaperQuote
     assumptions: PaperFillAssumptions
+    price_evidence: PriceEvidence | None = None
 
     def __post_init__(self) -> None:
         intent = self.ticket.intent
@@ -87,6 +100,8 @@ class PaperSessionState:
     latest_quotes: tuple[tuple[str, PaperQuote], ...]
     assumptions: tuple[tuple[str, PaperFillAssumptions], ...]
     currencies: tuple[tuple[str, str], ...]
+    pending_orders: tuple[SoftwarePendingOrder, ...] = ()
+    pending_transitions: tuple[PendingTransition, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.session_id.strip():
@@ -113,6 +128,7 @@ class PaperSessionService:
         self._latest_quotes: dict[str, PaperQuote] = {}
         self._assumptions: dict[str, PaperFillAssumptions] = {}
         self._currencies: dict[str, str] = {}
+        self._pending_engine = PendingOrderEngine()
         self._event_sequence = 0
         self._lock = RLock()
 
@@ -124,6 +140,22 @@ class PaperSessionService:
                 if self._submissions[intent.intent_id] != submission:
                     raise ValueError("intent_id already submitted with different Paper content")
                 return existing
+
+            evidence = submission.price_evidence
+            now = self._now_provider()
+            if evidence is None:
+                raise ValueError("Paper simulation requires immutable IG price evidence")
+            if evidence.identity.product_epic != intent.product_id:
+                raise ValueError("Paper price evidence does not match the exact product")
+            if not evidence.is_usable_at(now):
+                raise ValueError("Paper price evidence is stale or not usable")
+            if evidence.bid != submission.quote.bid or evidence.ask != submission.quote.ask:
+                raise ValueError("Paper price evidence does not match the submitted bid/ask")
+            if evidence.identity.currency.upper() != submission.quote.currency.upper():
+                raise ValueError("Paper price evidence does not match the submitted currency")
+            required_rights = {"price:bid", "price:ask", "use:simulation-only"}
+            if not required_rights.issubset(set(evidence.identity.rights)):
+                raise ValueError("Paper price evidence rights do not allow simulation")
 
             self._submissions[intent.intent_id] = submission
             self._assumptions[intent.intent_id] = submission.assumptions
@@ -138,6 +170,12 @@ class PaperSessionService:
                     "direction": intent.direction.value,
                     "quantity": str(intent.quantity),
                     "simulation_only": True,
+                    "price_evidence_source": evidence.source,
+                    "price_evidence_received_at_utc": (
+                        evidence.received_at_utc.isoformat().replace("+00:00", "Z")
+                    ),
+                    "ig_environment": evidence.identity.environment,
+                    "ig_account_ref": evidence.identity.account_ref,
                 },
             )
             before_event_count = len(self._broker.events())
@@ -238,6 +276,45 @@ class PaperSessionService:
                 )
             return result
 
+    def close_position_partial(
+        self,
+        position_id: str,
+        quantity: Decimal,
+    ) -> ExecutionResult:
+        """Close part of a local simulated position; never routes to IG."""
+
+        with self._lock:
+            position = self._position_by_id(position_id)
+            before_event_count = len(self._broker.events())
+            if position is not None and not self._quote_is_current(
+                self._latest_quotes.get(position.product_id)
+            ):
+                result = ExecutionResult(
+                    intent_id=position_id,
+                    account=LOCAL_PAPER_ACCOUNT,
+                    status=ExecutionStatus.REJECTED,
+                    broker_reference=position_id,
+                    message="STALE_PRICE",
+                )
+            else:
+                result = self._broker.close_partial(
+                    LOCAL_PAPER_ACCOUNT,
+                    position_id,
+                    quantity,
+                )
+            self._append_new_broker_events(before_event_count)
+            if result.status is not ExecutionStatus.CONFIRMED:
+                self._append_action_rejection(
+                    "PAPER_PARTIAL_CLOSE_REJECTED",
+                    position_id,
+                    position,
+                    {
+                        "reason": result.message or "UNKNOWN",
+                        "requested_quantity": str(quantity),
+                    },
+                )
+            return result
+
     def open_exposures(self) -> tuple[ExposureState, ...]:
         with self._lock:
             return tuple(
@@ -274,6 +351,61 @@ class PaperSessionService:
         with self._lock:
             return tuple(self._orders.values())
 
+    def add_pending_order(self, order: SoftwarePendingOrder) -> None:
+        """Register an app-managed conditional proposal in simulation only."""
+
+        with self._lock:
+            self._pending_engine.add(order)
+
+    def arm_pending_order(
+        self,
+        pending_id: str,
+        timestamp_utc: datetime,
+    ) -> SoftwarePendingOrder:
+        with self._lock:
+            before = len(self._pending_engine.journal_events())
+            order = self._pending_engine.arm(pending_id, timestamp_utc)
+            self._append_new_pending_events(before)
+            return order
+
+    def evaluate_pending_order(
+        self,
+        pending_id: str,
+        observation: PendingObservation,
+        gate: PendingGate,
+    ) -> PendingEvaluation:
+        with self._lock:
+            before = len(self._pending_engine.journal_events())
+            result = self._pending_engine.evaluate(pending_id, observation, gate)
+            self._append_new_pending_events(before)
+            return result
+
+    def confirm_pending_order(
+        self,
+        pending_id: str,
+        timestamp_utc: datetime,
+    ) -> SoftwarePendingOrder:
+        with self._lock:
+            before = len(self._pending_engine.journal_events())
+            order = self._pending_engine.confirm(pending_id, timestamp_utc)
+            self._append_new_pending_events(before)
+            return order
+
+    def cancel_pending_order(
+        self,
+        pending_id: str,
+        timestamp_utc: datetime,
+    ) -> SoftwarePendingOrder:
+        with self._lock:
+            before = len(self._pending_engine.journal_events())
+            order = self._pending_engine.cancel(pending_id, timestamp_utc)
+            self._append_new_pending_events(before)
+            return order
+
+    def pending_orders(self) -> tuple[SoftwarePendingOrder, ...]:
+        with self._lock:
+            return self._pending_engine.orders()
+
     def events(self) -> tuple[JournalEvent, ...]:
         with self._lock:
             return tuple(self._journal)
@@ -294,6 +426,8 @@ class PaperSessionService:
                 latest_quotes=tuple(self._latest_quotes.items()),
                 assumptions=tuple(self._assumptions.items()),
                 currencies=tuple(self._currencies.items()),
+                pending_orders=self._pending_engine.orders(),
+                pending_transitions=self._pending_engine.transitions(),
             )
 
     @classmethod
@@ -334,6 +468,14 @@ class PaperSessionService:
             assumptions=tuple(assumption_map.items()),
             results=tuple(record.outcome.execution_result for record in state.orders),
             events=broker_events,
+        )
+        pending_events = tuple(
+            event for event in state.events if event.event_id.startswith("PENDING-EVENT-")
+        )
+        service._pending_engine.restore(
+            orders=state.pending_orders,
+            transitions=state.pending_transitions,
+            journal_events=pending_events,
         )
         for position in state.positions:
             if position.status is not PaperPositionStatus.OPEN:
@@ -411,10 +553,18 @@ class PaperSessionService:
         if position.direction.value == "SELL":
             price_pnl = -price_pnl
         closing_fee = assumptions.fee_per_unit_per_side * position.quantity
+        remaining_opening_fee = (
+            position.opening_fee * position.quantity / position.initial_quantity
+        )
         return PaperPositionSnapshot(
             position=position,
             mark_price=mark,
-            net_pnl=price_pnl - position.opening_fee - closing_fee,
+            net_pnl=(
+                position.partial_realized_pnl
+                + price_pnl
+                - remaining_opening_fee
+                - closing_fee
+            ),
         )
 
     def _quote_is_current(self, quote: PaperQuote | None) -> bool:
@@ -425,6 +575,9 @@ class PaperSessionService:
 
     def _append_new_broker_events(self, previous_count: int) -> None:
         self._journal.extend(self._broker.events()[previous_count:])
+
+    def _append_new_pending_events(self, previous_count: int) -> None:
+        self._journal.extend(self._pending_engine.journal_events()[previous_count:])
 
     def _append_session_event(
         self,

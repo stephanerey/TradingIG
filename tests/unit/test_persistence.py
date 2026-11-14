@@ -18,6 +18,7 @@ from trading_ig_assistant.domain.macro_context import (
     DirectionalBias,
     EventRisk,
 )
+from trading_ig_assistant.domain.market_data import Candle, CandleSource, ChartPriceBasis
 from trading_ig_assistant.domain.market_intelligence import (
     ArticleContentOrigin,
     ArticleEvidence,
@@ -29,6 +30,8 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
     MarketAIAnalysisRepository,
+    MarketCandleRepository,
+    MarketCandleScope,
     PaperSessionSnapshotRepository,
     UnsafeJournalPayloadError,
 )
@@ -353,13 +356,91 @@ def test_version_one_database_is_backed_up_and_migrated_without_losing_journal(
     assert report.backup_path is not None and report.backup_path.exists()
     migrated = sqlite3.connect(database_path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION
         assert migrated.execute("SELECT event_id FROM journal_events").fetchone()[0] == "PRESERVED"
         assert migrated.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,)]
+        ).fetchall() == [(version,) for version in range(1, CURRENT_SCHEMA_VERSION + 1)]
     finally:
         migrated.close()
+
+
+def test_market_candles_are_append_only_idempotent_and_version_corrections(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    scope = MarketCandleScope(
+        environment="live",
+        account_ref="ig-account:opaque-one",
+        source_epic="IX.D.NASDAQ.IFD.IP",
+        price_basis=ChartPriceBasis.BID,
+    )
+    timestamp = datetime(2026, 11, 14, 8, 0, tzinfo=UTC)
+    initial = Candle(
+        timestamp=timestamp,
+        open=Decimal("21000.1"),
+        high=Decimal("21002.5"),
+        low=Decimal("20999.8"),
+        close=Decimal("21001.4"),
+    )
+    corrected = Candle(
+        timestamp=timestamp,
+        open=initial.open,
+        high=Decimal("21003.0"),
+        low=initial.low,
+        close=Decimal("21002.0"),
+    )
+
+    assert repository.append_closed(scope, initial, source=CandleSource.STREAM) is True
+    assert repository.append_closed(scope, initial, source=CandleSource.STREAM) is False
+    assert repository.append_closed(scope, corrected, source=CandleSource.STREAM) is True
+    assert repository.load_latest(scope) == (corrected,)
+
+    with store.connection() as connection:
+        versions = connection.execute(
+            "SELECT correction_version FROM market_candles ORDER BY sequence"
+        ).fetchall()
+        assert [int(row[0]) for row in versions] == [1, 2]
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute("DELETE FROM market_candles")
+
+
+def test_market_candle_history_never_mixes_environment_account_or_price_basis(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "trading.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    timestamp = datetime(2026, 11, 14, 8, 0, tzinfo=UTC)
+    for environment, account_ref, basis, close in (
+        ("live", "ig-account:one", ChartPriceBasis.BID, "100"),
+        ("demo", "ig-account:one", ChartPriceBasis.BID, "200"),
+        ("live", "ig-account:two", ChartPriceBasis.BID, "300"),
+        ("live", "ig-account:one", ChartPriceBasis.ASK, "400"),
+    ):
+        repository.append_closed(
+            MarketCandleScope(
+                environment=environment,
+                account_ref=account_ref,
+                source_epic="SOURCE",
+                price_basis=basis,
+            ),
+            Candle(
+                timestamp=timestamp,
+                open=Decimal(close),
+                high=Decimal(close),
+                low=Decimal(close),
+                close=Decimal(close),
+            ),
+        )
+
+    loaded = repository.load_latest(
+        MarketCandleScope(
+            environment="live",
+            account_ref="ig-account:one",
+            source_epic="SOURCE",
+            price_basis=ChartPriceBasis.BID,
+        )
+    )
+    assert tuple(candle.close for candle in loaded) == (Decimal("100"),)
 
 
 def test_paper_snapshot_round_trip_is_append_only_and_rejects_secrets(tmp_path) -> None:

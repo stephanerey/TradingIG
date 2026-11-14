@@ -7,6 +7,7 @@ payloads.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,7 +25,15 @@ from trading_ig_assistant.domain.analysis import (
 )
 from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.products import TradableProduct
-from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.domain.strategy_research import (
+    StrategyEvaluationRecord,
+    StrategyEvaluationStatus,
+)
+from trading_ig_assistant.persistence.repositories import (
+    DuplicateResearchRecordError,
+    JournalEventRepository,
+    StrategyEvaluationRepository,
+)
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.product_context_projection_service import (
     ProductContextProjection,
@@ -47,11 +56,17 @@ class TechnicalJournalWriteReport:
 class TechnicalResearchRecorder:
     """Persist scanner evidence without changing scanner or execution behavior."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
+    _AVAILABILITY_EVENT_TYPES = (
+        "technical_analysis_unavailable",
+        "technical_analysis_failed",
+        "technical_analysis_recovered",
+    )
 
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
         self._repository = JournalEventRepository(store)
+        self._evaluation_repository = StrategyEvaluationRepository(store)
 
     def record(
         self,
@@ -62,7 +77,7 @@ class TechnicalResearchRecorder:
     ) -> TechnicalJournalWriteReport:
         try:
             self._store.initialize()
-            events = _events_for_result(
+            events, semantic_skips = self._events_for_result(
                 result,
                 environment=environment,
                 account_id=account_id,
@@ -72,15 +87,171 @@ class TechnicalResearchRecorder:
             )
             pending = tuple(event for event in events if event.event_id not in existing_ids)
             self._repository.append_many(pending)
+            for evaluation in _strategy_evaluations_for_result(
+                result,
+                environment=environment,
+                account_id=account_id,
+            ):
+                try:
+                    self._evaluation_repository.append(evaluation)
+                except DuplicateResearchRecordError:
+                    pass
         except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
             raise TechnicalResearchJournalError("technical_journal.write_failed") from exc
         return TechnicalJournalWriteReport(
             appended_events=len(pending),
-            skipped_events=len(events) - len(pending),
+            skipped_events=semantic_skips + len(events) - len(pending),
         )
 
+    def _events_for_result(
+        self,
+        result: ScannerRuntimeBatchResult,
+        *,
+        environment: IGEnvironment,
+        account_id: str | None,
+    ) -> tuple[tuple[JournalEvent, ...], int]:
+        events = list(
+            _evaluation_events_for_result(
+                result,
+                environment=environment,
+                account_id=account_id,
+            )
+        )
+        account_ref = _account_ref(environment, account_id)
+        evaluated_at = result.batch.evaluated_at_utc
+        correlation_id = _stable_id(
+            "technical-batch",
+            environment.value,
+            account_ref,
+            _utc_text(evaluated_at),
+        )
+        skipped = 0
+        failures = {failure.product_epic: failure.reason for failure in result.batch.failures}
 
-def _events_for_result(
+        for instrument_id, reason in failures.items():
+            event_type = _failure_event_type(reason)
+            previous = self._latest_availability_event(account_ref, instrument_id)
+            if (
+                event_type == "technical_analysis_unavailable"
+                and previous is not None
+                and previous.event_type == event_type
+                and previous.payload.get("reason") == reason
+            ):
+                skipped += 1
+                continue
+            events.append(
+                _availability_event(
+                    event_type=event_type,
+                    environment=environment,
+                    account_ref=account_ref,
+                    instrument_id=instrument_id,
+                    reason=reason,
+                    evaluated_at=evaluated_at,
+                    correlation_id=correlation_id,
+                    configured_product_epics=result.configured_product_epics,
+                )
+            )
+
+        for instrument_id in {item.product.epic for item in result.batch.items}:
+            previous = self._latest_availability_event(account_ref, instrument_id)
+            if previous is None or previous.event_type == "technical_analysis_recovered":
+                continue
+            events.append(
+                _availability_event(
+                    event_type="technical_analysis_recovered",
+                    environment=environment,
+                    account_ref=account_ref,
+                    instrument_id=instrument_id,
+                    reason="analysis available again",
+                    evaluated_at=evaluated_at,
+                    correlation_id=correlation_id,
+                    configured_product_epics=result.configured_product_epics,
+                    previous_event_id=previous.event_id,
+                )
+            )
+        return tuple(events), skipped
+
+    def _latest_availability_event(
+        self,
+        account_ref: str,
+        instrument_id: str,
+    ) -> JournalEvent | None:
+        events = self._repository.recent_events_for_instrument(
+            account_ref=account_ref,
+            instrument_id=instrument_id,
+            event_types=self._AVAILABILITY_EVENT_TYPES,
+            limit=1,
+        )
+        return events[0] if events else None
+
+
+def _strategy_evaluations_for_result(
+    result: ScannerRuntimeBatchResult,
+    *,
+    environment: IGEnvironment,
+    account_id: str | None,
+) -> tuple[StrategyEvaluationRecord, ...]:
+    account_ref = _account_ref(environment, account_id)
+    evaluated_at = result.batch.evaluated_at_utc
+    records: list[StrategyEvaluationRecord] = []
+    for item in result.batch.items:
+        indicator_payload = tuple(
+            _indicator_payload(indicator) for indicator in item.preview.indicators
+        )
+        indicator_fingerprint = _payload_fingerprint(indicator_payload)
+        profile_fingerprint = _payload_fingerprint(item.resolved_strategy_profiles)
+        resolution_seconds = _resolution_seconds(item.preview.timeframe)
+        for signal in item.preview.signals:
+            status = (
+                StrategyEvaluationStatus.READY
+                if signal.data_state.value == "ready"
+                else StrategyEvaluationStatus.NOT_READY
+            )
+            records.append(
+                StrategyEvaluationRecord(
+                    evaluation_id=_stable_id(
+                        "strategy-evaluation",
+                        environment.value,
+                        account_ref,
+                        signal.signal_id,
+                    ),
+                    evaluated_at_utc=evaluated_at,
+                    environment=environment.value,
+                    account_ref=account_ref,
+                    source_epic=item.product.epic,
+                    resolution_seconds=resolution_seconds,
+                    strategy_id=signal.strategy_id,
+                    strategy_version=signal.strategy_version,
+                    config_fingerprint=profile_fingerprint,
+                    status=status,
+                    signal_id=signal.signal_id,
+                    side=signal.side.value,
+                    data_state=signal.data_state.value,
+                    valid_until_utc=signal.valid_until_utc,
+                    reason_codes=signal.reason_codes,
+                    indicator_fingerprint=indicator_fingerprint,
+                    provenance=tuple(signal.provenance)
+                    + ("technical-research-recorder:v2",),
+                )
+            )
+    return tuple(records)
+
+
+def _payload_fingerprint(value: object) -> str:
+    payload = json.dumps(_json_value(value), sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _resolution_seconds(timeframe: str) -> int:
+    normalized = timeframe.strip().upper()
+    if normalized.startswith("M") and normalized[1:].isdigit():
+        return max(1, int(normalized[1:])) * 60
+    if normalized.startswith("H") and normalized[1:].isdigit():
+        return max(1, int(normalized[1:])) * 3_600
+    return 60
+
+
+def _evaluation_events_for_result(
     result: ScannerRuntimeBatchResult,
     *,
     environment: IGEnvironment,
@@ -142,41 +313,73 @@ def _events_for_result(
                 JournalEvent(
                     event_id=event_id,
                     timestamp_utc=evaluated_at,
-                    event_type="technical_signal_evaluated",
+                    event_type=(
+                        "technical_analysis_evaluated"
+                        if signal.data_state.value == "ready"
+                        else "technical_analysis_skipped"
+                    ),
                     correlation_id=correlation_id,
                     account_ref=account_ref,
                     instrument_id=signal.instrument_id,
                     payload=payload,
                 )
             )
-    for failure in result.batch.failures:
-        event_id = _stable_id(
-            "technical-failure",
-            environment.value,
-            account_ref,
-            _utc_text(evaluated_at),
-            failure.product_epic,
-            failure.reason,
-        )
-        events.append(
-            JournalEvent(
-                event_id=event_id,
-                timestamp_utc=evaluated_at,
-                event_type="technical_analysis_failed",
-                correlation_id=correlation_id,
-                account_ref=account_ref,
-                instrument_id=failure.product_epic,
-                payload={
-                    "schema_version": TechnicalResearchRecorder.SCHEMA_VERSION,
-                    "environment": environment.value,
-                    "evaluated_at_utc": _utc_text(evaluated_at),
-                    "product_epic": failure.product_epic,
-                    "reason": failure.reason,
-                    "configured_product_epics": result.configured_product_epics,
-                },
-            )
-        )
     return tuple(events)
+
+
+def _availability_event(
+    *,
+    event_type: str,
+    environment: IGEnvironment,
+    account_ref: str,
+    instrument_id: str,
+    reason: str,
+    evaluated_at: datetime,
+    correlation_id: str,
+    configured_product_epics: tuple[str, ...],
+    previous_event_id: str | None = None,
+) -> JournalEvent:
+    event_id = _stable_id(
+        "technical-availability",
+        event_type,
+        environment.value,
+        account_ref,
+        instrument_id,
+        reason,
+        _utc_text(evaluated_at),
+    )
+    return JournalEvent(
+        event_id=event_id,
+        timestamp_utc=evaluated_at,
+        event_type=event_type,
+        correlation_id=correlation_id,
+        account_ref=account_ref,
+        instrument_id=instrument_id,
+        payload={
+            "schema_version": TechnicalResearchRecorder.SCHEMA_VERSION,
+            "environment": environment.value,
+            "evaluated_at_utc": _utc_text(evaluated_at),
+            "product_epic": instrument_id,
+            "reason": reason,
+            "previous_event_id": previous_event_id,
+            "configured_product_epics": configured_product_epics,
+        },
+    )
+
+
+def _failure_event_type(reason: str) -> str:
+    normalized = " ".join(reason.lower().split())
+    unavailable_markers = (
+        "absent from product discovery",
+        "unavailable",
+        "no explicit product binding",
+        "no candle",
+        "insufficient history",
+        "outside the configured",
+    )
+    if any(marker in normalized for marker in unavailable_markers):
+        return "technical_analysis_unavailable"
+    return "technical_analysis_failed"
 
 
 def _account_ref(environment: IGEnvironment, account_id: str | None) -> str:

@@ -7,10 +7,12 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.paper_ticket import build_paper_ticket_preparation
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 NOW = datetime(2026, 11, 9, 18, 0, tzinfo=UTC)
+ACCOUNT_REF = opaque_ig_account_ref("GUI-V2-TEST-ACCOUNT")
 
 
 def _application() -> QtWidgets.QApplication:
@@ -55,6 +57,8 @@ def test_paper_ticket_preparation_requires_exact_binding_without_name_inference(
         product=_product(),
         binding=None,
         evaluated_at_utc=NOW,
+        environment="DEMO",
+        account_ref=ACCOUNT_REF,
     )
 
     assert snapshot.availability is Availability.NOT_APPLICABLE
@@ -68,11 +72,15 @@ def test_paper_ticket_preparation_requires_fresh_live_quote() -> None:
         product=_product(),
         binding=_binding(),
         evaluated_at_utc=NOW,
+        environment="DEMO",
+        account_ref=ACCOUNT_REF,
     )
     stale = build_paper_ticket_preparation(
         product=_product(received_at=NOW - timedelta(minutes=1)),
         binding=_binding(),
         evaluated_at_utc=NOW,
+        environment="DEMO",
+        account_ref=ACCOUNT_REF,
     )
 
     assert ready.availability is Availability.READY
@@ -91,6 +99,7 @@ def test_catalogue_double_click_opens_read_only_ticket_draft() -> None:
     language = LanguageManager("fr_FR")
     scanner = ScannerPage(language)
     watchlist = WatchlistPage(language)
+    watchlist.set_market_context(environment="DEMO", account_id="GUI-V2-TEST-ACCOUNT")
     product = _product(received_at=datetime.now(UTC))
     scanner.set_snapshot(
         CatalogueVM(
@@ -130,8 +139,11 @@ def test_catalogue_double_click_opens_read_only_ticket_draft() -> None:
             product=updated_product,
             binding=_binding(),
             evaluated_at_utc=datetime.now(UTC),
+            environment="DEMO",
+            account_ref=ACCOUNT_REF,
         )
     )
+    preparation.draft.evaluate_proposal()
     assert preparation.draft.execute_button.isEnabled()
     emitted: list[object] = []
     preparation.paper_submission_requested.connect(emitted.append)
@@ -203,6 +215,7 @@ def test_v2_local_paper_opening_requires_explicit_confirmation(monkeypatch, tmp_
     app = _application()
     language = LanguageManager("fr_FR")
     watchlist = WatchlistPage(language)
+    watchlist.set_market_context(environment="DEMO", account_id="GUI-V2-TEST-ACCOUNT")
     product = _product(received_at=datetime.now(UTC))
     watchlist.select_catalogue_product(product, _binding())
     preparation = watchlist.paper_ticket_preparation

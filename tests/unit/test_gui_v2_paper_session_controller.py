@@ -14,7 +14,12 @@ from trading_ig_assistant.domain.adapter_contracts import (
     OrderDirection,
 )
 from trading_ig_assistant.domain.journal import JournalEvent, PnlStatus
-from trading_ig_assistant.domain.market_data import Quote
+from trading_ig_assistant.domain.market_data import (
+    PriceEvidence,
+    Quote,
+    QuoteIdentity,
+    opaque_ig_account_ref,
+)
 from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuote
 from trading_ig_assistant.domain.risk import AccountRiskState, PortfolioRiskSnapshot
 from trading_ig_assistant.persistence.repositories import PaperSessionSnapshotRepository
@@ -107,6 +112,28 @@ def _paper_submission(at: datetime) -> PaperTicketSubmission:
         risk_settings=resolve_risk_settings(),
         quote=quote,
         assumptions=assumptions,
+        price_evidence=PriceEvidence(
+            identity=QuoteIdentity(
+                product_epic=quote.product_id,
+                source_epic=quote.product_id,
+                environment="DEMO",
+                account_ref=opaque_ig_account_ref("GUI-V2-CONTROLLER-ACCOUNT"),
+                product_type="cash_or_dfb",
+                currency=quote.currency,
+                price_scale=1,
+                rights=("price:bid", "price:ask", "use:simulation-only"),
+            ),
+            bid=quote.bid,
+            ask=quote.ask,
+            mid=(quote.bid + quote.ask) / Decimal("2"),
+            market_timestamp_utc=at,
+            received_at_utc=at,
+            source="ig-lightstreamer",
+            fresh_until_utc=at + timedelta(seconds=30),
+            market_state="TRADEABLE",
+            delayed=False,
+            provenance=("gui-v2-controller-test",),
+        ),
     )
 
 

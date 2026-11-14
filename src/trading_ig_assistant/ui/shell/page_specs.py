@@ -16,7 +16,12 @@ PAGE_SPECS = (
     PageSpec(
         "dashboard",
         "nav.dashboard",
-        ("tab.overview", "tab.performance", "tab.ai_improvement"),
+        (
+            "tab.overview",
+            "tab.performance",
+            "tab.ai_improvement",
+            "tab.simulation_monitoring",
+        ),
     ),
     PageSpec(
         "scanner",
@@ -36,7 +41,13 @@ PAGE_SPECS = (
     PageSpec(
         "history",
         "nav.history",
-        ("tab.trade_journal", "tab.pnl", "tab.statistics", "tab.ai_optimization"),
+        (
+            "tab.trade_journal",
+            "tab.pnl",
+            "tab.statistics",
+            "tab.ai_optimization",
+            "tab.strategy_lab",
+        ),
     ),
     PageSpec(
         "macro",
@@ -46,7 +57,12 @@ PAGE_SPECS = (
     PageSpec(
         "diagnostics",
         "nav.diagnostics",
-        ("tab.service_health", "tab.flows_quotas", "tab.incidents", "tab.logs"),
+        (
+            "tab.service_health",
+            "tab.data_quality",
+            "tab.strategy_research",
+            "tab.incidents",
+        ),
     ),
     PageSpec(
         "settings",

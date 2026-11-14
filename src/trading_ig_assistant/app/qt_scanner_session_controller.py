@@ -1,4 +1,4 @@
-"""Collect bounded session-only reference candles for GUI V2 scanner analysis."""
+"""Collect bounded canonical reference candles for GUI V2 scanner analysis."""
 
 from __future__ import annotations
 
@@ -29,6 +29,11 @@ from trading_ig_assistant.domain.products import (
     ProductType,
     TradableProduct,
 )
+from trading_ig_assistant.persistence.repositories import (
+    MarketCandleRepository,
+    MarketDataEventRepository,
+)
+from trading_ig_assistant.services.candle_history_service import CandleHistoryService
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
     MarketNavigationCatalogError,
@@ -64,6 +69,8 @@ class ScannerSessionController(QtCore.QObject):
         reference_epics: tuple[str, ...],
         now_provider: Callable[[], datetime] | None = None,
         research_recorder: TechnicalResearchRecorder | None = None,
+        market_candle_repository: MarketCandleRepository | None = None,
+        market_data_event_repository: MarketDataEventRepository | None = None,
     ) -> None:
         super().__init__()
         self._runtime = runtime
@@ -76,14 +83,18 @@ class ScannerSessionController(QtCore.QObject):
         self._reference_epics = frozenset(reference_epics)
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._research_recorder = research_recorder
+        self._market_candle_repository = market_candle_repository
+        self._market_data_event_repository = market_data_event_repository
         self._candles = MultiMarketSessionCandleService(
             self._bindings,
+            candle_history_service=self._new_candle_history_service(),
             reference_epics=reference_epics,
         )
         self._scanner = ScannerRuntimeBatchService(self._bindings, self._candles)
         self._product_fallback_bindings = _exact_product_analysis_registry(binding_registry)
         self._product_fallback_candles = MultiMarketSessionCandleService(
             self._product_fallback_bindings,
+            candle_history_service=self._new_candle_history_service(),
             reference_epics=tuple(
                 binding.product_epic
                 for binding in self._product_fallback_bindings.bindings()
@@ -102,11 +113,13 @@ class ScannerSessionController(QtCore.QObject):
 
         self._candles = MultiMarketSessionCandleService(
             self._bindings,
+            candle_history_service=self._new_candle_history_service(),
             reference_epics=tuple(self._reference_epics),
         )
         self._scanner = ScannerRuntimeBatchService(self._bindings, self._candles)
         self._product_fallback_candles = MultiMarketSessionCandleService(
             self._product_fallback_bindings,
+            candle_history_service=self._new_candle_history_service(),
             reference_epics=tuple(
                 binding.product_epic
                 for binding in self._product_fallback_bindings.bindings()
@@ -118,6 +131,13 @@ class ScannerSessionController(QtCore.QObject):
         )
         self._unavailable_reference_epics.clear()
         self._last_analyzed_counts.clear()
+
+    def _new_candle_history_service(self) -> CandleHistoryService:
+        return CandleHistoryService(
+            market_candle_repository=self._market_candle_repository,
+            market_data_event_repository=self._market_data_event_repository,
+            now_provider=self._now_provider,
+        )
 
     @QtCore.pyqtSlot(str)
     def enable_product_quote_fallback(self, reference_epic: str) -> None:

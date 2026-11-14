@@ -19,6 +19,11 @@ def test_configure_logging_creates_weekly_rotating_file_handler(tmp_path) -> Non
         for handler in logging.getLogger().handlers
         if getattr(handler, "baseFilename", None) == str(log_path)
     )
+    assert next(
+        handler
+        for handler in logging.getLogger().handlers
+        if getattr(handler, "baseFilename", None) == str(log_path)
+    ).level == logging.INFO
 
 
 def test_emit_session_banner_writes_separator() -> None:

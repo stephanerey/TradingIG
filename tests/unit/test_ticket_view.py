@@ -1,6 +1,55 @@
 from datetime import UTC, datetime, timedelta
 
 
+def _attest_quote(
+    widget,
+    product,
+    quote,
+    received_at,
+    *,
+    currency: str | None = None,
+    environment: str = "DEMO",
+    account_id: str = "TEST-ACCOUNT",
+):
+    from decimal import Decimal
+
+    from trading_ig_assistant.domain.market_data import (
+        PriceEvidence,
+        QuoteIdentity,
+        opaque_ig_account_ref,
+    )
+
+    account_ref = opaque_ig_account_ref(account_id)
+    widget.set_expected_price_scope(environment, account_ref)
+    widget.set_quote(quote, received_at_utc=received_at)
+    bid = Decimal(str(quote.bid))
+    ask = Decimal(str(quote.offer))
+    widget.set_price_evidence(
+        PriceEvidence(
+            identity=QuoteIdentity(
+                product_epic=product.epic,
+                source_epic=quote.epic,
+                environment=environment,
+                account_ref=account_ref,
+                product_type=product.product_type.value,
+                currency=(currency or product.currency or "EUR").upper(),
+                price_scale=6,
+                rights=("price:bid", "price:ask", "use:simulation-only"),
+            ),
+            bid=bid,
+            ask=ask,
+            mid=(bid + ask) / Decimal("2"),
+            market_timestamp_utc=None,
+            received_at_utc=received_at,
+            source="ig-lightstreamer",
+            fresh_until_utc=received_at + timedelta(seconds=30),
+            market_state=(quote.market_state or product.status or "TRADEABLE").upper(),
+            delayed=bool(quote.delayed),
+            provenance=("unit-test",),
+        )
+    )
+
+
 def _cash_product():
     from trading_ig_assistant.domain.products import ProductType, TradableProduct
 
@@ -29,8 +78,9 @@ def _configured_widget(now):
     from trading_ig_assistant.ui.ticket_view import PaperTicketWidget
 
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(_cash_product())
-    widget.set_quote(_fresh_quote(), received_at_utc=now)
+    product = _cash_product()
+    widget.set_product(product)
+    _attest_quote(widget, product, _fresh_quote(), now)
     widget.absolute_levels.setChecked(True)
     widget.quantity.setValue(1.0)
     widget.stop.setValue(99.0)
@@ -83,8 +133,9 @@ def test_relative_levels_are_prefilled_and_resolved_for_buy_and_sell() -> None:
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(_cash_product())
-    widget.set_quote(_fresh_quote(), received_at_utc=now)
+    product = _cash_product()
+    widget.set_product(product)
+    _attest_quote(widget, product, _fresh_quote(), now)
     widget.equity_reference.setValue(10_000.0)
     widget.equity_current.setValue(10_000.0)
 
@@ -118,8 +169,9 @@ def test_switching_level_mode_preserves_the_resolved_buy_levels() -> None:
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(_cash_product())
-    widget.set_quote(_fresh_quote(), received_at_utc=now)
+    product = _cash_product()
+    widget.set_product(product)
+    _attest_quote(widget, product, _fresh_quote(), now)
 
     widget.absolute_levels.setChecked(True)
 
@@ -200,6 +252,12 @@ def test_delayed_quote_invalidates_approved_paper_ticket() -> None:
         Quote(epic="PAPER.EUR.ONE", bid=100, offer=101, raw={"DELAY": "0"}),
         received_at_utc=now,
     )
+    _attest_quote(
+        widget,
+        _cash_product(),
+        Quote(epic="PAPER.EUR.ONE", bid=100, offer=101, raw={"DELAY": "0"}),
+        now,
+    )
     assert widget.evaluate_button.isEnabled()
     widget.evaluate_proposal()
     assert widget.last_outcome_approved
@@ -233,23 +291,20 @@ def test_missing_product_currency_requires_explicit_three_letter_confirmation() 
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(
-        TradableProduct(
-            epic="PAPER.UNKNOWN.CURRENCY",
-            name="Paper product without currency metadata",
-            product_type=ProductType.CASH_OR_DFB,
-            status="TRADEABLE",
-        )
+    product = TradableProduct(
+        epic="PAPER.UNKNOWN.CURRENCY",
+        name="Paper product without currency metadata",
+        product_type=ProductType.CASH_OR_DFB,
+        status="TRADEABLE",
     )
-    widget.set_quote(
-        Quote(
-            epic="PAPER.UNKNOWN.CURRENCY",
-            bid=100.0,
-            offer=101.0,
-            market_state="TRADEABLE",
-        ),
-        received_at_utc=now,
+    quote = Quote(
+        epic="PAPER.UNKNOWN.CURRENCY",
+        bid=100.0,
+        offer=101.0,
+        market_state="TRADEABLE",
     )
+    widget.set_product(product)
+    _attest_quote(widget, product, quote, now, currency="EUR")
     widget.absolute_levels.setChecked(True)
     widget.stop.setValue(99.0)
     widget.target.setValue(108.0)
@@ -278,23 +333,20 @@ def test_invalid_or_unconverted_currency_keeps_financial_veto() -> None:
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(
-        TradableProduct(
-            epic="PAPER.USD.ONE",
-            name="Paper USD Market",
-            product_type=ProductType.CASH_OR_DFB,
-            status="TRADEABLE",
-        )
+    product = TradableProduct(
+        epic="PAPER.USD.ONE",
+        name="Paper USD Market",
+        product_type=ProductType.CASH_OR_DFB,
+        status="TRADEABLE",
     )
-    widget.set_quote(
-        Quote(
-            epic="PAPER.USD.ONE",
-            bid=100.0,
-            offer=101.0,
-            market_state="TRADEABLE",
-        ),
-        received_at_utc=now,
+    quote = Quote(
+        epic="PAPER.USD.ONE",
+        bid=100.0,
+        offer=101.0,
+        market_state="TRADEABLE",
     )
+    widget.set_product(product)
+    _attest_quote(widget, product, quote, now, currency="USD")
     widget.absolute_levels.setChecked(True)
     widget.stop.setValue(99.0)
     widget.target.setValue(108.0)
@@ -337,23 +389,20 @@ def test_user_confirmed_eur_unblocks_barrier_with_valid_absolute_levels() -> Non
     assert app is not None
     now = datetime(2026, 10, 23, 15, 30, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(
-        TradableProduct(
-            epic="PAPER.BARRIER.UNKNOWN.CURRENCY",
-            name="US Tech 100 Barrières Achat",
-            product_type=ProductType.BARRIER,
-            status="TRADEABLE",
-        )
+    product = TradableProduct(
+        epic="PAPER.BARRIER.UNKNOWN.CURRENCY",
+        name="US Tech 100 Barrières Achat",
+        product_type=ProductType.BARRIER,
+        status="TRADEABLE",
     )
-    widget.set_quote(
-        Quote(
-            epic="PAPER.BARRIER.UNKNOWN.CURRENCY",
-            bid=28_883.2,
-            offer=28_885.0,
-            market_state="TRADEABLE",
-        ),
-        received_at_utc=now,
+    quote = Quote(
+        epic="PAPER.BARRIER.UNKNOWN.CURRENCY",
+        bid=28_883.2,
+        offer=28_885.0,
+        market_state="TRADEABLE",
     )
+    widget.set_product(product)
+    _attest_quote(widget, product, quote, now, currency="EUR")
     widget.absolute_levels.setChecked(True)
     widget.product_currency.setText("EUR")
     widget.quantity.setValue(1.0)
@@ -382,26 +431,23 @@ def test_default_relative_values_produce_approved_barrier_paper_preview() -> Non
     assert app is not None
     now = datetime(2026, 10, 23, 16, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(
-        TradableProduct(
-            epic="PAPER.BARRIER.DEFAULTS",
-            name="Paper Barrier with validatable defaults",
-            product_type=ProductType.BARRIER,
-            currency="EUR",
-            status="TRADEABLE",
-            ko_level=90.0,
-            min_size=1.0,
-        )
+    product = TradableProduct(
+        epic="PAPER.BARRIER.DEFAULTS",
+        name="Paper Barrier with validatable defaults",
+        product_type=ProductType.BARRIER,
+        currency="EUR",
+        status="TRADEABLE",
+        ko_level=90.0,
+        min_size=1.0,
     )
-    widget.set_quote(
-        Quote(
-            epic="PAPER.BARRIER.DEFAULTS",
-            bid=100.0,
-            offer=101.0,
-            market_state="TRADEABLE",
-        ),
-        received_at_utc=now,
+    quote = Quote(
+        epic="PAPER.BARRIER.DEFAULTS",
+        bid=100.0,
+        offer=101.0,
+        market_state="TRADEABLE",
     )
+    widget.set_product(product)
+    _attest_quote(widget, product, quote, now)
 
     widget.evaluate_proposal()
 
@@ -473,8 +519,9 @@ def test_paper_ticket_widget_rejects_stale_quote() -> None:
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(_cash_product())
-    widget.set_quote(_fresh_quote(), received_at_utc=now - timedelta(seconds=31))
+    product = _cash_product()
+    widget.set_product(product)
+    _attest_quote(widget, product, _fresh_quote(), now - timedelta(seconds=31))
     widget.absolute_levels.setChecked(True)
     widget.stop.setValue(99.0)
     widget.target.setValue(108.0)
@@ -496,25 +543,22 @@ def test_barrier_preview_requires_explicit_maximum_ko_loss() -> None:
     assert app is not None
     now = datetime(2026, 10, 23, 10, 0, tzinfo=UTC)
     widget = PaperTicketWidget(now_provider=lambda: now)
-    widget.set_product(
-        TradableProduct(
-            epic="PAPER.BARRIER.ONE",
-            name="Paper Barrier",
-            product_type=ProductType.BARRIER,
-            currency="EUR",
-            status="TRADEABLE",
-            ko_level=90.0,
-        )
+    product = TradableProduct(
+        epic="PAPER.BARRIER.ONE",
+        name="Paper Barrier",
+        product_type=ProductType.BARRIER,
+        currency="EUR",
+        status="TRADEABLE",
+        ko_level=90.0,
     )
-    widget.set_quote(
-        Quote(
-            epic="PAPER.BARRIER.ONE",
-            bid=100.0,
-            offer=101.0,
-            market_state="TRADEABLE",
-        ),
-        received_at_utc=now,
+    quote = Quote(
+        epic="PAPER.BARRIER.ONE",
+        bid=100.0,
+        offer=101.0,
+        market_state="TRADEABLE",
     )
+    widget.set_product(product)
+    _attest_quote(widget, product, quote, now)
     widget.absolute_levels.setChecked(True)
     widget.stop.setValue(99.0)
     widget.target.setValue(108.0)
@@ -538,6 +582,7 @@ def test_product_selector_propagates_product_and_quote_to_paper_ticket() -> None
     assert app is not None
     widget = ProductSelectorWidget()
 
+    widget.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     widget.set_selected_product(_cash_product())
     widget.set_live_quote(_fresh_quote())
     widget.details_tabs.setCurrentIndex(1)
@@ -560,6 +605,7 @@ def test_paper_ticket_distinguishes_chart_underlying_from_direct_product_quote()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     assert app is not None
     widget = ProductSelectorWidget()
+    widget.set_ig_price_scope("DEMO", "TEST-ACCOUNT")
     barrier = TradableProduct(
         epic="BARRIER.ONE",
         name="US Tech 100 Barrière Achat",

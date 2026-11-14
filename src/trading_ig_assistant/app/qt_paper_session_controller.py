@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,6 +28,11 @@ from trading_ig_assistant.app.projections.paper_history_projection import (
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
+from trading_ig_assistant.domain.proposal_lifecycle import (
+    ProposalCorrelationType,
+    ProposalState,
+    TradeProposalRecord,
+)
 from trading_ig_assistant.persistence.paper_session_codec import (
     decode_paper_session_state,
     encode_paper_session_state,
@@ -34,6 +40,7 @@ from trading_ig_assistant.persistence.paper_session_codec import (
 from trading_ig_assistant.persistence.repositories import (
     CorruptPaperSnapshotError,
     PaperSessionSnapshotRepository,
+    TradeProposalRepository,
 )
 from trading_ig_assistant.persistence.sqlite_store import (
     MigrationError,
@@ -41,8 +48,13 @@ from trading_ig_assistant.persistence.sqlite_store import (
     UnsupportedSchemaError,
 )
 from trading_ig_assistant.services.paper_session import (
+    PaperOrderRecord,
+    PaperPositionSnapshot,
     PaperSessionService,
     PaperTicketSubmission,
+)
+from trading_ig_assistant.services.proposal_lifecycle_service import (
+    ProposalLifecycleService,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -79,8 +91,9 @@ class PaperSessionController(QtCore.QObject):
         super().__init__()
         self._runtime = runtime
         self._database_path = Path(database_path)
-        self._session = session or PaperSessionService()
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
+        self._session = session or PaperSessionService(now_provider=self._now_provider)
+        self._proposal_service: ProposalLifecycleService | None = None
         self._pending_restore: PaperSessionService | None = None
         self._last_checkpoint_at: datetime | None = None
         self._last_error_at: datetime | None = None
@@ -175,6 +188,7 @@ class PaperSessionController(QtCore.QObject):
         except ValueError as exc:
             self.error.emit(f"paper.open_failed|{exc}")
             return
+        self._record_submission_lifecycle(record)
         self.publish_projection()
         self.submission_completed.emit(record)
         if record.outcome.execution_result.status is ExecutionStatus.CONFIRMED:
@@ -194,10 +208,18 @@ class PaperSessionController(QtCore.QObject):
 
         if not isinstance(value, Quote) or not self._session.tracks_product(value.epic):
             return
+        positions_before = {
+            snapshot.position.position_id: snapshot
+            for snapshot in self._session.position_snapshots()
+        }
         results = self._session.process_market_quote(
             value,
             observed_at_utc=self._now_provider(),
         )
+        for result in results:
+            position = positions_before.get(result.broker_reference or "")
+            if position is not None and result.status is ExecutionStatus.CONFIRMED:
+                self._record_closed_position_lifecycle(position, result.broker_reference or "")
         if results:
             self._projection_timer.stop()
             self.publish_projection()
@@ -239,11 +261,21 @@ class PaperSessionController(QtCore.QObject):
     def confirm_close(self, position_id: str, confirmed: bool) -> None:
         if not confirmed:
             return
+        position = next(
+            (
+                snapshot
+                for snapshot in self._session.position_snapshots()
+                if snapshot.position.position_id == position_id
+            ),
+            None,
+        )
         try:
             result = self._session.close_position(position_id)
         except (KeyError, ValueError) as exc:
             self.error.emit(f"paper.close_failed|{exc}")
             return
+        if position is not None and result.status is ExecutionStatus.CONFIRMED:
+            self._record_closed_position_lifecycle(position, position_id)
         self.publish_projection()
         if result.status is ExecutionStatus.CONFIRMED:
             self.message.emit("paper.close_succeeded")
@@ -298,6 +330,170 @@ class PaperSessionController(QtCore.QObject):
         store.initialize()
         return PaperSessionSnapshotRepository(store)
 
+    def _proposal_lifecycle(self) -> ProposalLifecycleService:
+        if self._proposal_service is None:
+            store = SQLiteStore(self._database_path)
+            store.initialize()
+            self._proposal_service = ProposalLifecycleService(TradeProposalRepository(store))
+        return self._proposal_service
+
+    def _record_submission_lifecycle(self, record: PaperOrderRecord) -> None:
+        """Project a local simulation order into the append-only R10 lifecycle."""
+
+        evidence = record.submission.price_evidence
+        if evidence is None:
+            return
+        intent = record.submission.ticket.intent
+        proposal_id = _proposal_id(intent.intent_id)
+        provenance = (
+            "qt-paper-session-controller:v1",
+            f"price-source:{evidence.source}",
+            "execution:local-simulation-only",
+        )
+        strategy_id = (
+            intent.signal_id.split(":", 1)[0]
+            if intent.signal_id and ":" in intent.signal_id
+            else "manual-paper"
+        )
+        proposal = TradeProposalRecord(
+            proposal_id=proposal_id,
+            created_at_utc=record.submitted_at_utc,
+            environment=evidence.identity.environment.lower(),
+            account_ref=evidence.identity.account_ref,
+            instrument_id=intent.product_id,
+            strategy_id=strategy_id,
+            signal_id=intent.signal_id or intent.intent_id,
+            expires_at_utc=intent.expires_at_utc,
+            provenance=provenance,
+        )
+        decision = record.outcome.risk_decision
+        decision_id = _risk_decision_id(intent.intent_id, decision.status.value)
+        try:
+            lifecycle = self._proposal_lifecycle()
+            lifecycle.ensure_detected(proposal)
+            lifecycle.correlate(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                entity_type=ProposalCorrelationType.ORDER_INTENT,
+                entity_id=intent.intent_id,
+                provenance=provenance,
+            )
+            lifecycle.correlate(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                entity_type=ProposalCorrelationType.RISK_DECISION,
+                entity_id=decision_id,
+                provenance=provenance,
+            )
+            if not decision.approved:
+                lifecycle.ensure_transition(
+                    proposal_id,
+                    occurred_at_utc=record.submitted_at_utc,
+                    to_state=ProposalState.BLOCKED,
+                    reason_codes=tuple(reason.value for reason in decision.reasons)
+                    or ("RISK_REJECTED",),
+                    provenance=provenance,
+                    risk_decision_id=decision_id,
+                )
+                return
+            lifecycle.ensure_transition(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                to_state=ProposalState.QUALIFIED,
+                reason_codes=("RISK_INPUTS_ATTESTED",),
+                provenance=provenance,
+                risk_decision_id=decision_id,
+            )
+            lifecycle.ensure_transition(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                to_state=ProposalState.APPROVED,
+                reason_codes=("LOCAL_SIMULATION_CONFIRMED",),
+                provenance=provenance,
+                risk_decision_id=decision_id,
+            )
+            lifecycle.ensure_transition(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                to_state=ProposalState.SUBMITTED,
+                reason_codes=("LOCAL_PAPER_BROKER_SUBMISSION",),
+                provenance=provenance,
+                risk_decision_id=decision_id,
+                order_id=intent.intent_id,
+            )
+            lifecycle.correlate(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                entity_type=ProposalCorrelationType.ORDER,
+                entity_id=intent.intent_id,
+                provenance=provenance,
+            )
+            execution = record.outcome.execution_result
+            if execution.status is not ExecutionStatus.CONFIRMED:
+                lifecycle.ensure_transition(
+                    proposal_id,
+                    occurred_at_utc=record.submitted_at_utc,
+                    to_state=ProposalState.FAILED,
+                    reason_codes=(execution.message or execution.status.value,),
+                    provenance=provenance,
+                    order_id=intent.intent_id,
+                )
+                return
+            position_id = execution.broker_reference or intent.intent_id
+            lifecycle.ensure_transition(
+                proposal_id,
+                occurred_at_utc=record.submitted_at_utc,
+                to_state=ProposalState.EXECUTED,
+                reason_codes=("LOCAL_SIMULATION_FILL_CONFIRMED",),
+                provenance=provenance,
+                order_id=intent.intent_id,
+                position_id=position_id,
+            )
+            for entity_type in (
+                ProposalCorrelationType.POSITION,
+                ProposalCorrelationType.FILL,
+            ):
+                lifecycle.correlate(
+                    proposal_id,
+                    occurred_at_utc=record.submitted_at_utc,
+                    entity_type=entity_type,
+                    entity_id=position_id,
+                    provenance=provenance,
+                )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            LOGGER.error("Local simulation lifecycle projection failed: %s", exc)
+
+    def _record_closed_position_lifecycle(
+        self,
+        snapshot: PaperPositionSnapshot,
+        close_id: str,
+    ) -> None:
+        proposal_id = _proposal_id(snapshot.position.intent_id)
+        provenance = (
+            "qt-paper-session-controller:v1",
+            "execution:local-simulation-only",
+        )
+        occurred_at = self._now_provider()
+        try:
+            lifecycle = self._proposal_lifecycle()
+            lifecycle.ensure_transition(
+                proposal_id,
+                occurred_at_utc=occurred_at,
+                to_state=ProposalState.CLOSED,
+                reason_codes=("LOCAL_SIMULATION_POSITION_CLOSED",),
+                provenance=provenance,
+                position_id=snapshot.position.position_id,
+            )
+            lifecycle.correlate(
+                proposal_id,
+                occurred_at_utc=occurred_at,
+                entity_type=ProposalCorrelationType.CLOSE,
+                entity_id=close_id,
+                provenance=provenance,
+            )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            LOGGER.error("Local simulation close lifecycle projection failed: %s", exc)
+
     def _publish_health(self) -> None:
         now = self._now_provider()
         if self._last_error_at is not None:
@@ -328,3 +524,12 @@ class PaperSessionController(QtCore.QObject):
                 reason_codes=reasons,
             )
         )
+
+
+def _proposal_id(intent_id: str) -> str:
+    return f"simulation-proposal:{intent_id}"
+
+
+def _risk_decision_id(intent_id: str, status: str) -> str:
+    material = f"{intent_id}|{status}"
+    return f"risk-decision:{sha256(material.encode()).hexdigest()}"

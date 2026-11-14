@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -11,7 +12,13 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.analysis import ScoreBand, StrategySignal
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
-from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
+from trading_ig_assistant.domain.market_data import (
+    QUOTE_FRESHNESS_SECONDS,
+    PriceEvidence,
+    Quote,
+    QuoteIdentity,
+    opaque_ig_account_ref,
+)
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
 from trading_ig_assistant.domain.products import (
     AssetClass,
@@ -97,6 +104,8 @@ class ProductSelectorWidget(QtWidgets.QWidget):
         self._live_quotes: dict[str, Quote] = {}
         self._live_quote_received_at: dict[str, datetime] = {}
         self._selected_product: TradableProduct | None = None
+        self._price_environment: str | None = None
+        self._price_account_ref: str | None = None
         self._macro_state: MacroRibbonState | None = None
         self._ai_context_snapshot: MarketContextSnapshot | None = None
         self._market_bindings: dict[str, IGProductMarketBinding] = {}
@@ -246,6 +255,21 @@ class ProductSelectorWidget(QtWidgets.QWidget):
     def set_chart_source(self, product: TradableProduct | None) -> None:
         self.paper_ticket.set_chart_source(product)
 
+    def set_ig_price_scope(self, environment: str | None, account_id: str | None) -> None:
+        """Set the exact connection scope allowed to attest simulation prices."""
+
+        normalized_environment = (environment or "").strip().upper() or None
+        account_ref = opaque_ig_account_ref(account_id) if account_id else None
+        if (
+            normalized_environment == self._price_environment
+            and account_ref == self._price_account_ref
+        ):
+            return
+        self._price_environment = normalized_environment
+        self._price_account_ref = account_ref
+        self.clear_live_quotes()
+        self.paper_ticket.set_expected_price_scope(normalized_environment, account_ref)
+
     def set_market_context(
         self,
         state: MacroRibbonState,
@@ -275,8 +299,9 @@ class ProductSelectorWidget(QtWidgets.QWidget):
     def set_live_quote(self, quote: Quote | None) -> None:
         if quote is None:
             return
+        received_at = datetime.now(UTC)
         self._live_quotes[quote.epic] = quote
-        self._live_quote_received_at[quote.epic] = datetime.now(UTC)
+        self._live_quote_received_at[quote.epic] = received_at
         for table, row_index in self._rows_by_epic.get(quote.epic, []):
             self._set_table_value(table, row_index, 1, _format_number(quote.bid))
             self._set_table_value(table, row_index, 2, _format_number(quote.offer))
@@ -297,8 +322,64 @@ class ProductSelectorWidget(QtWidgets.QWidget):
                 "-" if is_option else _format_signed_number(quote.percent_change),
             )
         if self._selected_product is not None and self._selected_product.epic == quote.epic:
-            self.paper_ticket.set_quote(quote)
+            self.paper_ticket.set_quote(quote, received_at_utc=received_at)
+            self.paper_ticket.set_price_evidence(
+                self._build_price_evidence(self._selected_product, quote, received_at)
+            )
             self._render_market_summary()
+
+    def _build_price_evidence(
+        self,
+        product: TradableProduct,
+        quote: Quote,
+        received_at: datetime,
+    ) -> PriceEvidence | None:
+        currency = (product.currency or "").strip().upper()
+        market_state = (quote.market_state or product.status or "").strip().upper()
+        if (
+            self._price_environment not in {"DEMO", "LIVE"}
+            or not self._price_account_ref
+            or len(currency) != 3
+            or quote.bid is None
+            or quote.offer is None
+            or market_state != "TRADEABLE"
+            or quote.delayed is True
+        ):
+            return None
+        bid = Decimal(str(quote.bid))
+        ask = Decimal(str(quote.offer))
+        if bid <= 0 or ask < bid:
+            return None
+        market_timestamp = None
+        if quote.timestamp_ms is not None:
+            try:
+                market_timestamp = datetime.fromtimestamp(quote.timestamp_ms / 1000, tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                market_timestamp = None
+        scale = max(0, -bid.as_tuple().exponent, -ask.as_tuple().exponent)
+        identity = QuoteIdentity(
+            product_epic=product.epic,
+            source_epic=quote.epic,
+            environment=self._price_environment,
+            account_ref=self._price_account_ref,
+            product_type=product.product_type.value,
+            currency=currency,
+            price_scale=scale,
+            rights=("price:bid", "price:ask", "use:simulation-only"),
+        )
+        return PriceEvidence(
+            identity=identity,
+            bid=bid,
+            ask=ask,
+            mid=(bid + ask) / Decimal("2"),
+            market_timestamp_utc=market_timestamp,
+            received_at_utc=received_at,
+            source="ig-lightstreamer",
+            fresh_until_utc=received_at + timedelta(seconds=QUOTE_FRESHNESS_SECONDS),
+            market_state=market_state,
+            delayed=False,
+            provenance=("legacy-product-selector", "exact-session-quote"),
+        )
 
     def live_quote_for_epic(self, epic: str) -> Quote | None:
         """Return the latest session quote without falling back to discovery snapshots."""

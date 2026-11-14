@@ -16,8 +16,18 @@ from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 
-TECHNICAL_EVENT_TYPES = frozenset(
-    {"technical_signal_evaluated", "technical_analysis_failed"}
+SIGNAL_EVENT_TYPES = frozenset(
+    {
+        "technical_signal_evaluated",
+        "technical_analysis_evaluated",
+        "technical_analysis_skipped",
+    }
+)
+FAILURE_EVENT_TYPES = frozenset(
+    {"technical_analysis_failed", "technical_analysis_unavailable"}
+)
+TECHNICAL_EVENT_TYPES = SIGNAL_EVENT_TYPES | FAILURE_EVENT_TYPES | frozenset(
+    {"technical_analysis_recovered"}
 )
 
 
@@ -98,10 +108,10 @@ class TechnicalValidationExporter:
             bundle_directory=destination,
             event_count=len(events),
             signal_count=sum(
-                event.event_type == "technical_signal_evaluated" for event in events
+                event.event_type in SIGNAL_EVENT_TYPES for event in events
             ),
             failure_count=sum(
-                event.event_type == "technical_analysis_failed" for event in events
+                event.event_type in FAILURE_EVENT_TYPES for event in events
             ),
         )
 
@@ -134,10 +144,10 @@ def _export_event(event: JournalEvent) -> dict[str, Any]:
 
 def _summary(events: tuple[JournalEvent, ...], generated_at: datetime) -> dict[str, Any]:
     signals = tuple(
-        event for event in events if event.event_type == "technical_signal_evaluated"
+        event for event in events if event.event_type in SIGNAL_EVENT_TYPES
     )
     failures = tuple(
-        event for event in events if event.event_type == "technical_analysis_failed"
+        event for event in events if event.event_type in FAILURE_EVENT_TYPES
     )
     return {
         "format_version": TechnicalValidationExporter.FORMAT_VERSION,

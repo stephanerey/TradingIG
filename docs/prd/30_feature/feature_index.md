@@ -5,7 +5,7 @@
 
 > **PRD Policy:** **PROJECT (editable)** — Fill and update this file for the current project.
 
-**Last updated:** 2026-10-22
+**Last updated:** 2026-11-14
 
 | ID | Feature | Priority | Phase | Spec |
 |---|---|---:|---|---|
@@ -46,3 +46,7 @@ The earlier Pxx table is historical; use this mapping for restart dependencies. 
 | F011 | Persistent context ribbon | R04/R05 | [F011](F011_global_market_context_ribbon.md) |
 | F012 | Windows workspace and validated settings | R04 | [F012](F012_windows_workspace_and_settings.md) |
 | F013 | Alerts, diagnostics and resilience | R01/R03/R06 | [F013](F013_alerts_diagnostics_and_resilience.md) |
+
+## Addenda transverses
+
+- [R10 — Fiabilité, historique, replay et fondations Strategy Lab](R10_reliability_history_strategy_lab_addendum.md)

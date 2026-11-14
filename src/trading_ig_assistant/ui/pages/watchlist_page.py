@@ -28,6 +28,7 @@ from trading_ig_assistant.domain.market_data import (
     ChartCandleUpdate,
     ChartPriceBasis,
     Quote,
+    opaque_ig_account_ref,
 )
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
 from trading_ig_assistant.domain.products import (
@@ -80,6 +81,7 @@ class WatchlistPage(QtWidgets.QWidget):
         self._tracked_products: dict[str, ProductRowVM] = {}
         self._managed_watchlist = False
         self._environment = environment.strip().upper() or "INCONNU"
+        self._account_ref = "ig-account:unknown"
         self._chart_updates: dict[str, list[ChartCandleUpdate]] = {}
         self._pending_chart_update: ChartCandleUpdate | None = None
         self._analysis_signature: tuple[object, ...] | None = None
@@ -304,6 +306,13 @@ class WatchlistPage(QtWidgets.QWidget):
         self._render_selected_history()
         self.chart.set_stream_status("WARMING_UP")
         self._refresh_history_panel()
+
+    def set_market_context(self, environment: str, account_id: str | None) -> None:
+        """Attach the exact non-secret IG context used by price evidence."""
+
+        self.set_environment(environment)
+        self._account_ref = opaque_ig_account_ref(account_id)
+        self._refresh_paper_ticket()
 
     def select_catalogue_product(
         self,
@@ -610,6 +619,8 @@ class WatchlistPage(QtWidgets.QWidget):
                 product=product,
                 binding=self._selected_product_binding,
                 evaluated_at_utc=datetime.now(UTC),
+                environment=self._environment,
+                account_ref=self._account_ref,
             )
         )
 

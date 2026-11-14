@@ -1,8 +1,7 @@
-"""Canonical candle history store with local stream-cache persistence."""
+"""Canonical candle history with SQLite M1 reload and legacy diagnostic cache."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -20,10 +19,20 @@ from trading_ig_assistant.domain.market_data import (
     ChartCandleUpdate,
     ChartPriceBasis,
     PriceSeries,
+    opaque_ig_account_ref,
+)
+from trading_ig_assistant.persistence.repositories import (
+    DuplicateResearchRecordError,
+    MarketCandleRepository,
+    MarketCandleScope,
+    MarketDataEventRepository,
 )
 from trading_ig_assistant.services.candle_aggregation_service import (
     CandleAggregationService,
     chart_update_ohlc,
+)
+from trading_ig_assistant.services.market_history_research_service import (
+    detect_market_data_gaps,
 )
 
 
@@ -40,13 +49,24 @@ class CandleHistoryService:
         *,
         candle_aggregation_service: CandleAggregationService | None = None,
         cache_root_provider: Callable[[], Path] | None = None,
+        market_candle_repository: MarketCandleRepository | None = None,
+        market_data_event_repository: MarketDataEventRepository | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self._aggregation_service = candle_aggregation_service or CandleAggregationService()
         self._cache_root_provider = cache_root_provider or _stream_cache_root
+        self._market_candle_repository = market_candle_repository
+        self._market_data_event_repository = market_data_event_repository
+        self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._current_series: ChartCandleSeries | None = None
         self._session_m1_candles: dict[
             tuple[str, str, str, ChartPriceBasis],
             tuple[Candle, ...],
+        ] = {}
+        self._hydrated_session_keys: set[tuple[str, str, str, ChartPriceBasis]] = set()
+        self._session_sources: dict[
+            tuple[str, str, str, ChartPriceBasis],
+            tuple[CandleSource, ...],
         ] = {}
 
     @property
@@ -76,6 +96,13 @@ class CandleHistoryService:
             chart_source_epic=chart_source_epic,
             price_basis=price_basis,
         )
+        self._hydrate_session_key(
+            key=key,
+            environment=environment,
+            account_id=account_id,
+            chart_source_epic=chart_source_epic,
+            price_basis=price_basis,
+        )
         canonical = self._session_m1_candles.get(key, ())
         candles = _aggregate_session_candles(
             canonical,
@@ -87,7 +114,7 @@ class CandleHistoryService:
             resolution_seconds=resolution_seconds,
             price_basis=price_basis,
             candles=candles,
-            sources=(CandleSource.STREAM,) if candles else (),
+            sources=self._session_sources.get(key, ()) if candles else (),
         )
         return self._current_series
 
@@ -102,11 +129,11 @@ class CandleHistoryService:
         price_basis: ChartPriceBasis,
         chart_update: ChartCandleUpdate,
     ) -> ChartCandleSeries:
-        """Retain one session-only M1 update and rebuild the requested chart timeframe.
+        """Retain one M1 update and rebuild the requested chart timeframe.
 
-        All three price bases are retained in memory from the same broker update so changing the
-        displayed basis does not discard observations already received during this process. No
-        persisted cache is read or written by this path.
+        All three price bases are retained from the same broker update so changing the displayed
+        basis does not discard observations. When a repository is configured, only explicitly
+        closed M1 candles are appended to SQLite; an unfinished candle remains memory-only.
         """
         if _chart_interval_seconds(chart_update.interval) != 60:
             raise ValueError("session candle accumulation requires a 1MINUTE stream")
@@ -144,11 +171,41 @@ class CandleHistoryService:
                 chart_source_epic=chart_source_epic,
                 price_basis=basis,
             )
+            self._hydrate_session_key(
+                key=key,
+                environment=environment,
+                account_id=account_id,
+                chart_source_epic=chart_source_epic,
+                price_basis=basis,
+            )
             self._session_m1_candles[key] = _merge_candles(
                 self._session_m1_candles.get(key, ()),
                 (candle,),
                 prefer_incoming=True,
             )
+            self._session_sources[key] = _merge_sources(
+                self._session_sources.get(key, ()),
+                CandleSource.STREAM,
+            )
+            if (
+                chart_update.end_of_candle
+                and self._market_candle_repository is not None
+                and account_id is not None
+                and account_id.strip()
+            ):
+                scope = _market_candle_scope(
+                        environment=environment,
+                        account_id=account_id,
+                        chart_source_epic=chart_source_epic,
+                        price_basis=basis,
+                    )
+                appended = self._market_candle_repository.append_closed(
+                    scope,
+                    candle,
+                    source=CandleSource.STREAM,
+                )
+                if appended:
+                    self._record_new_gaps(scope)
         return self.session_series(
             environment=environment,
             account_id=account_id,
@@ -156,6 +213,64 @@ class CandleHistoryService:
             chart_source_epic=chart_source_epic,
             resolution_seconds=resolution_seconds,
             price_basis=price_basis,
+        )
+
+    def _record_new_gaps(self, scope: MarketCandleScope) -> None:
+        """Persist only attested continuity gaps; never infer a market closure."""
+
+        if self._market_data_event_repository is None:
+            return
+        recent = self._market_candle_repository.load_latest(scope, limit=2)
+        if len(recent) < 2:
+            return
+        for event in detect_market_data_gaps(
+            scope,
+            recent,
+            observed_at_utc=self._now_provider(),
+        ):
+            try:
+                self._market_data_event_repository.append(event)
+            except DuplicateResearchRecordError:
+                # Gap identities are deterministic, so a restart or a candle
+                # correction must not duplicate the same quality incident.
+                continue
+
+    def _hydrate_session_key(
+        self,
+        *,
+        key: tuple[str, str, str, ChartPriceBasis],
+        environment: IGEnvironment,
+        account_id: str | None,
+        chart_source_epic: str,
+        price_basis: ChartPriceBasis,
+    ) -> None:
+        if key in self._hydrated_session_keys:
+            return
+        self._hydrated_session_keys.add(key)
+        if (
+            self._market_candle_repository is None
+            or account_id is None
+            or not account_id.strip()
+        ):
+            return
+        persisted = self._market_candle_repository.load_latest(
+            _market_candle_scope(
+                environment=environment,
+                account_id=account_id,
+                chart_source_epic=chart_source_epic,
+                price_basis=price_basis,
+            )
+        )
+        if not persisted:
+            return
+        self._session_m1_candles[key] = _merge_candles(
+            persisted,
+            self._session_m1_candles.get(key, ()),
+            prefer_incoming=True,
+        )
+        self._session_sources[key] = _merge_sources(
+            self._session_sources.get(key, ()),
+            CandleSource.CACHE,
         )
 
     def activate_series(
@@ -639,6 +754,20 @@ def _session_key(
 
 
 def _account_marker(account_id: str | None) -> str:
-    if not account_id:
-        return "no-account"
-    return hashlib.sha1(account_id.encode("utf-8")).hexdigest()[:12]
+    return opaque_ig_account_ref(account_id).removeprefix("ig-account:")
+
+
+def _market_candle_scope(
+    *,
+    environment: IGEnvironment,
+    account_id: str | None,
+    chart_source_epic: str,
+    price_basis: ChartPriceBasis,
+) -> MarketCandleScope:
+    return MarketCandleScope(
+        environment=environment.value,
+        account_ref=opaque_ig_account_ref(account_id),
+        source_epic=chart_source_epic,
+        price_basis=price_basis,
+        resolution_seconds=60,
+    )

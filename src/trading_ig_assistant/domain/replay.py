@@ -17,6 +17,13 @@ class ReplayPricePrecision(StrEnum):
     OHLC_APPROXIMATION = "ohlc_approximation"
 
 
+class ReplayMode(StrEnum):
+    """Separates hypothesis discovery from strict point-in-time evaluation."""
+
+    EX_POST_DISCOVERY = "ex_post_discovery"
+    POINT_IN_TIME_REPLAY = "point_in_time_replay"
+
+
 @dataclass(frozen=True)
 class ReplayExperimentConfig:
     experiment_id: str
@@ -29,6 +36,7 @@ class ReplayExperimentConfig:
     currency: str
     fill_model_version: str
     price_precision: ReplayPricePrecision
+    replay_mode: ReplayMode = ReplayMode.POINT_IN_TIME_REPLAY
 
     def __post_init__(self) -> None:
         values = (
@@ -149,12 +157,21 @@ class ReplayTradeEvidence:
     latest_source_at_utc: datetime
     decision_at_utc: datetime
     initial_risk_amount: Decimal
+    maximum_favorable_excursion: Decimal | None = None
+    maximum_adverse_excursion: Decimal | None = None
+    execution_uncertainty_codes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_utc(self.latest_source_at_utc, "latest source")
         _require_utc(self.decision_at_utc, "decision")
         if self.initial_risk_amount <= 0:
             raise ValueError("replay initial risk must be positive")
+        if self.maximum_favorable_excursion is not None and self.maximum_favorable_excursion < 0:
+            raise ValueError("replay MFE must not be negative")
+        if self.maximum_adverse_excursion is not None and self.maximum_adverse_excursion < 0:
+            raise ValueError("replay MAE must not be negative")
+        if len(set(self.execution_uncertainty_codes)) != len(self.execution_uncertainty_codes):
+            raise ValueError("replay execution uncertainty codes must be unique")
         if self.position.status is not PaperPositionStatus.CLOSED:
             raise ValueError("replay metrics require a closed Paper position")
         if self.position.closed_at_utc is None or self.position.realized_pnl is None:
@@ -180,6 +197,12 @@ class ReplayMetrics:
     win_rate: Decimal
     max_drawdown: Decimal
     max_drawdown_r: Decimal
+    gross_profit: Decimal = Decimal("0")
+    gross_loss: Decimal = Decimal("0")
+    profit_factor: Decimal | None = None
+    average_mfe: Decimal | None = None
+    average_mae: Decimal | None = None
+    uncertain_trade_count: int = 0
 
 
 def _require_utc(value: datetime, label: str) -> None:

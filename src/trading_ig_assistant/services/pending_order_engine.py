@@ -42,6 +42,10 @@ class PendingOrderEngine:
         with self._lock:
             return self._orders[pending_id]
 
+    def orders(self) -> tuple[SoftwarePendingOrder, ...]:
+        with self._lock:
+            return tuple(self._orders.values())
+
     def transitions(self) -> tuple[PendingTransition, ...]:
         with self._lock:
             return tuple(self._transitions)
@@ -49,6 +53,38 @@ class PendingOrderEngine:
     def journal_events(self) -> tuple[JournalEvent, ...]:
         with self._lock:
             return tuple(self._journal_events)
+
+    def restore(
+        self,
+        *,
+        orders: tuple[SoftwarePendingOrder, ...],
+        transitions: tuple[PendingTransition, ...] = (),
+        journal_events: tuple[JournalEvent, ...] = (),
+    ) -> None:
+        """Restore durable state without inventing transient trigger observations."""
+
+        with self._lock:
+            order_map = {order.pending_id: order for order in orders}
+            if len(order_map) != len(orders):
+                raise ValueError("pending checkpoint contains duplicate orders")
+            if any(item.pending_id not in order_map for item in transitions):
+                raise ValueError("pending transition has no matching order")
+            for item in transitions:
+                if item.timestamp_utc.tzinfo is None:
+                    raise ValueError("pending transition timestamp must be timezone-aware")
+            event_ids = {event.event_id for event in journal_events}
+            if len(event_ids) != len(journal_events):
+                raise ValueError("pending checkpoint contains duplicate journal events")
+
+            self._orders = order_map
+            self._transitions = list(transitions)
+            self._journal_events = list(journal_events)
+            self._event_sequence = _max_event_sequence(journal_events)
+            # Previous ticks and hold timers are deliberately not reconstructed. A
+            # restarted process must observe the condition again before triggering.
+            self._previous_prices.clear()
+            self._last_observed_at.clear()
+            self._hold_started.clear()
 
     def arm(self, pending_id: str, timestamp_utc: datetime) -> SoftwarePendingOrder:
         with self._lock:
@@ -254,3 +290,14 @@ class PendingOrderEngine:
             )
         )
         return updated
+
+
+def _max_event_sequence(events: tuple[JournalEvent, ...]) -> int:
+    sequence = 0
+    for event in events:
+        if not event.event_id.startswith("PENDING-EVENT-"):
+            continue
+        suffix = event.event_id.removeprefix("PENDING-EVENT-")
+        if suffix.isdigit():
+            sequence = max(sequence, int(suffix))
+    return sequence

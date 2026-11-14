@@ -10,7 +10,11 @@ from uuid import uuid4
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus, OrderDirection
-from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
+from trading_ig_assistant.domain.market_data import (
+    QUOTE_FRESHNESS_SECONDS,
+    PriceEvidence,
+    Quote,
+)
 from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuote
 from trading_ig_assistant.domain.products import ProductType, TradableProduct
 from trading_ig_assistant.domain.risk import (
@@ -54,6 +58,9 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self._chart_source: TradableProduct | None = None
         self._quote: Quote | None = None
         self._quote_received_at_utc: datetime | None = None
+        self._price_evidence: PriceEvidence | None = None
+        self._expected_price_environment: str | None = None
+        self._expected_price_account_ref: str | None = None
         self._open_exposures: tuple[ExposureState, ...] = ()
         self.last_ticket: TicketDraft | None = None
         self.last_submission: PaperTicketSubmission | None = None
@@ -235,6 +242,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         if product_changed:
             self._quote = None
             self._quote_received_at_utc = None
+            self._price_evidence = None
             self._verified_underlying_id = None
         self._product = product
         metadata_currency = (product.currency or "").strip().upper()
@@ -287,6 +295,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             had_quote_or_evaluation = self._quote is not None or self.last_submission is not None
             self._quote = None
             self._quote_received_at_utc = None
+            self._price_evidence = None
             self._invalidate_evaluation()
             if had_quote_or_evaluation:
                 self.summary.setPlainText(
@@ -297,6 +306,9 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             return
         if self._product is None or quote.epic != self._product.epic:
             return
+        # A proof is tied to one exact observation.  Replacing the visible quote
+        # must never retain the authorization attached to the previous tick.
+        self._price_evidence = None
         self._quote = quote
         self._quote_received_at_utc = received_at_utc or self._now_provider()
         if quote.delayed is True:
@@ -305,6 +317,37 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
                 "Cotation différée : proposition simulée indisponible jusqu'à réception "
                 "d'un prix utilisable."
             )
+        self._refresh_product_status()
+
+    def set_price_evidence(self, evidence: PriceEvidence | None) -> None:
+        if evidence is not None and (
+            self._product is None or evidence.identity.product_epic != self._product.epic
+        ):
+            return
+        self._price_evidence = evidence
+        self._invalidate_evaluation()
+        self._refresh_product_status()
+
+    def set_expected_price_scope(
+        self,
+        environment: str | None,
+        account_ref: str | None,
+    ) -> None:
+        """Bind future price evidence to the active IG environment and account."""
+
+        normalized_environment = (environment or "").strip().upper() or None
+        normalized_account_ref = (account_ref or "").strip() or None
+        if normalized_environment not in {None, "DEMO", "LIVE"}:
+            raise ValueError("Unsupported IG price environment")
+        if (
+            normalized_environment == self._expected_price_environment
+            and normalized_account_ref == self._expected_price_account_ref
+        ):
+            return
+        self._expected_price_environment = normalized_environment
+        self._expected_price_account_ref = normalized_account_ref
+        self._price_evidence = None
+        self._invalidate_evaluation()
         self._refresh_product_status()
 
     @QtCore.pyqtSlot()
@@ -434,6 +477,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             raise ValueError("cotation IG différée; attendre un prix utilisable")
         if not self._quote_is_fresh():
             raise ValueError("prix périmé; attendre une nouvelle cotation")
+        now = self._now_provider()
         market_status = (quote.market_state or product.status or "").upper()
         if market_status != "TRADEABLE":
             raise ValueError("marché non confirmé TRADEABLE")
@@ -447,7 +491,6 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
                 "une Barrière exige le niveau KO et une estimation explicite de perte max KO"
             )
 
-        now = self._now_provider()
         direction = self.direction.currentData()
         if not isinstance(direction, OrderDirection):
             direction = OrderDirection(str(direction))
@@ -457,6 +500,11 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         metadata_currency = (product.currency or "").strip().upper()
         if metadata_currency and currency != metadata_currency:
             raise ValueError("la devise confirmée ne correspond pas à la métadonnée produit")
+        evidence_error = self._price_evidence_error(currency=currency, now=now)
+        if evidence_error is not None:
+            raise ValueError(evidence_error)
+        evidence = self._price_evidence
+        assert evidence is not None
         paper_quote = PaperQuote(
             product_id=product.epic,
             observed_at_utc=now,
@@ -553,6 +601,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             risk_settings=settings,
             quote=paper_quote,
             assumptions=assumptions,
+            price_evidence=evidence,
         )
         return submission, decision, extra_rejections, ui_warnings
 
@@ -672,6 +721,48 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         age = (self._now_provider() - self._quote_received_at_utc).total_seconds()
         return 0 <= age <= QUOTE_FRESHNESS_SECONDS
 
+    def _price_evidence_error(
+        self,
+        *,
+        currency: str | None,
+        now: datetime | None = None,
+    ) -> str | None:
+        product = self._product
+        quote = self._quote
+        evidence = self._price_evidence
+        if evidence is None:
+            return "preuve de prix IG absente; attendre une cotation attestée"
+        if product is None or quote is None or quote.bid is None or quote.offer is None:
+            return "preuve de prix sans cotation correspondante"
+        identity = evidence.identity
+        if identity.product_epic != product.epic or identity.source_epic != product.epic:
+            return "preuve de prix incompatible avec le produit exact"
+        if identity.product_type != product.product_type.value:
+            return "preuve de prix incompatible avec le type de produit"
+        if self._expected_price_environment is not None and (
+            identity.environment.upper() != self._expected_price_environment
+        ):
+            return "preuve de prix issue d'un autre environnement IG"
+        if self._expected_price_account_ref is not None and (
+            identity.account_ref != self._expected_price_account_ref
+        ):
+            return "preuve de prix issue d'un autre compte IG"
+        if currency is not None and identity.currency.upper() != currency.upper():
+            return "preuve de prix incompatible avec la devise confirmée"
+        if evidence.bid != Decimal(str(quote.bid)) or evidence.ask != Decimal(str(quote.offer)):
+            return "preuve de prix incompatible avec le bid/ask affiché"
+        if self._quote_received_at_utc != evidence.received_at_utc:
+            return "preuve de prix incompatible avec l'observation affichée"
+        quote_state = (quote.market_state or product.status or "").upper()
+        if quote_state and evidence.market_state.upper() != quote_state:
+            return "preuve de prix incompatible avec l'état du marché"
+        required_rights = {"price:bid", "price:ask", "use:simulation-only"}
+        if not required_rights.issubset(set(identity.rights)):
+            return "droits de la preuve de prix insuffisants pour la simulation"
+        if not evidence.is_usable_at(now or self._now_provider()):
+            return "preuve de prix IG périmée ou non exploitable"
+        return None
+
     def _refresh_product_status(self) -> None:
         product = self._product
         if product is None:
@@ -700,11 +791,16 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self.product_status.setText(
             f"{product.name or product.epic} — {product.product_type.value} — {quote_text}"
         )
+        currency = self.product_currency.text().strip().upper()
+        proof_ready = self._price_evidence_error(
+            currency=currency if len(currency) == 3 and currency.isalpha() else None
+        ) is None
         quote_ready = (
             self._quote is not None
             and self._quote.bid is not None
             and self._quote.offer is not None
             and self._quote_is_fresh()
+            and proof_ready
         )
         self.evaluate_button.setEnabled(quote_ready)
 

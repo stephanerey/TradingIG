@@ -1,0 +1,21 @@
+task: r10-reliability-history
+date: 2026-11-14
+status: implemented_pending_grouped_validation
+method: SR-4.1
+branch: docs/gui-v2-prd
+pass:
+  lots:
+    - R10-00
+    - R10-01
+    - R10-02
+    - R10-03
+    - R10-04
+    - R10-05
+    - R10-06
+    - R10-07-foundations
+    - dashboard-foundations
+  validation: grouped
+safety:
+  real_orders: disabled
+  automatic_trading: disabled
+  migrations: additive_only

@@ -218,6 +218,7 @@ class PaperBroker:
                 currency=quote.currency,
                 price_provenance=quote.provenance,
                 fill_model_version=assumptions.model_version,
+                original_quantity=intent.quantity,
             )
             self._positions[position_id] = position
             result = ExecutionResult(
@@ -309,6 +310,70 @@ class PaperBroker:
                 return self._position_rejection(account, position_id, "STALE_PRICE")
             return self._close_locked(position, quote, PaperExitReason.MANUAL)
 
+    def close_partial(
+        self,
+        account: AccountRef,
+        position_id: str,
+        quantity: Decimal,
+    ) -> ExecutionResult:
+        """Close a strict portion of one local position at the current executable quote."""
+
+        self._require_account(account)
+        with self._lock:
+            position = self._open_position(account, position_id)
+            if position is None:
+                return self._position_rejection(account, position_id, "OPEN_POSITION_NOT_FOUND")
+            if quantity <= 0 or quantity >= position.quantity:
+                return self._position_rejection(account, position_id, "INVALID_PARTIAL_QUANTITY")
+            quote = self._quotes.get(position.product_id)
+            if quote is None:
+                return self._position_rejection(account, position_id, "PAPER_QUOTE_MISSING")
+            if not quote.fresh:
+                return self._position_rejection(account, position_id, "STALE_PRICE")
+            assumptions = self._approved_assumptions.get(
+                position.intent_id, self._assumptions
+            )
+            close_price = quote.bid - assumptions.slippage_points_per_side
+            if position.direction is OrderDirection.SELL:
+                close_price = quote.ask + assumptions.slippage_points_per_side
+            if close_price <= 0:
+                return self._position_rejection(account, position_id, "INVALID_SIMULATED_FILL")
+
+            closing_fee = assumptions.fee_per_unit_per_side * quantity
+            gross_pnl = (close_price - position.entry_price) * quantity
+            if position.direction is OrderDirection.SELL:
+                gross_pnl = -gross_pnl
+            opening_fee_share = position.opening_fee * quantity / position.initial_quantity
+            partial_net = gross_pnl - opening_fee_share - closing_fee
+            updated = replace(
+                position,
+                quantity=position.quantity - quantity,
+                partial_realized_pnl=position.partial_realized_pnl + partial_net,
+                partial_closing_fee=position.partial_closing_fee + closing_fee,
+            )
+            self._positions[position_id] = updated
+            self._record(
+                updated,
+                quote,
+                "PAPER_POSITION_PARTIALLY_CLOSED",
+                {
+                    "closed_quantity": str(quantity),
+                    "remaining_quantity": str(updated.quantity),
+                    "close_price": str(close_price),
+                    "closing_fee": str(closing_fee),
+                    "fill_model": assumptions.model_version,
+                    "price_provenance": quote.provenance,
+                },
+                pnl_amount=partial_net,
+            )
+            return ExecutionResult(
+                intent_id=position.intent_id,
+                account=account,
+                status=ExecutionStatus.CONFIRMED,
+                broker_reference=position_id,
+                message="PAPER_PARTIAL_CLOSE_CONFIRMED",
+            )
+
     def process_quote(self, quote: PaperQuote) -> tuple[ExecutionResult, ...]:
         """Apply one chronological quote and close paper stops/targets/KO at executable side."""
         with self._lock:
@@ -379,17 +444,26 @@ class PaperBroker:
                 position.position_id,
                 "INVALID_SIMULATED_FILL",
             )
-        closing_fee = assumptions.fee_per_unit_per_side * position.quantity
+        final_closing_fee = assumptions.fee_per_unit_per_side * position.quantity
         price_pnl = (close_price - position.entry_price) * position.quantity
         if position.direction is OrderDirection.SELL:
             price_pnl = -price_pnl
-        realized_pnl = price_pnl - position.opening_fee - closing_fee
+        remaining_opening_fee = (
+            position.opening_fee * position.quantity / position.initial_quantity
+        )
+        realized_pnl = (
+            position.partial_realized_pnl
+            + price_pnl
+            - remaining_opening_fee
+            - final_closing_fee
+        )
+        total_closing_fee = position.partial_closing_fee + final_closing_fee
         closed = replace(
             position,
             status=PaperPositionStatus.CLOSED,
             closed_at_utc=quote.observed_at_utc,
             close_price=close_price,
-            closing_fee=closing_fee,
+            closing_fee=total_closing_fee,
             realized_pnl=realized_pnl,
             exit_reason=reason,
         )
@@ -407,7 +481,7 @@ class PaperBroker:
             "PAPER_POSITION_CLOSED",
             {
                 "close_price": str(close_price),
-                "closing_fee": str(closing_fee),
+                "closing_fee": str(total_closing_fee),
                 "exit_reason": reason.value,
                 "fill_model": assumptions.model_version,
                 "price_provenance": quote.provenance,

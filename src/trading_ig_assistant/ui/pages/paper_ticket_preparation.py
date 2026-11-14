@@ -211,6 +211,7 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
             ),
             received_at_utc=snapshot.quote_received_at_utc,
         )
+        self.draft.set_price_evidence(snapshot.price_evidence)
 
     def _open_draft(self) -> None:
         snapshot = self._snapshot

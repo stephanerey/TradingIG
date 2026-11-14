@@ -27,6 +27,18 @@ def summarize_replay(
     net_pnl = sum(pnl_values, start=Decimal("0"))
     total_r = sum(r_values, start=Decimal("0"))
     divisor = Decimal(trade_count) if trade_count else Decimal("1")
+    gross_profit = sum((value for value in pnl_values if value > 0), start=Decimal("0"))
+    gross_loss = -sum((value for value in pnl_values if value < 0), start=Decimal("0"))
+    mfe_values = tuple(
+        trade.maximum_favorable_excursion
+        for trade in trades
+        if trade.maximum_favorable_excursion is not None
+    )
+    mae_values = tuple(
+        trade.maximum_adverse_excursion
+        for trade in trades
+        if trade.maximum_adverse_excursion is not None
+    )
     return ReplayMetrics(
         config=config,
         trade_count=trade_count,
@@ -39,6 +51,12 @@ def summarize_replay(
         win_rate=Decimal(wins) / divisor if trade_count else Decimal("0"),
         max_drawdown=_max_drawdown(pnl_values),
         max_drawdown_r=_max_drawdown(r_values),
+        gross_profit=gross_profit,
+        gross_loss=gross_loss,
+        profit_factor=(gross_profit / gross_loss if gross_loss > 0 else None),
+        average_mfe=_average(mfe_values),
+        average_mae=_average(mae_values),
+        uncertain_trade_count=sum(bool(trade.execution_uncertainty_codes) for trade in trades),
     )
 
 
@@ -92,6 +110,12 @@ def _max_drawdown(values: tuple[Decimal, ...]) -> Decimal:
     return maximum
 
 
+def _average(values: tuple[Decimal, ...]) -> Decimal | None:
+    if not values:
+        return None
+    return sum(values, start=Decimal("0")) / Decimal(len(values))
+
+
 def _comparison_key(config: ReplayExperimentConfig) -> tuple[object, ...]:
     return (
         config.dataset_id,
@@ -102,4 +126,5 @@ def _comparison_key(config: ReplayExperimentConfig) -> tuple[object, ...]:
         config.currency,
         config.fill_model_version,
         config.price_precision,
+        config.replay_mode,
     )

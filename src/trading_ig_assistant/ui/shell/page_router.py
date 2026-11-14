@@ -11,6 +11,11 @@ from trading_ig_assistant.app.projections.health import HealthServiceVM
 from trading_ig_assistant.app.projections.macro import MacroVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
+from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
+from trading_ig_assistant.app.projections.research_diagnostics import (
+    MarketSeriesHealthVM,
+    ResearchExperimentVM,
+)
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -59,6 +64,9 @@ class PageRouter(QtCore.QObject):
         self._catalogue_snapshot: CatalogueVM | None = None
         self._scanner_snapshot: ScannerVM | None = None
         self._health_snapshot: tuple[HealthServiceVM, ...] = ()
+        self._data_quality_snapshot: tuple[MarketSeriesHealthVM, ...] = ()
+        self._research_snapshot: tuple[ResearchExperimentVM, ...] = ()
+        self._research_dashboard_snapshot: ResearchDashboardVM | None = None
         self._paper_history_snapshot: PaperHistoryVM | None = None
         self._macro_snapshot: MacroVM | None = None
         self._optimization_snapshot: OptimizationReviewVM | None = None
@@ -68,6 +76,7 @@ class PageRouter(QtCore.QObject):
         self._stream_total = 0
         self._stream_priority = 0
         self._chart_environment = self._config.environment.value.upper()
+        self._chart_account_id: str | None = None
         self._followed_product_epics: tuple[str, ...] = ()
 
     @property
@@ -85,6 +94,8 @@ class PageRouter(QtCore.QObject):
                     dashboard.set_snapshot(self._dashboard_snapshot)
                 if self._optimization_snapshot is not None:
                     dashboard.set_optimization(self._optimization_snapshot)
+                if self._research_dashboard_snapshot is not None:
+                    dashboard.set_research_snapshot(self._research_dashboard_snapshot)
                 page = dashboard
             elif key == "scanner":
                 scanner = ScannerPage(self._language)
@@ -108,6 +119,10 @@ class PageRouter(QtCore.QObject):
                     self._language,
                     self._chart_environment,
                     self._config.product_market_bindings,
+                )
+                watchlist.set_market_context(
+                    self._chart_environment,
+                    self._chart_account_id,
                 )
                 watchlist.paper_submission_requested.connect(self.paper_submission_requested)
                 watchlist.macro_open_requested.connect(lambda: self.open_page("macro"))
@@ -134,6 +149,8 @@ class PageRouter(QtCore.QObject):
             elif key == "diagnostics":
                 diagnostics = DiagnosticsPage(self._language)
                 diagnostics.set_health(self._health_snapshot)
+                diagnostics.set_data_quality(self._data_quality_snapshot)
+                diagnostics.set_research(self._research_snapshot)
                 page = diagnostics
             elif key == "history":
                 history = HistoryPage(self._language)
@@ -143,6 +160,7 @@ class PageRouter(QtCore.QObject):
                     history.set_paper_history(self._paper_history_snapshot)
                 if self._optimization_snapshot is not None:
                     history.set_optimization(self._optimization_snapshot)
+                history.set_research(self._research_snapshot)
                 page = history
             elif key == "macro":
                 macro = MacroPage(self._language)
@@ -230,11 +248,45 @@ class PageRouter(QtCore.QObject):
         if isinstance(page, WatchlistPage):
             page.set_environment(self._chart_environment)
 
+    def set_market_context(self, environment: str, account_id: str | None) -> None:
+        self._chart_environment = environment.strip().upper() or "INCONNU"
+        self._chart_account_id = account_id
+        page = self._pages.get("watchlist")
+        if isinstance(page, WatchlistPage):
+            page.set_market_context(self._chart_environment, account_id)
+
     def set_health_snapshot(self, snapshots: tuple[HealthServiceVM, ...]) -> None:
         self._health_snapshot = snapshots
         page = self._pages.get("diagnostics")
         if isinstance(page, DiagnosticsPage):
             page.set_health(snapshots)
+
+    def set_data_quality_snapshot(
+        self,
+        snapshots: tuple[MarketSeriesHealthVM, ...],
+    ) -> None:
+        self._data_quality_snapshot = snapshots
+        page = self._pages.get("diagnostics")
+        if isinstance(page, DiagnosticsPage):
+            page.set_data_quality(snapshots)
+
+    def set_research_snapshot(
+        self,
+        snapshots: tuple[ResearchExperimentVM, ...],
+    ) -> None:
+        self._research_snapshot = snapshots
+        page = self._pages.get("diagnostics")
+        if isinstance(page, DiagnosticsPage):
+            page.set_research(snapshots)
+        history = self._pages.get("history")
+        if isinstance(history, HistoryPage):
+            history.set_research(snapshots)
+
+    def set_research_dashboard_snapshot(self, snapshot: ResearchDashboardVM) -> None:
+        self._research_dashboard_snapshot = snapshot
+        page = self._pages.get("dashboard")
+        if isinstance(page, DashboardPage):
+            page.set_research_snapshot(snapshot)
 
     def set_paper_history_snapshot(self, snapshot: PaperHistoryVM) -> None:
         self._paper_history_snapshot = snapshot

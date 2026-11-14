@@ -55,7 +55,11 @@ from trading_ig_assistant.app.ui_facade import (
     build_empty_ui_facade,
 )
 from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
-from trading_ig_assistant.persistence.repositories import MarketAIAnalysisRepository
+from trading_ig_assistant.persistence.repositories import (
+    MarketAIAnalysisRepository,
+    MarketCandleRepository,
+    MarketDataEventRepository,
+)
 from trading_ig_assistant.persistence.research_quota_store import (
     JsonResearchQuotaStore,
     default_research_quota_path,
@@ -75,6 +79,9 @@ from trading_ig_assistant.services.quote_candle_fallback_service import (
     QuoteCandleFallbackService,
 )
 from trading_ig_assistant.services.research_quota_service import ResearchQuotaManager
+from trading_ig_assistant.services.research_read_model_service import (
+    ResearchReadModelService,
+)
 from trading_ig_assistant.services.technical_research_journal import (
     TechnicalResearchRecorder,
 )
@@ -104,6 +111,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         paper_session_controller: PaperSessionController | None = None,
         macro_context_controller: MacroContextController | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
+        research_read_model_service: ResearchReadModelService | None = None,
         workspace_persistence: bool = False,
     ) -> None:
         super().__init__()
@@ -118,6 +126,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._paper_session_controller = paper_session_controller
         self._macro_context_controller = macro_context_controller
         self._api_credentials_controller = api_credentials_controller
+        self._research_read_model_service = research_read_model_service
         self._quote_candle_fallback_service = QuoteCandleFallbackService()
         self._watchlist_environment = self._config.environment
         self._watchlist_account_id = self._initial_watchlist_account_id()
@@ -159,7 +168,37 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_macro_snapshot(macro_snapshot)
         self.macro_bar.set_snapshot(macro_snapshot)
         self.router.set_optimization_snapshot(self._facade.read_optimization())
+        self._research_refresh_timer = QtCore.QTimer(self)
+        self._research_refresh_timer.setInterval(30_000)
+        self._research_refresh_timer.timeout.connect(self._refresh_research_read_models)
+        if self._research_read_model_service is not None:
+            self._research_refresh_timer.start()
+            self._refresh_research_read_models()
         self.retranslate_ui()
+
+    @QtCore.pyqtSlot()
+    def _refresh_research_read_models(self) -> None:
+        service = self._research_read_model_service
+        if service is None:
+            return
+        try:
+            environment = self._watchlist_environment.value
+            account_id = self._watchlist_account_id
+            self.router.set_data_quality_snapshot(
+                service.data_quality(
+                    environment=environment,
+                    account_id=account_id,
+                )
+            )
+            self.router.set_research_snapshot(service.strategy_lab())
+            self.router.set_research_dashboard_snapshot(
+                service.dashboard(
+                    environment=environment,
+                    account_id=account_id,
+                )
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            LOGGER.warning("R10 read models could not be refreshed: %s", exc)
 
     def _bind_connection_controller(self) -> None:
         controller = self._connection_controller
@@ -456,10 +495,13 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
         self._watchlist_environment = normalized_environment
         self._watchlist_account_id = account_id
+        self.router.set_market_context(normalized_environment.value.upper(), account_id)
         epics = self._config.followed_epics_for(normalized_environment, account_id)
         self.router.set_followed_product_epics(epics)
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(epics)
+        if self._research_read_model_service is not None:
+            self._refresh_research_read_models()
 
     def _initial_watchlist_account_id(self) -> str | None:
         profile = self._config.connection_profiles.get(self._config.environment)
@@ -719,14 +761,18 @@ def run_gui_v2() -> int:
         priority_epics=priority_epics,
         chart_epics=initial_ig_reference_epics(),
     )
+    candle_store = SQLiteStore(default_paper_database_path())
+    candle_store.initialize()
     scanner_session_controller = ScannerSessionController(
         runtime,
         IGProductMarketBindingRegistry(config.product_market_bindings),
         config,
         reference_epics=initial_ig_reference_epics(),
         research_recorder=TechnicalResearchRecorder(
-            SQLiteStore(default_paper_database_path())
+            candle_store
         ),
+        market_candle_repository=MarketCandleRepository(candle_store),
+        market_data_event_repository=MarketDataEventRepository(candle_store),
     )
     paper_session_controller = PaperSessionController(
         runtime=runtime,
@@ -794,6 +840,7 @@ def run_gui_v2() -> int:
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
         api_credentials_controller=api_credentials_controller,
+        research_read_model_service=ResearchReadModelService(candle_store),
         workspace_persistence=True,
     )
     window.show()

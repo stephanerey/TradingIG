@@ -41,7 +41,7 @@ def default_log_path() -> Path:
 
 def configure_logging(
     *,
-    level: int = logging.DEBUG,
+    level: int = logging.INFO,
     log_dir: Path | None = None,
 ) -> Path:
     """Configure root logging once and return the active log file path."""
@@ -65,6 +65,8 @@ def configure_logging(
         handler.setLevel(level)
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         root_logger.addHandler(handler)
+    else:
+        existing_handler.setLevel(level)
 
     logging.getLogger(__name__).debug("Logging configured at %s", log_path)
     return log_path

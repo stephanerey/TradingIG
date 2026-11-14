@@ -14,6 +14,13 @@ from trading_ig_assistant.domain.adapter_contracts import (
     OrderIntent,
 )
 from trading_ig_assistant.domain.journal import JournalEvent, PnlStatus
+from trading_ig_assistant.domain.market_data import PriceEvidence, QuoteIdentity
+from trading_ig_assistant.domain.pending_orders import (
+    PendingOrderState,
+    PendingTransition,
+    PendingTriggerType,
+    SoftwarePendingOrder,
+)
 from trading_ig_assistant.domain.positions import (
     PaperExitReason,
     PaperFillAssumptions,
@@ -63,6 +70,10 @@ def encode_paper_session_state(state: PaperSessionState) -> dict[str, Any]:
             {"product_id": product_id, "currency": currency}
             for product_id, currency in state.currencies
         ],
+        "pending_orders": [_encode_pending_order(order) for order in state.pending_orders],
+        "pending_transitions": [
+            _encode_pending_transition(item) for item in state.pending_transitions
+        ],
     }
 
 
@@ -98,6 +109,108 @@ def decode_paper_session_state(payload: dict[str, Any]) -> PaperSessionState:
             )
             for entry in (_object(item, "currency") for item in _items(root, "currencies"))
         ),
+        pending_orders=tuple(
+            _decode_pending_order(_object(item, "pending_order"))
+            for item in _items_optional(root, "pending_orders")
+        ),
+        pending_transitions=tuple(
+            _decode_pending_transition(_object(item, "pending_transition"))
+            for item in _items_optional(root, "pending_transitions")
+        ),
+    )
+
+
+def _encode_pending_order(value: SoftwarePendingOrder) -> dict[str, Any]:
+    return {
+        "pending_id": value.pending_id,
+        "intent": _encode_intent(value.intent),
+        "trigger_type": value.trigger_type.value,
+        "trigger_level": _optional_decimal_text(value.trigger_level),
+        "trigger_zone": (
+            [str(value.trigger_zone[0]), str(value.trigger_zone[1])]
+            if value.trigger_zone is not None
+            else None
+        ),
+        "tolerance": str(value.tolerance),
+        "hold_seconds": value.hold_seconds,
+        "expires_at_utc": _datetime_text(value.expires_at_utc),
+        "confirmation_required": value.confirmation_required,
+        "max_acceptable_spread": _optional_decimal_text(value.max_acceptable_spread),
+        "max_acceptable_slippage": _optional_decimal_text(value.max_acceptable_slippage),
+        "state": value.state.value,
+        "armed_at_utc": _optional_datetime_text(value.armed_at_utc),
+        "last_transition_utc": _optional_datetime_text(value.last_transition_utc),
+    }
+
+
+def _decode_pending_order(value: dict[str, Any]) -> SoftwarePendingOrder:
+    zone_value = value.get("trigger_zone")
+    zone: tuple[Decimal, Decimal] | None = None
+    if zone_value is not None:
+        pair = _list(zone_value)
+        if len(pair) != 2:
+            raise ValueError("pending_order.trigger_zone must contain two bounds")
+        zone = (
+            _decimal_value(pair[0], "pending_order.trigger_zone.lower"),
+            _decimal_value(pair[1], "pending_order.trigger_zone.upper"),
+        )
+    return SoftwarePendingOrder(
+        pending_id=_text(value.get("pending_id"), "pending_order.pending_id"),
+        intent=_decode_intent(_object(value.get("intent"), "pending_order.intent")),
+        trigger_type=PendingTriggerType(
+            _text(value.get("trigger_type"), "pending_order.trigger_type")
+        ),
+        trigger_level=_optional_decimal_value(
+            value.get("trigger_level"), "pending_order.trigger_level"
+        ),
+        trigger_zone=zone,
+        tolerance=_decimal_value(value.get("tolerance"), "pending_order.tolerance"),
+        hold_seconds=_integer(value.get("hold_seconds"), "pending_order.hold_seconds"),
+        expires_at_utc=_datetime_value(
+            value.get("expires_at_utc"), "pending_order.expires_at_utc"
+        ),
+        confirmation_required=_boolean(
+            value.get("confirmation_required"), "pending_order.confirmation_required"
+        ),
+        max_acceptable_spread=_optional_decimal_value(
+            value.get("max_acceptable_spread"), "pending_order.max_acceptable_spread"
+        ),
+        max_acceptable_slippage=_optional_decimal_value(
+            value.get("max_acceptable_slippage"), "pending_order.max_acceptable_slippage"
+        ),
+        state=PendingOrderState(_text(value.get("state"), "pending_order.state")),
+        armed_at_utc=_optional_datetime_value(
+            value.get("armed_at_utc"), "pending_order.armed_at_utc"
+        ),
+        last_transition_utc=_optional_datetime_value(
+            value.get("last_transition_utc"), "pending_order.last_transition_utc"
+        ),
+    )
+
+
+def _encode_pending_transition(value: PendingTransition) -> dict[str, Any]:
+    return {
+        "pending_id": value.pending_id,
+        "previous_state": value.previous_state.value,
+        "current_state": value.current_state.value,
+        "timestamp_utc": _datetime_text(value.timestamp_utc),
+        "reason_code": value.reason_code,
+    }
+
+
+def _decode_pending_transition(value: dict[str, Any]) -> PendingTransition:
+    return PendingTransition(
+        pending_id=_text(value.get("pending_id"), "pending_transition.pending_id"),
+        previous_state=PendingOrderState(
+            _text(value.get("previous_state"), "pending_transition.previous_state")
+        ),
+        current_state=PendingOrderState(
+            _text(value.get("current_state"), "pending_transition.current_state")
+        ),
+        timestamp_utc=_datetime_value(
+            value.get("timestamp_utc"), "pending_transition.timestamp_utc"
+        ),
+        reason_code=_text(value.get("reason_code"), "pending_transition.reason_code"),
     )
 
 
@@ -139,6 +252,11 @@ def _encode_submission(value: PaperTicketSubmission) -> dict[str, Any]:
         "risk_settings": _encode_risk_settings(value.risk_settings),
         "quote": _encode_quote(value.quote),
         "assumptions": _encode_assumptions(value.assumptions),
+        "price_evidence": (
+            _encode_price_evidence(value.price_evidence)
+            if value.price_evidence is not None
+            else None
+        ),
     }
 
 
@@ -157,6 +275,83 @@ def _decode_submission(value: dict[str, Any]) -> PaperTicketSubmission:
         quote=_decode_quote(_object(value.get("quote"), "submission.quote")),
         assumptions=_decode_assumptions(
             _object(value.get("assumptions"), "submission.assumptions")
+        ),
+        price_evidence=(
+            _decode_price_evidence(
+                _object(value.get("price_evidence"), "submission.price_evidence")
+            )
+            if value.get("price_evidence") is not None
+            else None
+        ),
+    )
+
+
+def _encode_price_evidence(value: PriceEvidence) -> dict[str, Any]:
+    identity = value.identity
+    return {
+        "identity": {
+            "product_epic": identity.product_epic,
+            "source_epic": identity.source_epic,
+            "environment": identity.environment,
+            "account_ref": identity.account_ref,
+            "product_type": identity.product_type,
+            "currency": identity.currency,
+            "price_scale": identity.price_scale,
+            "rights": list(identity.rights),
+        },
+        "bid": str(value.bid),
+        "ask": str(value.ask),
+        "mid": str(value.mid),
+        "market_timestamp_utc": (
+            _datetime_text(value.market_timestamp_utc)
+            if value.market_timestamp_utc is not None
+            else None
+        ),
+        "received_at_utc": _datetime_text(value.received_at_utc),
+        "source": value.source,
+        "fresh_until_utc": _datetime_text(value.fresh_until_utc),
+        "market_state": value.market_state,
+        "delayed": value.delayed,
+        "provenance": list(value.provenance),
+    }
+
+
+def _decode_price_evidence(value: dict[str, Any]) -> PriceEvidence:
+    identity = _object(value.get("identity"), "price_evidence.identity")
+    market_timestamp = value.get("market_timestamp_utc")
+    return PriceEvidence(
+        identity=QuoteIdentity(
+            product_epic=_text(identity.get("product_epic"), "identity.product_epic"),
+            source_epic=_text(identity.get("source_epic"), "identity.source_epic"),
+            environment=_text(identity.get("environment"), "identity.environment"),
+            account_ref=_text(identity.get("account_ref"), "identity.account_ref"),
+            product_type=_text(identity.get("product_type"), "identity.product_type"),
+            currency=_text(identity.get("currency"), "identity.currency"),
+            price_scale=_integer(identity.get("price_scale"), "identity.price_scale"),
+            rights=tuple(
+                _text(item, "identity.right") for item in _list(identity.get("rights"))
+            ),
+        ),
+        bid=_decimal_value(value.get("bid"), "price_evidence.bid"),
+        ask=_decimal_value(value.get("ask"), "price_evidence.ask"),
+        mid=_decimal_value(value.get("mid"), "price_evidence.mid"),
+        market_timestamp_utc=(
+            _datetime_value(market_timestamp, "price_evidence.market_timestamp_utc")
+            if market_timestamp is not None
+            else None
+        ),
+        received_at_utc=_datetime_value(
+            value.get("received_at_utc"), "price_evidence.received_at_utc"
+        ),
+        source=_text(value.get("source"), "price_evidence.source"),
+        fresh_until_utc=_datetime_value(
+            value.get("fresh_until_utc"), "price_evidence.fresh_until_utc"
+        ),
+        market_state=_text(value.get("market_state"), "price_evidence.market_state"),
+        delayed=_boolean(value.get("delayed"), "price_evidence.delayed"),
+        provenance=tuple(
+            _text(item, "price_evidence.provenance")
+            for item in _list(value.get("provenance"))
         ),
     )
 
@@ -512,6 +707,9 @@ def _encode_position(value: PaperPosition) -> dict[str, Any]:
         "closing_fee": _optional_decimal_text(value.closing_fee),
         "realized_pnl": _optional_decimal_text(value.realized_pnl),
         "exit_reason": value.exit_reason.value if value.exit_reason is not None else None,
+        "original_quantity": str(value.initial_quantity),
+        "partial_realized_pnl": str(value.partial_realized_pnl),
+        "partial_closing_fee": str(value.partial_closing_fee),
     }
 
 
@@ -553,6 +751,27 @@ def _decode_position(value: dict[str, Any]) -> PaperPosition:
         closing_fee=_optional_decimal_value(value.get("closing_fee"), "position.closing_fee"),
         realized_pnl=_optional_decimal_value(value.get("realized_pnl"), "position.realized_pnl"),
         exit_reason=PaperExitReason(exit_reason) if exit_reason is not None else None,
+        original_quantity=(
+            _decimal_value(value.get("original_quantity"), "position.original_quantity")
+            if value.get("original_quantity") is not None
+            else None
+        ),
+        partial_realized_pnl=(
+            _decimal_value(
+                value.get("partial_realized_pnl"),
+                "position.partial_realized_pnl",
+            )
+            if value.get("partial_realized_pnl") is not None
+            else Decimal("0")
+        ),
+        partial_closing_fee=(
+            _decimal_value(
+                value.get("partial_closing_fee"),
+                "position.partial_closing_fee",
+            )
+            if value.get("partial_closing_fee") is not None
+            else Decimal("0")
+        ),
     )
 
 
@@ -737,3 +956,8 @@ def _list(value: Any) -> list[Any]:
 
 def _items(value: dict[str, Any], name: str) -> list[Any]:
     return _list(value.get(name))
+
+
+def _items_optional(value: dict[str, Any], name: str) -> list[Any]:
+    item = value.get(name, [])
+    return _list(item)

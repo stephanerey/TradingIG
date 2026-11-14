@@ -1476,6 +1476,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._stop_streaming()
         self._clear_connection_market_state()
+        self.product_selector.set_ig_price_scope(None, None)
         self._logout_active_connection()
         self.account_status.set_disconnected()
         self.product_selector.set_selected_product(None)
@@ -1493,6 +1494,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._active_connection is not None:
             self._stop_streaming()
             self._clear_connection_market_state()
+            self.product_selector.set_ig_price_scope(None, None)
             self._logout_active_connection()
         self.statusBar().showMessage(
             f"Connecting to IG {request.environment.value} in read-only mode...",
@@ -1539,6 +1541,10 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self._active_connection = result
         self._active_connection.current_account_id = selected_account_id
+        self.product_selector.set_ig_price_scope(
+            result.environment.value,
+            selected_account_id,
+        )
         self._history_allowance_state = _load_history_allowance_state(
             environment=result.environment,
             account_id=selected_account_id,
@@ -1578,6 +1584,7 @@ class MainWindow(QtWidgets.QMainWindow):
     @QtCore.pyqtSlot(str)
     def _on_connection_failure(self, message: str) -> None:
         LOGGER.debug("Connection failure message=%s", message)
+        self.product_selector.set_ig_price_scope(None, None)
         self._stream_projection_status = "disconnected"
         self._projection_runtime.begin_generation()
         if "too-many-failed-attempts" in message:
@@ -1748,6 +1755,7 @@ class MainWindow(QtWidgets.QMainWindow):
         LOGGER.debug("Account selected account=%s", mask_identifier(selected_account_id))
         if selected_account_id and self._active_connection is not None:
             if not self._switch_active_account(selected_account_id):
+                self.product_selector.set_ig_price_scope(None, None)
                 self._logout_active_connection()
                 self.account_status.set_disconnected()
                 self.chart_view.set_stream_status("DISCONNECTED")
@@ -1769,12 +1777,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 environment=connection.environment,
                 account_id=connection.current_account_id,
             )
+            self.product_selector.set_ig_price_scope(
+                connection.environment.value,
+                connection.current_account_id,
+            )
             LOGGER.debug("Active IG account switched account=%s", mask_identifier(account_id))
             self._publish_runtime_projections()
             return True
         except (IGAPIError, AccountSwitchNotConfirmedError) as exc:
             self._stop_streaming()
             self._clear_connection_market_state()
+            self.product_selector.set_ig_price_scope(None, None)
             LOGGER.debug(
                 "Active IG account switch failed account=%s error=%s",
                 mask_identifier(account_id),

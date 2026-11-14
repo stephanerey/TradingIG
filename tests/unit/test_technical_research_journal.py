@@ -180,11 +180,12 @@ def test_recorder_keeps_explicit_states_and_pseudonymizes_account(tmp_path) -> N
     assert report.skipped_events == 0
     events = JournalEventRepository(store).list_events()
     assert {event.event_type for event in events} == {
-        "technical_signal_evaluated",
-        "technical_analysis_failed",
+        "technical_analysis_evaluated",
+        "technical_analysis_skipped",
+        "technical_analysis_unavailable",
     }
     signal_events = [
-        event for event in events if event.event_type == "technical_signal_evaluated"
+        event for event in events if event.payload.get("signal") is not None
     ]
     assert {event.payload["signal"]["data_state"] for event in signal_events} == {
         "ready",
@@ -246,7 +247,66 @@ def test_recorder_serializes_real_strategy_profile_durations(tmp_path) -> None:
     signal_event = next(
         event
         for event in JournalEventRepository(store).list_events()
-        if event.event_type == "technical_signal_evaluated"
+        if event.payload.get("signal") is not None
     )
     profile_payload = signal_event.payload["resolved_strategy_profiles"][0]["profile"]
     assert profile_payload["trend_follow"]["valid_for"] == "300"
+
+
+def test_recorder_logs_unavailability_transition_once_then_recovery(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "research.sqlite")
+    recorder = TechnicalResearchRecorder(store)
+    original = _runtime_result()
+    failed = replace(
+        original,
+        batch=replace(
+            original.batch,
+            failures=(
+                MarketScannerFailure(
+                    product_epic="IX.TEST.IP",
+                    reason="configured product unavailable",
+                ),
+            ),
+        ),
+    )
+
+    first = recorder.record(
+        failed,
+        environment=IGEnvironment.LIVE,
+        account_id="ACCOUNT-1",
+    )
+    repeated = recorder.record(
+        replace(
+            failed,
+            batch=replace(
+                failed.batch,
+                evaluated_at_utc=NOW + timedelta(minutes=1),
+                items=(),
+            ),
+        ),
+        environment=IGEnvironment.LIVE,
+        account_id="ACCOUNT-1",
+    )
+    recovered_result = replace(
+        failed,
+        batch=replace(
+            failed.batch,
+            evaluated_at_utc=NOW + timedelta(minutes=2),
+            failures=(),
+        ),
+    )
+    recovered = recorder.record(
+        recovered_result,
+        environment=IGEnvironment.LIVE,
+        account_id="ACCOUNT-1",
+    )
+
+    assert first.appended_events == 3
+    assert repeated.appended_events == 0
+    assert repeated.skipped_events == 1
+    assert recovered.appended_events == 1
+    event_types = [
+        event.event_type for event in JournalEventRepository(store).list_events()
+    ]
+    assert event_types.count("technical_analysis_unavailable") == 1
+    assert event_types.count("technical_analysis_recovered") == 1
