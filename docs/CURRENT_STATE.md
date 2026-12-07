@@ -1,7 +1,21 @@
 # CURRENT_STATE.md — TradingIG
 
+## Checkpoint de continuité — 2026-12-07
+
+- La branche de continuité est `docs/gui-v2-prd` ; le checkpoint R10 vérifié est
+  `9abbd8ed80bec39868964ce913d4a0172932757a`.
+- R10 reste `implemented_pending_grouped_validation` : code et tests hors ligne
+  sont verts, mais les validations Windows/IG, longue session et financières ne
+  sont pas déclarées acquises.
+- Le prompt R11 complet et la procédure de reprise sur un autre PC sont versionnés
+  dans `docs/prd/02_tasks/phases/R11_strategy_lab_postmortem_dashboard.md` et
+  `docs/codex/CONTINUATION_HANDOFF_2026-12-07.md`.
+- Une archive runtime privée vérifiée a été produite séparément ; elle ne fait pas
+  partie du dépôt et ne contient aucun secret. AUTO et toute mutation broker
+  restent désactivés.
+
 ## Dernière mise à jour
-- Date : 2026-11-14
+- Date : 2026-12-07
 - Auteur : Codex / humain
 
 ## Résumé court

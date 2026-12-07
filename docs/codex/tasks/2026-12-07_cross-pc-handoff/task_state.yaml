@@ -1,0 +1,19 @@
+task: cross-pc-handoff
+date: 2026-12-07
+status: prepared_pending_remote_publish
+method: SR-4.1
+branch: docs/gui-v2-prd
+base_commit: 9abbd8ed80bec39868964ce913d4a0172932757a
+scope:
+  code_changes: false
+  database_schema_changes: false
+  broker_mutation: false
+  documentation: true
+  private_runtime_backup: true
+safety:
+  credentials_exported: false
+  raw_logs_exported: false
+  runtime_data_committed: false
+verification:
+  sqlite_quick_check: ok
+  archive_sha256: 3ed54bcd85672ee6566e9e6c181a2043548778383168fcd53b439a75be1c528a
