@@ -19,11 +19,12 @@
 
 ## Vérifications de clôture prévues
 
-- `git diff --check` ;
-- contrôle des fichiers ajoutés et recherche de motifs de secrets ;
-- commit local ;
-- publication fast-forward ;
-- comparaison du HEAD local et distant.
+- `git diff --check` : réussi après normalisation Markdown ;
+- contrôle des fichiers ajoutés et recherche des quatre identités sensibles de la
+  configuration : aucun résultat dans Git ou l'archive ;
+- publication fast-forward sur `docs/gui-v2-prd` : réussie ;
+- commit de publication : `c25d243a2bd492095b955e0da60c80d8cfb7b72c` ;
+- lecture du commit et des fichiers distants : réussie.
 
 Les tests applicatifs ne sont pas relancés pour un changement exclusivement
 documentaire. La baseline R10 exacte reste celle consignée dans le rapport du

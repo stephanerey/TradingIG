@@ -1,6 +1,6 @@
 task: cross-pc-handoff
 date: 2026-12-07
-status: prepared_pending_remote_publish
+status: complete
 method: SR-4.1
 branch: docs/gui-v2-prd
 base_commit: 9abbd8ed80bec39868964ce913d4a0172932757a
@@ -17,3 +17,4 @@ safety:
 verification:
   sqlite_quick_check: ok
   archive_sha256: 3ed54bcd85672ee6566e9e6c181a2043548778383168fcd53b439a75be1c528a
+  github_publication_commit: c25d243a2bd492095b955e0da60c80d8cfb7b72c
