@@ -27,6 +27,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/qt_connection_controller.py` : intentions V2 explicites connexion DEMO ou LIVE read-only,
   déconnexion et changement de compte, exécutées par workers Qt; profils/coffres isolés par
   environnement et aucune commande d’ordre.
+- `app/qt_ig_profiles_controller.py`, `ui/pages/ig_profile_form.py` : édition des profils V2
+  dans le même coffre keyring que le contrôleur de connexion et test REST isolé sur demande.
 - `app/qt_catalogue_controller.py` : charge l'inventaire local complet sans réseau, permet un complément manuel `search_markets` et résout au double-clic les métadonnées d'un seul produit configuré via `get_market_details`, sans crawl de détails.
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
 - `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.

@@ -57,7 +57,6 @@ class ApiProviderState:
 
 
 API_PROVIDER_DEFINITIONS = (
-    ApiProviderDefinition("ig", "IG Trading API", "IG_API_KEY"),
     ApiProviderDefinition(
         "tavily",
         "Tavily Search",

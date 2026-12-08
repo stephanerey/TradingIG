@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass
 from typing import Protocol
@@ -144,14 +145,19 @@ class KeyringCredentialStore:
     This adapter imports keyring lazily so the base package remains dependency-light.
     """
 
-    def __init__(self, service_name: str = "trading-ig-assistant") -> None:
-        try:
-            import keyring  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise RuntimeError(
-                "keyring is not installed. Install with: pip install -e .[secure-store]"
-            ) from exc
-        self._keyring = keyring
+    def __init__(
+        self,
+        service_name: str = "trading-ig-assistant",
+        *,
+        keyring_backend: object | None = None,
+    ) -> None:
+        if keyring_backend is None:
+            try:
+                import keyring  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise RuntimeError("The secure keyring backend is unavailable.") from exc
+            keyring_backend = keyring
+        self._keyring = keyring_backend
         self._service_name = service_name
 
     def load(self, username: str) -> IGCredentials | None:
@@ -162,16 +168,27 @@ class KeyringCredentialStore:
         return IGCredentials(username=username, password=password, api_key=api_key)
 
     def load_profile(self, profile_key: str, username: str) -> IGCredentials | None:
-        password = self._keyring.get_password(self._service_name, f"{profile_key}:password")
-        api_key = self._keyring.get_password(self._service_name, f"{profile_key}:api_key")
-        if (not password or not api_key) and username:
-            legacy_password = self._keyring.get_password(self._service_name, f"{username}:password")
-            legacy_api_key = self._keyring.get_password(self._service_name, f"{username}:api_key")
-            password = password or legacy_password
-            api_key = api_key or legacy_api_key
-        if not password or not api_key:
+        entry = self._profile_entry(profile_key)
+        try:
+            record = self._keyring.get_password(self._service_name, entry)
+            if record is not None:
+                payload = json.loads(record)
+                return IGCredentials(
+                    username=payload["identifier"],
+                    password=payload["password"],
+                    api_key=payload["api_key"],
+                )
+            # Only the historical pair tagged with this environment is eligible.
+            if username:
+                password = self._keyring.get_password(
+                    self._service_name, f"{profile_key}:password"
+                )
+                api_key = self._keyring.get_password(self._service_name, f"{profile_key}:api_key")
+                if password and api_key:
+                    return IGCredentials(username=username, password=password, api_key=api_key)
             return None
-        return IGCredentials(username=username, password=password, api_key=api_key)
+        except Exception:
+            raise RuntimeError("Unable to read the IG profile from the secure store.") from None
 
     def save(self, credentials: IGCredentials) -> None:
         self._keyring.set_password(
@@ -186,17 +203,39 @@ class KeyringCredentialStore:
         )
 
     def save_profile(self, profile_key: str, credentials: IGCredentials) -> None:
-        for key in {profile_key, credentials.username}:
+        entry = self._profile_entry(profile_key)
+        try:
             self._keyring.set_password(
                 self._service_name,
-                f"{key}:password",
-                credentials.password.reveal(),
+                entry,
+                json.dumps(
+                    {
+                        "identifier": credentials.username,
+                        "password": credentials.password.reveal(),
+                        "api_key": credentials.api_key.reveal(),
+                    },
+                    ensure_ascii=False,
+                ),
             )
-            self._keyring.set_password(
-                self._service_name,
-                f"{key}:api_key",
-                credentials.api_key.reveal(),
-            )
+        except Exception:
+            raise RuntimeError("Unable to save the IG profile in the secure store.") from None
+
+    def delete_profile(self, profile_key: str) -> None:
+        entry = self._profile_entry(profile_key)
+        try:
+            # Remove historical scoped entries before the preferred record so a
+            # partially failed deletion cannot reactivate an old credential pair.
+            for key in (f"{profile_key}:password", f"{profile_key}:api_key", entry):
+                if self._keyring.get_password(self._service_name, key) is not None:
+                    self._keyring.delete_password(self._service_name, key)
+        except Exception:
+            raise RuntimeError("Unable to delete the IG profile from the secure store.") from None
+
+    @staticmethod
+    def _profile_entry(profile_key: str) -> str:
+        if profile_key not in {"demo", "live"}:
+            raise ValueError("An explicit IG profile environment is required.")
+        return f"ig-profile:v2:{profile_key}"
 
     def delete(self, username: str) -> None:
         for suffix in ("password", "api_key"):

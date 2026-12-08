@@ -102,7 +102,11 @@ placeholder, product/ticket placeholder panel, and settings placeholder. It does
 directly and it cannot place trades. When connected, selecting a discovered product subscribes to
 read-only live quotes and updates the chart header with bid, ask, variation, and percent change.
 
-In the Settings tab:
+In GUI V2, use **Settings → API Data Providers → IG DEMO / IG LIVE**.
+See the [IG credential guide](docs/codex/IG_CREDENTIALS.md) for profile setup,
+temporary reveal, read-only testing, and compatibility with older entries.
+
+In the legacy GUI Settings dialog:
 
 - Open `Tools > Settings` or the top `Settings` button to configure credentials.
 - The settings dialog is a tab widget. Its first tab stores live and demo API identifiers.

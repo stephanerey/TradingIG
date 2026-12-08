@@ -27,6 +27,8 @@ class IGConnectionProfileConfig:
     environment: IGEnvironment
     identifier: str = ""
     selected_account_id: str | None = None
+    last_test_status: str | None = None
+    last_success_at_utc: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.environment, str):
@@ -36,6 +38,8 @@ class IGConnectionProfileConfig:
         return {
             "identifier": self.identifier,
             "selected_account_id": self.selected_account_id,
+            "last_test_status": self.last_test_status,
+            "last_success_at_utc": self.last_success_at_utc,
         }
 
     @classmethod
@@ -44,10 +48,14 @@ class IGConnectionProfileConfig:
         environment: IGEnvironment,
         data: dict[str, Any],
     ) -> IGConnectionProfileConfig:
+        status = data.get("last_test_status")
+        success_at = data.get("last_success_at_utc")
         return cls(
             environment=environment,
             identifier=str(data.get("identifier", "")),
             selected_account_id=data.get("selected_account_id") or None,
+            last_test_status=status if status in ("success", "failed") else None,
+            last_success_at_utc=success_at if isinstance(success_at, str) else None,
         )
 
 
@@ -637,7 +645,7 @@ def _normalize_profiles(
             profile = IGConnectionProfileConfig.from_mapping(environment, profile)
         normalized[environment] = profile
 
-    if legacy_identifier and not normalized[legacy_environment].identifier:
+    if legacy_identifier and legacy_environment not in profiles:
         normalized[legacy_environment] = IGConnectionProfileConfig(
             environment=legacy_environment,
             identifier=legacy_identifier,

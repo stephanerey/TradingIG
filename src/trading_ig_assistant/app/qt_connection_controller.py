@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -12,7 +13,6 @@ from PyQt5 import QtCore
 from trading_ig_assistant.adapters.credentials import IGCredentials
 from trading_ig_assistant.app.config import (
     AppConfig,
-    IGConnectionProfileConfig,
     IGEnvironment,
     save_config,
 )
@@ -26,6 +26,7 @@ from trading_ig_assistant.app.projections.dashboard_projection import (
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.services.ig_connection_service import IGConnectionRequest
+from trading_ig_assistant.utils.redaction import redact_text
 
 
 class ProfileCredentialStore(Protocol):
@@ -47,7 +48,7 @@ class _RuntimeConnectWorker(QtCore.QObject):
         try:
             self.succeeded.emit(self._runtime.connect_ig_read_only(self._request))
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(redact_text(str(exc), (self._request.password, self._request.api_key)))
         finally:
             self.finished.emit()
 
@@ -88,7 +89,7 @@ class ReadOnlyConnectionController(QtCore.QObject):
         config: AppConfig,
         config_path: Path,
         credential_store: ProfileCredentialStore | None,
-        api_key_reader: Callable[[], str] | None = None,
+        profile_test_busy: Callable[[], bool] | None = None,
         save_config_fn: Callable[[AppConfig, Path], None] = save_config,
         now_provider: Callable[[], datetime] | None = None,
     ) -> None:
@@ -97,7 +98,7 @@ class ReadOnlyConnectionController(QtCore.QObject):
         self._config = config
         self._config_path = config_path
         self._credential_store = credential_store
-        self._api_key_reader = api_key_reader
+        self._profile_test_busy = profile_test_busy or (lambda: False)
         self._save_config = save_config_fn
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._thread: QtCore.QThread | None = None
@@ -123,37 +124,35 @@ class ReadOnlyConnectionController(QtCore.QObject):
         self._connect(IGEnvironment.LIVE)
 
     def _connect(self, environment: IGEnvironment) -> None:
-        if self.busy:
+        if self.busy or self._profile_test_busy():
             self.error.emit("connection.busy")
             return
         if self._runtime.active_ig_connection is not None:
             self.error.emit("connection.already_connected")
             return
         profile = self._config.connection_profiles[environment]
-        if not profile.identifier:
-            self.error.emit(f"connection.profile_missing.{environment.value}")
-            return
         if self._credential_store is None:
             self.error.emit("connection.store_unavailable")
             return
-        credentials = self._credential_store.load_profile(
-            environment.value,
-            profile.identifier,
-        )
+        try:
+            credentials = self._credential_store.load_profile(environment.value, profile.identifier)
+        except Exception:
+            self.error.emit("connection.store_unavailable")
+            return
         if credentials is None:
-            self.error.emit(f"connection.credentials_missing.{environment.value}")
+            reason = "credentials_missing" if profile.identifier else "profile_missing"
+            self.error.emit(f"connection.{reason}.{environment.value}")
             return
         self._runtime.begin_generation()
         self._publish_connection(None, rest_status="connecting")
-        central_api_key = (
-            self._api_key_reader().strip() if self._api_key_reader is not None else ""
-        )
         request = IGConnectionRequest(
             environment=environment,
             username=credentials.username,
             password=credentials.password.reveal(),
-            api_key=central_api_key or credentials.api_key.reveal(),
-            selected_account_id=profile.selected_account_id,
+            api_key=credentials.api_key.reveal(),
+            selected_account_id=(
+                profile.selected_account_id if credentials.username == profile.identifier else None
+            ),
         )
         self._start_worker(_RuntimeConnectWorker(self._runtime, request), "connect")
 
@@ -293,9 +292,8 @@ class ReadOnlyConnectionController(QtCore.QObject):
     def _persist_confirmed_account(self, connection: ActiveIGConnection) -> None:
         profile = self._config.connection_profiles[connection.environment]
         self._config.environment = connection.environment
-        self._config.connection_profiles[connection.environment] = IGConnectionProfileConfig(
-            environment=connection.environment,
-            identifier=profile.identifier,
+        self._config.connection_profiles[connection.environment] = replace(
+            profile,
             selected_account_id=connection.current_account_id,
         )
         try:

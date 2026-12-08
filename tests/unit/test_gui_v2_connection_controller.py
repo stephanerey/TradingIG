@@ -28,6 +28,8 @@ class FakeCredentialStore:
 
     def load_profile(self, profile_key: str, username: str) -> IGCredentials | None:
         self.profile_keys.append(profile_key)
+        if not username:
+            return None
         return IGCredentials(
             username=username,
             password="fake-password",

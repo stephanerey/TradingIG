@@ -28,7 +28,12 @@ from trading_ig_assistant.domain.instruments import (
     MarketSummary,
 )
 from trading_ig_assistant.domain.market_data import PriceSeries
-from trading_ig_assistant.utils.redaction import mask_identifier, redact_mapping
+from trading_ig_assistant.utils.redaction import (
+    is_secret_key,
+    mask_identifier,
+    redact_mapping,
+    redact_text,
+)
 
 IG_DEMO_BASE_URL = "https://demo-api.ig.com/gateway/deal"
 IG_LIVE_BASE_URL = "https://api.ig.com/gateway/deal"
@@ -144,24 +149,26 @@ class UrllibHttpClient:
                 parsed_body = json.loads(raw_body) if raw_body else {}
             except json.JSONDecodeError:
                 parsed_body = {"error": raw_body}
+            detail = _safe_error_detail(parsed_body, headers, json_body)
             LOGGER.debug(
                 "HTTP request HTTPError method=%s url=%s status=%s body=%s",
                 method.upper(),
                 _safe_url_for_log(url),
                 exc.code,
-                redact_mapping(parsed_body),
+                detail,
             )
             raise IGAPIError(
-                f"IG REST request failed with HTTP {exc.code}: {redact_mapping(parsed_body)}"
-            ) from exc
+                f"IG REST request failed with HTTP {exc.code}: {detail}"
+            ) from None
         except urllib.error.URLError as exc:
+            detail = _safe_error_detail({"reason": str(exc.reason)}, headers, json_body)
             LOGGER.debug(
                 "HTTP request URLError method=%s url=%s reason=%s",
                 method.upper(),
                 _safe_url_for_log(url),
-                exc.reason,
+                detail,
             )
-            raise IGAPIError(f"IG REST request failed: {exc.reason}") from exc
+            raise IGAPIError(f"IG REST request failed: {detail}") from None
 
 
 class IGRestAdapter:
@@ -221,9 +228,8 @@ class IGRestAdapter:
 
     def login(self, credentials: IGCredentials) -> IGSession:
         LOGGER.debug(
-            "IG login start environment=%s identifier=%s",
+            "IG login start environment=%s",
             self.environment.value,
-            credentials.username,
         )
         self._api_key = credentials.api_key.reveal()
         response = self._request(
@@ -559,7 +565,7 @@ class IGRestAdapter:
         if response.status_code >= 400:
             raise IGAPIError(
                 f"IG REST request failed with HTTP {response.status_code}: "
-                f"{redact_mapping(response.body)}"
+                f"{_safe_error_detail(response.body, headers, json_body)}"
             )
         return response
 
@@ -569,6 +575,21 @@ def _case_insensitive_header(headers: dict[str, str], name: str) -> str | None:
         if key.lower() == name.lower():
             return value
     return None
+
+
+def _safe_error_detail(
+    payload: Any, headers: dict[str, str], request_body: dict[str, Any] | None
+) -> str:
+    """Redact labelled secrets and request values echoed in arbitrary error fields."""
+    secrets = [value for key, value in headers.items() if is_secret_key(key)]
+    if request_body is not None:
+        secrets.extend(
+            value for key, value in request_body.items()
+            if isinstance(value, str) and (is_secret_key(key) or key == "identifier")
+        )
+    safe = redact_mapping(payload) if isinstance(payload, dict) else {"error": payload}
+    # Include the escaped forms found in repr() when values contain quotes or backslashes.
+    return redact_text(str(safe), secrets + [repr(value)[1:-1] for value in secrets])
 
 
 def is_invalid_security_token_error(error: Exception | str) -> bool:

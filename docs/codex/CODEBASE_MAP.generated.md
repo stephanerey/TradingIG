@@ -72,6 +72,7 @@
 - `src/trading_ig_assistant/app/qt_api_credentials_controller.py`
 - `src/trading_ig_assistant/app/qt_catalogue_controller.py`
 - `src/trading_ig_assistant/app/qt_connection_controller.py`
+- `src/trading_ig_assistant/app/qt_ig_profiles_controller.py`
 - `src/trading_ig_assistant/app/qt_macro_context_controller.py`
 - `src/trading_ig_assistant/app/qt_market_stream_controller.py`
 - `src/trading_ig_assistant/app/qt_paper_session_controller.py`
@@ -216,6 +217,7 @@
 - `src/trading_ig_assistant/ui/pages/dashboard_page.py`
 - `src/trading_ig_assistant/ui/pages/diagnostics_page.py`
 - `src/trading_ig_assistant/ui/pages/history_page.py`
+- `src/trading_ig_assistant/ui/pages/ig_profile_form.py`
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
 - `src/trading_ig_assistant/ui/pages/positions_page.py`

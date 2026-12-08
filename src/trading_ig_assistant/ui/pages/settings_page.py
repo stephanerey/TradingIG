@@ -5,14 +5,16 @@ from __future__ import annotations
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import SecretValue
-from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
+from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.domain.api_credentials import (
     ApiCredentialSource,
     ApiProviderState,
     ApiProviderStatus,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.ig_profile_form import IGProfileForm, SecretField
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
 
@@ -27,11 +29,7 @@ class _ProviderRow(QtWidgets.QGroupBox):
         self.enabled.toggled.connect(
             lambda checked: controller.set_enabled(self.provider_id, checked)
         )
-        self.key_edit = QtWidgets.QLineEdit()
-        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.show_button = QtWidgets.QPushButton("Afficher")
-        self.show_button.setCheckable(True)
-        self.show_button.toggled.connect(self._toggle_secret)
+        self.secret = SecretField()
         self.save_button = QtWidgets.QPushButton("Enregistrer / remplacer")
         self.save_button.clicked.connect(self._save)
         self.delete_button = QtWidgets.QPushButton("Supprimer")
@@ -46,8 +44,7 @@ class _ProviderRow(QtWidgets.QGroupBox):
         self.details = QtWidgets.QLabel()
         self.details.setWordWrap(True)
         layout.addWidget(self.enabled, 0, 0)
-        layout.addWidget(self.key_edit, 0, 1, 1, 3)
-        layout.addWidget(self.show_button, 0, 4)
+        layout.addWidget(self.secret, 0, 1, 1, 4)
         layout.addWidget(self.save_button, 1, 1)
         layout.addWidget(self.delete_button, 1, 2)
         layout.addWidget(self.test_button, 1, 3)
@@ -63,13 +60,12 @@ class _ProviderRow(QtWidgets.QGroupBox):
         self.enabled.blockSignals(blocked)
         public = not state.definition.requires_api_key
         for widget in (
-            self.key_edit,
-            self.show_button,
+            self.secret,
             self.save_button,
             self.delete_button,
         ):
             widget.setVisible(not public)
-        self.key_edit.setPlaceholderText(
+        self.secret.edit.setPlaceholderText(
             "Clé enregistrée"
             if state.source is not ApiCredentialSource.NONE
             else "Clé API"
@@ -118,30 +114,11 @@ class _ProviderRow(QtWidgets.QGroupBox):
         if busy:
             self.status.setText("Test en cours…")
 
-    def reveal(self, secret: SecretValue) -> None:
-        self.key_edit.setText(secret.reveal())
-        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Normal)
-        self.show_button.setChecked(True)
-        QtCore.QTimer.singleShot(8_000, self._hide_secret)
-
-    def _toggle_secret(self, visible: bool) -> None:
-        if visible and not self.key_edit.text():
-            self._controller.reveal_api_key(self.provider_id)
-            return
-        self.key_edit.setEchoMode(
-            QtWidgets.QLineEdit.Normal if visible else QtWidgets.QLineEdit.Password
-        )
-
-    def _hide_secret(self) -> None:
-        self.key_edit.clear()
-        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.show_button.setChecked(False)
-
     def _save(self) -> None:
-        value = self.key_edit.text().strip()
+        value = self.secret.draft.strip()
         if value:
             self._controller.set_api_key(self.provider_id, value)
-            self._hide_secret()
+            self.secret.clear()
 
 
 class SettingsPage(QtWidgets.QWidget):
@@ -152,12 +129,21 @@ class SettingsPage(QtWidgets.QWidget):
         language: LanguageManager,
         config: AppConfig,
         api_credentials_controller: ApiCredentialsController | None = None,
+        ig_profiles_controller: IGProfilesController | None = None,
     ) -> None:
         super().__init__()
         self._language = language
         self._config = config
         self._api_controller = api_credentials_controller
+        self._ig_controller = ig_profiles_controller
         self._provider_rows: dict[str, _ProviderRow] = {}
+        self._ig_forms: dict[IGEnvironment, IGProfileForm] = {}
+        self._visible_secret: SecretField | None = None
+        self._secret_timer = QtCore.QTimer(self)
+        self._secret_timer.setSingleShot(True)
+        self._secret_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self._secret_timer.setInterval(8_000)
+        self._secret_timer.timeout.connect(self._mask_secret)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -167,10 +153,13 @@ class SettingsPage(QtWidgets.QWidget):
         self.title.setFont(font)
         layout.addWidget(self.title)
         self.tabs = QtWidgets.QTabWidget()
+        self.tabs.currentChanged.connect(self._mask_secret)
         self._summaries: list[QtWidgets.QLabel] = []
         self._summary_by_tab: dict[str, QtWidgets.QLabel] = {}
         for key in PAGE_SPEC_BY_KEY["settings"].tab_keys:
-            if key == "tab.connections" and api_credentials_controller is not None:
+            if key == "tab.connections" and (
+                api_credentials_controller is not None or ig_profiles_controller is not None
+            ):
                 panel = self._build_provider_panel()
             elif key == "tab.interface":
                 panel = self._build_interface_panel()
@@ -192,21 +181,34 @@ class SettingsPage(QtWidgets.QWidget):
             api_credentials_controller.secret_revealed.connect(self._reveal_secret)
             api_credentials_controller.error.connect(self._show_provider_error)
             api_credentials_controller.publish_states()
+        application = QtWidgets.QApplication.instance()
+        application.installEventFilter(self)
         self.retranslate_ui()
 
     def _build_provider_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
-        notice = QtWidgets.QLabel(
-            "Priorité : coffre système, puis variable d’environnement. "
-            "Aucune clé n’est enregistrée dans JSON, YAML, SQLite ou les journaux."
-        )
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        self._provider_notice = QtWidgets.QLabel()
+        self._provider_notice.setWordWrap(True)
+        layout.addWidget(self._provider_notice)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         self.provider_container = QtWidgets.QWidget()
         self.provider_layout = QtWidgets.QVBoxLayout(self.provider_container)
+        if self._ig_controller is not None:
+            self.ig_profiles = QtWidgets.QTabWidget()
+            self.ig_profiles.currentChanged.connect(self._mask_secret)
+            for environment in IGEnvironment:
+                form = IGProfileForm(environment, self._ig_controller, self._language)
+                self._ig_forms[environment] = form
+                self.ig_profiles.addTab(form, f"IG {environment.value.upper()}")
+                for name, field in (("password", form.password), ("api_key", form.api_key)):
+                    field.reveal_requested.connect(
+                        lambda env=environment, key=name, editor=field:
+                            self._show_ig_secret(env, key, editor)
+                    )
+                    field.hide_requested.connect(self._mask_secret)
+            self.provider_layout.addWidget(self.ig_profiles)
         self.provider_layout.addStretch(1)
         scroll.setWidget(self.provider_container)
         layout.addWidget(scroll, 1)
@@ -235,6 +237,10 @@ class SettingsPage(QtWidgets.QWidget):
             self.tabs.setTabText(index, self._language.text(key))
         self.locale_label.setText(self._language.text("settings.language"))
         self.theme_label.setText(self._language.text("settings.theme"))
+        if hasattr(self, "_provider_notice"):
+            self._provider_notice.setText(self._language.text("ig_profiles.provider_notice"))
+        for form in self._ig_forms.values():
+            form.retranslate()
         mapping = {
             "tab.connections": "settings.connections_summary",
             "tab.markets": "settings.markets_summary",
@@ -265,6 +271,10 @@ class SettingsPage(QtWidgets.QWidget):
                 row = _ProviderRow(state, self._api_controller)
                 self._provider_rows[state.definition.provider_id] = row
                 self.provider_layout.insertWidget(self.provider_layout.count() - 1, row)
+                row.secret.reveal_requested.connect(
+                    lambda provider_id=row.provider_id: self._show_provider_secret(provider_id)
+                )
+                row.secret.hide_requested.connect(self._mask_secret)
             else:
                 row.apply_state(state)
 
@@ -277,7 +287,48 @@ class SettingsPage(QtWidgets.QWidget):
     def _reveal_secret(self, provider_id: str, value: object) -> None:
         row = self._provider_rows.get(provider_id)
         if row is not None and isinstance(value, SecretValue):
-            row.reveal(value)
+            self._show_secret(row.secret, value.reveal())
+
+    def _show_ig_secret(
+        self, environment: IGEnvironment, name: str, field: SecretField
+    ) -> None:
+        self._mask_secret()
+        if self._ig_controller is None or not field.isVisible():
+            return
+        secret = self._ig_controller.reveal(environment, name) if not field.draft else None
+        self._show_secret(field, secret.reveal() if secret is not None else None)
+
+    def _show_provider_secret(self, provider_id: str) -> None:
+        self._mask_secret()
+        field = self._provider_rows[provider_id].secret
+        if field.draft:
+            self._show_secret(field)
+        elif field.isVisible() and self._api_controller is not None:
+            self._api_controller.reveal_api_key(provider_id)
+
+    def _show_secret(self, field: SecretField, value: str | None = None) -> None:
+        self._mask_secret()
+        if field.isVisible() and field.reveal(value):
+            self._visible_secret = field
+            self._secret_timer.start()
+
+    def _mask_secret(self) -> None:
+        self._secret_timer.stop()
+        if self._visible_secret is not None:
+            self._visible_secret.mask()
+            self._visible_secret = None
+
+    def hideEvent(self, event) -> None:
+        self._mask_secret()
+        super().hideEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.window() and event.type() in (
+            QtCore.QEvent.WindowDeactivate,
+            QtCore.QEvent.Close,
+        ):
+            self._mask_secret()
+        return super().eventFilter(watched, event)
 
     @QtCore.pyqtSlot(str, str)
     def _show_provider_error(self, provider_id: str, reason_code: str) -> None:

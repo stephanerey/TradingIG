@@ -1,0 +1,10 @@
+task: ig-profile-credentials
+date: 2026-12-08
+method: SR-4.1
+branch: docs/gui-v2-prd
+status: user_testing
+scope: GUI V2 IG profile management and explicit read-only connection tests
+base_commit: 7042cb9a8f1cb78c3bb6eb6f113867bd5473d3db
+verification: verification.md
+manual_validation: ../../IG_CREDENTIALS.md
+next_action: user validates independently saved IG DEMO and IG LIVE profiles

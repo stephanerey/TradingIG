@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -303,26 +304,28 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def updated_config(self) -> AppConfig:
         profiles = {
-            environment: editor.profile_config()
+            environment: self._updated_profile(environment, editor)
             for environment, editor in self._profile_tabs.items()
         }
-        return AppConfig(
-            environment=self._config.environment,
-            ig_username=self._config.ig_username,
-            ig_password=self._config.ig_password,
-            ig_api_key=self._config.ig_api_key,
-            selected_account_id=self._config.selected_account_id,
-            last_selected_product_epic=self._config.last_selected_product_epic,
-            chart_source_overrides=dict(self._config.chart_source_overrides),
-            product_market_bindings=self._config.product_market_bindings,
+        return replace(
+            self._config,
             connection_profiles=profiles,
-            workspace=self._config.workspace,
             scanner_execution_costs=self.scanner_cost_settings.config(),
             scanner_scoring=self.scanner_scoring_settings.config(),
-            scanner_profiles=self._config.scanner_profiles,
             read_only=True,
             enable_live_trading=False,
         )
+
+    def _updated_profile(
+        self, environment: IGEnvironment, editor: ConnectionProfileWidget
+    ) -> IGConnectionProfileConfig:
+        old = self._config.connection_profiles[environment]
+        profile = editor.profile_config()
+        if old.identifier != profile.identifier:
+            return IGConnectionProfileConfig(environment, identifier=profile.identifier)
+        if editor.has_secret_values():
+            return profile
+        return old
 
     def _save_credentials(self, config: AppConfig) -> None:
         if self._credential_store is None:
@@ -333,18 +336,27 @@ class SettingsDialog(QtWidgets.QDialog):
                 )
             return
 
+        pending = []
         for environment, editor in self._profile_tabs.items():
+            previous_identifier = self._config.connection_profiles[environment].identifier
             identifier = config.connection_profiles[environment].identifier
-            if not identifier or not editor.has_secret_values():
+            if identifier == previous_identifier and not editor.has_secret_values():
                 continue
-            if not editor.password() or not editor.api_key():
-                raise ValueError(f"{environment.value} password and API key must both be filled.")
-            credentials = IGCredentials(
-                username=identifier,
-                password=editor.password(),
-                api_key=editor.api_key(),
-            )
-            self._credential_store.save_profile(environment.value, credentials)
+            existing = self._credential_store.load_profile(environment.value, previous_identifier)
+            if existing is None and not editor.has_secret_values():
+                continue
+            password = editor.password()
+            api_key = editor.api_key()
+            if existing is not None and existing.username == identifier:
+                password = password or existing.password
+                api_key = api_key or existing.api_key
+            if not identifier or not password or not api_key:
+                raise ValueError(
+                    f"{environment.value} requires an identifier, password and API key."
+                )
+            pending.append((environment.value, IGCredentials(identifier, password, api_key)))
+        for profile_key, credentials in pending:
+            self._credential_store.save_profile(profile_key, credentials)
 
 
 class ScannerExecutionCostSettingsWidget(QtWidgets.QWidget):

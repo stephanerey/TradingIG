@@ -1,5 +1,19 @@
 # CURRENT_STATE.md — TradingIG
 
+## Correctif des profils IG — 2026-12-08
+
+- Les paramètres GUI V2 exposent **IG DEMO** et **IG LIVE** dans
+  **API fournisseurs de données**. Chaque profil utilise la même entrée
+  du coffre Windows pour la connexion, la consultation et le test REST.
+- Le test sur demande s'exécute en worker Qt et conserve son résultat ainsi que
+  la date du dernier succès par profil. L'écran masque automatiquement les
+  secrets après huit secondes et en quittant le profil, la page ou la fenêtre.
+- Les anciennes entrées portant un environnement restent compatibles. Le coffre
+  générique IG est laissé intact et ignoré. Les entrées OpenAI et Tavily restent
+  gérées par le coffre fournisseur existant.
+- Procédure de saisie et de validation : [Profils IG](codex/IG_CREDENTIALS.md).
+  Les deux tests authentifiés sont à faire par l'utilisateur avant la reprise de R11.
+
 ## Checkpoint de reprise R11 — 2026-12-08
 
 - Le projet est repris sous Windows dans `E:\PLDesign\IG_trading`, sur

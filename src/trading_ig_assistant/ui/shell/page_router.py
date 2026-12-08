@@ -18,6 +18,7 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
 )
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
+from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
@@ -52,12 +53,14 @@ class PageRouter(QtCore.QObject):
         language: LanguageManager,
         config: AppConfig | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
+        ig_profiles_controller: IGProfilesController | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
         self._language = language
         self._config = config or AppConfig()
         self._api_credentials_controller = api_credentials_controller
+        self._ig_profiles_controller = ig_profiles_controller
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -175,6 +178,7 @@ class PageRouter(QtCore.QObject):
                     self._language,
                     self._config,
                     self._api_credentials_controller,
+                    self._ig_profiles_controller,
                 )
                 settings.locale_requested.connect(self.locale_requested)
                 page = settings

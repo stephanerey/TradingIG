@@ -16,7 +16,7 @@ from trading_ig_assistant.adapters.api_connection_testers import (
 )
 from trading_ig_assistant.adapters.credentials import (
     KeyringApiKeyStore,
-    build_default_credential_store,
+    KeyringCredentialStore,
 )
 from trading_ig_assistant.adapters.gdelt_news import GdeltNewsProvider
 from trading_ig_assistant.adapters.official_rss_news import (
@@ -40,6 +40,7 @@ from trading_ig_assistant.app.config import (
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.app.qt_catalogue_controller import CatalogueSearchController
 from trading_ig_assistant.app.qt_connection_controller import ReadOnlyConnectionController
+from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_macro_context_controller import MacroContextController
 from trading_ig_assistant.app.qt_market_stream_controller import (
     DEFAULT_PRIORITY_REFERENCE_EPICS,
@@ -111,6 +112,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         paper_session_controller: PaperSessionController | None = None,
         macro_context_controller: MacroContextController | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
+        ig_profiles_controller: IGProfilesController | None = None,
         research_read_model_service: ResearchReadModelService | None = None,
         workspace_persistence: bool = False,
     ) -> None:
@@ -126,6 +128,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._paper_session_controller = paper_session_controller
         self._macro_context_controller = macro_context_controller
         self._api_credentials_controller = api_credentials_controller
+        self._ig_profiles_controller = ig_profiles_controller
         self._research_read_model_service = research_read_model_service
         self._quote_candle_fallback_service = QuoteCandleFallbackService()
         self._watchlist_environment = self._config.environment
@@ -401,6 +404,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self.language,
             self._config,
             self._api_credentials_controller,
+            self._ig_profiles_controller,
         )
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
@@ -672,6 +676,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._ig_profiles_controller is not None and self._ig_profiles_controller.busy:
+            self.statusBar().showMessage(self.language.text("ig_profiles.wait_before_close"), 5000)
+            event.ignore()
+            return
         if self._market_stream_controller is not None:
             self._market_stream_controller.stop()
         if self._connection_controller is not None and not self._connection_controller.close():
@@ -715,7 +723,6 @@ def run_gui_v2() -> int:
         },
     )
     for provider_id, default_enabled in (
-        ("ig", True),
         ("gdelt", True),
         ("tavily", api_credentials.has_api_key("tavily")),
         ("openai", api_credentials.has_api_key("openai")),
@@ -739,12 +746,21 @@ def run_gui_v2() -> int:
     )
     runtime = TradingRuntime()
     facade = RuntimeUIFacade(runtime)
+    ig_store = KeyringCredentialStore()
+    ig_profiles_controller = IGProfilesController(
+        ig_store,
+        config,
+        config_path,
+        connection_in_use=lambda: (
+            connection_controller.busy or connection_controller.active_connection is not None
+        ),
+    )
     connection_controller = ReadOnlyConnectionController(
         runtime=runtime,
         config=config,
         config_path=config_path,
-        credential_store=build_default_credential_store(),
-        api_key_reader=lambda: enabled_api_key("ig"),
+        credential_store=ig_store,
+        profile_test_busy=lambda: ig_profiles_controller.busy,
     )
     catalogue_controller = CatalogueSearchController(runtime)
     catalogue_controller.load_cached_inventory(config.environment)
@@ -840,6 +856,7 @@ def run_gui_v2() -> int:
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
         api_credentials_controller=api_credentials_controller,
+        ig_profiles_controller=ig_profiles_controller,
         research_read_model_service=ResearchReadModelService(candle_store),
         workspace_persistence=True,
     )
