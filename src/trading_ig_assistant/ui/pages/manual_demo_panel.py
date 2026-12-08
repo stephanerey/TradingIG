@@ -1,0 +1,403 @@
+"""Manual IG DEMO order form and read-only projection of broker positions."""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+from PyQt5 import QtCore, QtWidgets
+
+from trading_ig_assistant.app.qt_manual_demo_controller import (
+    ManualDemoConfirmation,
+    ManualDemoPositionRow,
+)
+from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+
+
+class ManualDemoPanel(QtWidgets.QWidget):
+    """Collect explicit user intentions without creating or changing an order."""
+
+    open_prepare_requested = QtCore.pyqtSignal(str, str, str, str)
+    stop_prepare_requested = QtCore.pyqtSignal(str, str)
+    close_prepare_requested = QtCore.pyqtSignal(str)
+    confirmation_requested = QtCore.pyqtSignal(str)
+    confirmation_cancelled = QtCore.pyqtSignal(str)
+    refresh_requested = QtCore.pyqtSignal()
+    reconcile_requested = QtCore.pyqtSignal()
+    openings_blocked_changed = QtCore.pyqtSignal(bool)
+
+    def __init__(self, language: LanguageManager) -> None:
+        super().__init__()
+        self._language = language
+        self._scope: str | None = None
+        self._epoch = 0
+        self._busy = False
+        self._openings_blocked = True
+        self._reconciliation_required = False
+        self._confirmation: QtWidgets.QMessageBox | None = None
+        self._confirmation_ticket: tuple[str, int] | None = None
+        self._rows: tuple[ManualDemoPositionRow, ...] = ()
+        self._status_key: str | None = None
+
+        layout = QtWidgets.QVBoxLayout(self)
+        self.status = QtWidgets.QLabel()
+        self.status.setTextFormat(QtCore.Qt.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+        self.entry_group = QtWidgets.QGroupBox()
+        entry = QtWidgets.QGridLayout(self.entry_group)
+        self.product = QtWidgets.QComboBox()
+        self.product.setObjectName("manualDemoProduct")
+        self.product.setMinimumContentsLength(12)
+        self.product.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLength)
+        self.product.currentIndexChanged.connect(self._sync_controls)
+        self.direction = QtWidgets.QComboBox()
+        self.direction.addItem("", "BUY")
+        self.direction.addItem("", "SELL")
+        self.direction.setCurrentIndex(-1)
+        self.direction.currentIndexChanged.connect(self._sync_controls)
+        self.quantity = QtWidgets.QLineEdit()
+        self.quantity.textChanged.connect(self._sync_controls)
+        self.stop_distance = QtWidgets.QLineEdit()
+        self.stop_distance.textChanged.connect(self._sync_controls)
+        self._product_label = QtWidgets.QLabel()
+        self._direction_label = QtWidgets.QLabel()
+        self._quantity_label = QtWidgets.QLabel()
+        self._stop_distance_label = QtWidgets.QLabel()
+        for label, field in (
+            (self._product_label, self.product),
+            (self._direction_label, self.direction),
+            (self._quantity_label, self.quantity),
+            (self._stop_distance_label, self.stop_distance),
+        ):
+            label.setBuddy(field)
+        entry.addWidget(self._product_label, 0, 0, 1, 3)
+        entry.addWidget(self.product, 1, 0, 1, 3)
+        for column, (label, field) in enumerate((
+            (self._direction_label, self.direction),
+            (self._quantity_label, self.quantity),
+            (self._stop_distance_label, self.stop_distance),
+        )):
+            entry.addWidget(label, 2, column)
+            entry.addWidget(field, 3, column)
+            entry.setColumnStretch(column, 1)
+        self.arm_openings = QtWidgets.QCheckBox()
+        self.arm_openings.toggled.connect(self._toggle_openings)
+        entry.addWidget(self.arm_openings, 4, 0, 1, 2)
+        self.prepare_open = QtWidgets.QPushButton()
+        self.prepare_open.clicked.connect(self._prepare_open)
+        entry.addWidget(self.prepare_open, 4, 2)
+        layout.addWidget(self.entry_group)
+
+        controls = QtWidgets.QHBoxLayout()
+        self._positions_label = QtWidgets.QLabel()
+        controls.addWidget(self._positions_label, stretch=1)
+        self.refresh = QtWidgets.QPushButton()
+        self.refresh.clicked.connect(self.refresh_requested)
+        controls.addWidget(self.refresh)
+        self.reconcile = QtWidgets.QPushButton()
+        self.reconcile.clicked.connect(self.reconcile_requested)
+        controls.addWidget(self.reconcile)
+        layout.addLayout(controls)
+
+        self.positions = QtWidgets.QTableWidget(0, 6)
+        self.positions.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.positions.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.positions.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.positions.setMinimumHeight(90)
+        self.positions.verticalHeader().hide()
+        self.positions.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.positions.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.positions.itemSelectionChanged.connect(self._position_selected)
+        layout.addWidget(self.positions, stretch=1)
+
+        actions = QtWidgets.QHBoxLayout()
+        self.stop_level = QtWidgets.QLineEdit()
+        self.stop_level.textChanged.connect(self._sync_controls)
+        self._stop_level_label = QtWidgets.QLabel()
+        self._stop_level_label.setBuddy(self.stop_level)
+        actions.addWidget(self._stop_level_label)
+        actions.addWidget(self.stop_level)
+        self.prepare_stop = QtWidgets.QPushButton()
+        self.prepare_stop.clicked.connect(self._prepare_stop)
+        actions.addWidget(self.prepare_stop)
+        actions.addStretch(1)
+        self.prepare_close = QtWidgets.QPushButton()
+        self.prepare_close.clicked.connect(self._prepare_close)
+        actions.addWidget(self.prepare_close)
+        layout.addLayout(actions)
+
+        self.set_candidates(())
+        self.set_status_key("manual_demo.unavailable")
+        self.retranslate_ui()
+
+    def set_context(self, scope: str | None) -> None:
+        """Invalidate the previous snapshot and any displayed confirmation on scope change."""
+
+        if scope == self._scope:
+            return
+        self._scope = scope
+        self._invalidate_confirmation()
+        self.set_candidates(())
+        self.set_positions(())
+        self.direction.setCurrentIndex(-1)
+        self.quantity.clear()
+        self.stop_distance.clear()
+        self.stop_level.clear()
+        self.set_openings_blocked(True)
+        self.set_status_key("manual_demo.ready" if scope else "manual_demo.unavailable")
+        self._sync_controls()
+
+    def set_candidates(self, candidates: tuple[tuple[str, str], ...]) -> None:
+        selected = self.product.currentData()
+        with QtCore.QSignalBlocker(self.product):
+            self.product.clear()
+            self.product.addItem(self._language.text("manual_demo.product_prompt"), None)
+            for epic, name in candidates:
+                self.product.addItem(f"{name} [{epic}]" if name else epic, epic)
+            existing = self.product.findData(selected)
+            self.product.setCurrentIndex(max(0, existing))
+        self._sync_controls()
+
+    def set_positions(self, rows: tuple[ManualDemoPositionRow, ...]) -> None:
+        previous = self._selected_position()
+        selected_id = previous.position_id if previous is not None else None
+        self._rows = rows
+        with QtCore.QSignalBlocker(self.positions):
+            self.positions.clearSelection()
+            self.positions.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                values = (
+                    row.epic,
+                    self._language.text(f"manual_demo.{row.direction.lower()}"),
+                    str(row.size),
+                    str(row.entry_level),
+                    str(row.stop_level) if row.stop_level is not None else "—",
+                    row.currency,
+                )
+                for column, value in enumerate(values):
+                    item = QtWidgets.QTableWidgetItem(value)
+                    if not row.manageable:
+                        item.setToolTip(self._language.text("manual_demo.position_read_only"))
+                    self.positions.setItem(index, column, item)
+                if row.position_id == selected_id:
+                    self.positions.selectRow(index)
+        current = self._selected_position()
+        if current is None or current != previous:
+            self.stop_level.clear()
+        self._sync_controls()
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._sync_controls()
+
+    def set_openings_blocked(self, blocked: bool) -> None:
+        self._openings_blocked = blocked
+        with QtCore.QSignalBlocker(self.arm_openings):
+            self.arm_openings.setChecked(not blocked)
+        self._sync_controls()
+
+    def set_reconciliation_required(self, required: bool) -> None:
+        if required and not self._reconciliation_required:
+            self._invalidate_confirmation()
+        self._reconciliation_required = required
+        self._sync_controls()
+
+    def set_status(self, text: str) -> None:
+        self._status_key = None
+        self.status.setText(text)
+
+    def set_status_key(self, key: str) -> None:
+        self._status_key = key
+        self.status.setText(self._language.text(key))
+
+    def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
+        text = self._language.text
+        lines = [
+            text(f"manual_demo.confirm.{ticket.action}"),
+            text("manual_demo.confirm.account").format(account=ticket.account_ref),
+            text("manual_demo.confirm.market").format(
+                epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
+            ),
+        ]
+        for field, value in (
+            ("size", ticket.size),
+            ("quote", ticket.quote_price),
+            ("stop_distance", ticket.stop_distance),
+            ("previous_stop", ticket.previous_stop_level),
+            ("stop_level", ticket.stop_level),
+            ("loss", ticket.estimated_loss),
+            ("budget", ticket.budget),
+        ):
+            if value is not None:
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
+        if ticket.action == "open":
+            lines.append(text("manual_demo.confirm.slippage"))
+        self.present_confirmation(ticket.ticket_id, "\n".join(lines))
+
+    def present_confirmation(self, ticket_id: str, summary: str) -> None:
+        if not self._can_mutate() or not self.isVisible() or self._confirmation is not None:
+            self.confirmation_cancelled.emit(ticket_id)
+            return
+        dialog = QtWidgets.QMessageBox(self)
+        dialog.setIcon(QtWidgets.QMessageBox.Question)
+        dialog.setWindowTitle(self._language.text("manual_demo.confirm_title"))
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        dialog.setText(f"{self._language.text('manual_demo.confirm_text')}\n\n{summary}")
+        dialog.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        dialog.setDefaultButton(QtWidgets.QMessageBox.No)
+        dialog.setEscapeButton(QtWidgets.QMessageBox.No)
+        dialog.button(QtWidgets.QMessageBox.Yes).setText(
+            self._language.text("manual_demo.confirm_yes")
+        )
+        dialog.button(QtWidgets.QMessageBox.No).setText(
+            self._language.text("manual_demo.confirm_no")
+        )
+        self._confirmation = dialog
+        self._confirmation_ticket = (ticket_id, self._epoch)
+        dialog.finished.connect(self._confirmation_finished)
+        dialog.open()
+
+    @QtCore.pyqtSlot(int)
+    def _confirmation_finished(self, answer: int) -> None:
+        dialog, ticket = self._confirmation, self._confirmation_ticket
+        self._confirmation = None
+        self._confirmation_ticket = None
+        if dialog is None or ticket is None:
+            return
+        dialog.deleteLater()
+        ticket_id, epoch = ticket
+        if (
+            answer == QtWidgets.QMessageBox.Yes
+            and self._epoch == epoch
+            and self.isVisible()
+            and self._can_mutate()
+        ):
+            self.confirmation_requested.emit(ticket_id)
+        else:
+            self.confirmation_cancelled.emit(ticket_id)
+
+    def hideEvent(self, event) -> None:
+        self._invalidate_confirmation()
+        super().hideEvent(event)
+
+    def retranslate_ui(self) -> None:
+        text = self._language.text
+        widgets = {
+            "entry_group": self.entry_group,
+            "product": self._product_label,
+            "direction": self._direction_label,
+            "quantity": self._quantity_label,
+            "stop_distance": self._stop_distance_label,
+            "arm_openings": self.arm_openings,
+            "prepare_open": self.prepare_open,
+            "positions": self._positions_label,
+            "refresh": self.refresh,
+            "reconcile": self.reconcile,
+            "stop_level": self._stop_level_label,
+            "prepare_stop": self.prepare_stop,
+            "prepare_close": self.prepare_close,
+        }
+        for field, widget in widgets.items():
+            label = text(f"manual_demo.{field}")
+            if isinstance(widget, QtWidgets.QGroupBox):
+                widget.setTitle(label)
+            else:
+                widget.setText(label)
+        self.product.setItemText(0, text("manual_demo.product_prompt"))
+        self.direction.setItemText(0, text("manual_demo.buy"))
+        self.direction.setItemText(1, text("manual_demo.sell"))
+        self.direction.setPlaceholderText(text("manual_demo.direction_prompt"))
+        self.positions.setHorizontalHeaderLabels([
+            text(f"manual_demo.{column}")
+            for column in ("epic", "direction", "size", "entry_level", "stop", "currency")
+        ])
+        self.set_positions(self._rows)
+        if self._status_key is not None:
+            self.set_status_key(self._status_key)
+        self._sync_controls()
+
+    def _invalidate_confirmation(self) -> None:
+        self._epoch += 1
+        if self._confirmation is not None:
+            self._confirmation.reject()
+
+    def _selected_position(self) -> ManualDemoPositionRow | None:
+        rows = self.positions.selectionModel().selectedRows()
+        if not rows:
+            return None
+        index = rows[0].row()
+        return self._rows[index] if index < len(self._rows) else None
+
+    def _position_selected(self) -> None:
+        self.stop_level.clear()
+        self._sync_controls()
+
+    def _can_mutate(self) -> bool:
+        return bool(self._scope) and not self._busy and not self._reconciliation_required
+
+    def _sync_controls(self, *_args: object) -> None:
+        ready = bool(self._scope) and not self._busy
+        allowed = self._can_mutate()
+        can_open = allowed and not self._openings_blocked
+        self.arm_openings.setEnabled(allowed)
+        for field in (self.product, self.direction, self.quantity, self.stop_distance):
+            field.setEnabled(can_open)
+        self.prepare_open.setEnabled(
+            can_open
+            and bool(self.product.currentData())
+            and bool(self.direction.currentData())
+            and _positive_input(self.quantity.text()) is not None
+            and _positive_input(self.stop_distance.text()) is not None
+        )
+        selected = self._selected_position()
+        can_manage = allowed and selected is not None and selected.manageable
+        can_tighten = can_manage and selected.stop_editable
+        self.stop_level.setEnabled(can_tighten)
+        self.prepare_stop.setEnabled(
+            can_tighten and _positive_input(self.stop_level.text()) is not None
+        )
+        self.prepare_close.setEnabled(can_manage)
+        self.refresh.setEnabled(ready)
+        self.reconcile.setEnabled(ready and self._reconciliation_required)
+
+    def _toggle_openings(self, armed: bool) -> None:
+        if not self._can_mutate():
+            self.set_openings_blocked(True)
+            return
+        self._openings_blocked = not armed
+        self._sync_controls()
+        self.openings_blocked_changed.emit(not armed)
+
+    def _prepare_open(self) -> None:
+        if not self.prepare_open.isEnabled():
+            return
+        size = _positive_input(self.quantity.text())
+        stop = _positive_input(self.stop_distance.text())
+        if size is not None and stop is not None:
+            self.open_prepare_requested.emit(
+                self.product.currentData(), self.direction.currentData(), size, stop
+            )
+
+    def _prepare_stop(self) -> None:
+        if not self.prepare_stop.isEnabled():
+            return
+        position = self._selected_position()
+        stop = _positive_input(self.stop_level.text())
+        if position is not None and stop is not None:
+            self.stop_prepare_requested.emit(position.position_id, stop)
+
+    def _prepare_close(self) -> None:
+        if not self.prepare_close.isEnabled():
+            return
+        position = self._selected_position()
+        if position is not None:
+            self.close_prepare_requested.emit(position.position_id)
+
+
+def _positive_input(value: str) -> str | None:
+    normalized = value.strip().replace(",", ".")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", normalized) or Decimal(normalized) <= 0:
+        return None
+    return normalized

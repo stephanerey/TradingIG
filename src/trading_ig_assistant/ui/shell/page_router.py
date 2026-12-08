@@ -19,6 +19,7 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
+from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
@@ -54,6 +55,7 @@ class PageRouter(QtCore.QObject):
         config: AppConfig | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
+        manual_demo_controller: ManualDemoController | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
@@ -61,6 +63,7 @@ class PageRouter(QtCore.QObject):
         self._config = config or AppConfig()
         self._api_credentials_controller = api_credentials_controller
         self._ig_profiles_controller = ig_profiles_controller
+        self._manual_demo_controller = manual_demo_controller
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -141,7 +144,7 @@ class PageRouter(QtCore.QObject):
                 watchlist.set_tracked_products(self._resolved_followed_products())
                 page = watchlist
             elif key == "positions":
-                positions = PositionsPage(self._language)
+                positions = PositionsPage(self._language, self._manual_demo_controller)
                 positions.paper_save_requested.connect(self.paper_save_requested)
                 positions.paper_restore_requested.connect(self.paper_restore_requested)
                 positions.paper_stop_requested.connect(self.paper_stop_requested)

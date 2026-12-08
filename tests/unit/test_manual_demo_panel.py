@@ -1,0 +1,424 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from PyQt5 import QtCore, QtTest, QtWidgets
+
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, DemoPosition
+from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
+from trading_ig_assistant.app import qt_manual_demo_controller
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.qt_manual_demo_controller import (
+    ManualDemoController,
+    ManualDemoPositionRow,
+)
+from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
+from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.services.manual_demo_execution import (
+    DemoAction,
+    ManualDemoError,
+    ManualDemoTicket,
+)
+from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.manual_demo_panel import ManualDemoPanel
+from trading_ig_assistant.ui.pages.positions_page import PositionsPage
+from trading_ig_assistant.ui.shell.page_router import PageRouter
+
+DEMO_SCOPE = "opaque-demo-scope"
+
+
+class _Runtime:
+    generation_id = 1
+
+    def __init__(self) -> None:
+        self.active_ig_connection = _active_account(IGEnvironment.DEMO)
+
+    @contextmanager
+    def manual_demo_session(self, expected, account_id):
+        assert expected is self.active_ig_connection
+        assert expected.environment is IGEnvironment.DEMO
+        assert account_id == expected.current_account_id
+        yield object()
+
+    def read_manual_demo_quote(self, generation_id):
+        assert generation_id == self.generation_id
+        return None
+
+
+def _active_account(environment: IGEnvironment) -> ActiveIGConnection:
+    account = Account("private-account-id", "test CFD", "CFD", "EUR")
+    adapter = SimpleNamespace(
+        environment=environment,
+        base_url=IG_DEMO_BASE_URL,
+        session=SimpleNamespace(current_account_id=account.account_id),
+    )
+    return ActiveIGConnection(environment, account.account_id, [account], adapter)
+
+
+def _verified_position(stop: str) -> DemoPosition:
+    return DemoPosition(
+        deal_id="private-broker-deal",
+        deal_reference="private-broker-reference",
+        epic=PILOT_EPIC,
+        direction=OrderDirection.BUY,
+        size=Decimal("0.5"),
+        currency="EUR",
+        level=Decimal("125"),
+        stop_level=Decimal(stop),
+        limit_level=None,
+        controlled_risk=False,
+        trailing=False,
+        instrument_type="INDICES",
+        contract_size=Decimal("1"),
+        market_status="TRADEABLE",
+    )
+
+
+class _Execution:
+    def __init__(self):
+        self.current = ()
+        self.submissions = []
+        self.pending = False
+        self.uncertain = False
+
+    def positions(self):
+        return self.current
+
+    def reconciliation_required(self):
+        return self.pending
+
+    def reconcile(self):
+        self.pending = False
+        return True
+
+    def prepare_open(self, epic, side, size, distance):
+        return ManualDemoTicket(
+            "opaque-open", DemoAction.OPEN, "demo-ref", epic, OrderDirection(side),
+            Decimal(size), datetime.now(UTC), stop_distance=Decimal(distance),
+            quote_price=Decimal("125"), estimated_loss=Decimal("7.50"), budget=Decimal("10"),
+        )
+
+    def prepare_stop(self, position_id, stop_level):
+        position = self.current[0]
+        assert position.deal_id == position_id
+        return ManualDemoTicket(
+            "opaque-stop", DemoAction.STOP, "demo-ref", position.epic,
+            position.direction, position.size, datetime.now(UTC),
+            stop_level=Decimal(stop_level), position=position,
+        )
+
+    def prepare_close(self, position_id):
+        position = self.current[0]
+        assert position.deal_id == position_id
+        return ManualDemoTicket(
+            "opaque-close", DemoAction.CLOSE, "demo-ref", position.epic,
+            OrderDirection.SELL, position.size, datetime.now(UTC), position=position,
+        )
+
+    def submit(self, ticket, *, openings_blocked):
+        self.submissions.append((ticket, openings_blocked))
+        if self.uncertain:
+            self.pending = True
+            raise ManualDemoError("uncertain")
+        if ticket.action == DemoAction.OPEN:
+            self.current = (_verified_position("110"),)
+        elif ticket.action == DemoAction.STOP:
+            self.current = (_verified_position(str(ticket.stop_level)),)
+        else:
+            self.current = ()
+        return self.current
+
+
+def _wait_until_idle(controller: ManualDemoController) -> None:
+    for _ in range(200):
+        QtTest.QTest.qWait(5)
+        if not controller.busy and QtWidgets.QApplication.activeModalWidget() is None:
+            return
+    raise AssertionError("IG DEMO worker did not finish")
+
+
+@pytest.fixture
+def integrated_panel(application, monkeypatch):
+    runtime = _Runtime()
+    execution = _Execution()
+    monkeypatch.setattr(
+        qt_manual_demo_controller, "ManualDemoExecution", lambda *_, **__: execution
+    )
+    controller = ManualDemoController(runtime, SimpleNamespace())
+    language = LanguageManager("en_US")
+    stack = QtWidgets.QStackedWidget()
+    router = PageRouter(stack, language, manual_demo_controller=controller)
+    controller.sync_context()
+    router.open_page("positions")
+    page = stack.currentWidget()
+    assert isinstance(page, PositionsPage)
+    panel = page.manual_demo_panel
+    assert panel is not None
+    page.tabs.setCurrentWidget(panel)
+    stack.resize(850, 620)
+    stack.show()
+    application.processEvents()
+    try:
+        yield runtime, execution, controller, panel
+    finally:
+        _wait_until_idle(controller)
+        stack.close()
+        language.close()
+        application.processEvents()
+
+
+def _confirm_next(integrated_panel, response):
+    seen = []
+    _, _, controller, panel = integrated_panel
+    original = panel.present_confirmation
+
+    def show(ticket_id, summary):
+        seen.append((ticket_id, summary))
+        QtCore.QTimer.singleShot(0, lambda: panel._confirmation.button(response).click())
+        original(ticket_id, summary)
+
+    panel.present_confirmation = show
+    return seen, controller, panel
+
+
+def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
+    _, execution, _, _ = integrated_panel
+    seen, controller, panel = _confirm_next(integrated_panel, QtWidgets.QMessageBox.Yes)
+    assert panel.refresh.isEnabled()
+    assert not panel.arm_openings.isEnabled()
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    panel.arm_openings.click()
+    panel.product.setCurrentIndex(1)
+    panel.direction.setCurrentIndex(0)
+    panel.quantity.setText("0.5")
+    panel.stop_distance.setText("15")
+    panel.prepare_open.click()
+    _wait_until_idle(controller)
+
+    assert panel.positions.rowCount() == 1
+    assert execution.submissions[0][0].action == DemoAction.OPEN
+    assert "Estimated loss at the stop 7.50 EUR" in seen[0][1]
+    assert "Available risk limit 10 EUR" in seen[0][1]
+    assert "private-account-id" not in seen[0][1]
+    assert panel._rows[0].position_id != "private-broker-deal"
+
+    panel.arm_openings.click()
+    panel.positions.selectRow(0)
+    panel.stop_level.setText("115")
+    panel.prepare_stop.click()
+    _wait_until_idle(controller)
+    assert panel.positions.item(0, 4).text() == "115"
+    assert "Current stop 110" in seen[1][1]
+    assert "New stop 115" in seen[1][1]
+    assert "private-broker-deal" not in seen[1][1]
+
+    panel.prepare_close.click()
+    _wait_until_idle(controller)
+    assert panel.positions.rowCount() == 0
+    assert [ticket.action for ticket, _ in execution.submissions] == [
+        DemoAction.OPEN, DemoAction.STOP, DemoAction.CLOSE
+    ]
+    assert [blocked for _, blocked in execution.submissions] == [False, True, True]
+
+
+def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(integrated_panel):
+    runtime, execution, _, _ = integrated_panel
+    _, controller, panel = _confirm_next(integrated_panel, QtWidgets.QMessageBox.Yes)
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    panel.arm_openings.click()
+    panel.product.setCurrentIndex(1)
+    panel.direction.setCurrentIndex(1)
+    panel.quantity.setText("0.5")
+    panel.stop_distance.setText("15")
+    execution.uncertain = True
+    panel.prepare_open.click()
+    _wait_until_idle(controller)
+    assert execution.submissions[0][0].direction == OrderDirection.SELL
+    assert panel.reconcile.isEnabled()
+    assert not panel.arm_openings.isEnabled()
+    assert not panel.arm_openings.isChecked()
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    assert not panel.arm_openings.isEnabled()
+    panel.reconcile.click()
+    _wait_until_idle(controller)
+    assert panel.arm_openings.isEnabled()
+
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
+    controller.sync_context()
+    assert not panel.refresh.isEnabled()
+    assert not panel.reconcile.isEnabled()
+    assert not panel.arm_openings.isEnabled()
+    assert panel.positions.rowCount() == 0
+    controller.refresh()
+    controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+    assert not controller.busy
+    assert len(execution.submissions) == 1
+
+
+@pytest.fixture(scope="module")
+def application():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def panel(application):
+    language = LanguageManager("fr_FR")
+    widget = ManualDemoPanel(language)
+    widget.resize(820, 520)
+    widget.show()
+    application.processEvents()
+    try:
+        yield widget
+    finally:
+        widget.close()
+        language.close()
+        application.processEvents()
+
+
+def _position(manageable: bool = True) -> ManualDemoPositionRow:
+    return ManualDemoPositionRow(
+        position_id="opaque-position-ref",
+        epic="FIXTURE.DEMO.EXACT.IP",
+        direction="BUY",
+        size=Decimal("0.5"),
+        entry_level=Decimal("125"),
+        stop_level=Decimal("110.5"),
+        currency="EUR",
+        manageable=manageable,
+    )
+
+
+def test_openings_require_context_explicit_arming_and_valid_inputs(panel):
+    opens = []
+    blocks = []
+    panel.open_prepare_requested.connect(lambda *values: opens.append(values))
+    panel.openings_blocked_changed.connect(blocks.append)
+
+    assert not panel.arm_openings.isEnabled()
+    assert not panel.refresh.isEnabled()
+    assert not panel.prepare_open.isEnabled()
+    panel.set_context(DEMO_SCOPE)
+    assert panel.refresh.isEnabled()
+    assert not panel.arm_openings.isChecked()
+    assert not panel.quantity.isEnabled()
+    panel.set_candidates((
+        ("FIXTURE.FIRST.IP", "Même libellé"),
+        ("FIXTURE.SECOND.IP", "Même libellé"),
+    ))
+    panel.arm_openings.click()
+    assert blocks == [False]
+    assert panel.product.currentData() is None
+    assert panel.direction.currentData() is None
+    assert not panel.prepare_open.isEnabled()
+    panel.product.setCurrentIndex(2)
+    panel.direction.setCurrentIndex(panel.direction.findData("SELL"))
+    panel.quantity.setText("0,5")
+    panel.stop_distance.setText("NaN")
+    assert not panel.prepare_open.isEnabled()
+    panel.stop_distance.setText("4.25")
+    panel.prepare_open.click()
+    assert opens == [("FIXTURE.SECOND.IP", "SELL", "0.5", "4.25")]
+
+    panel.set_openings_blocked(True)
+    assert not panel.arm_openings.isChecked()
+    assert not panel.prepare_open.isEnabled()
+    panel.set_context("different-generation")
+    assert panel.product.count() == 1
+    assert panel.direction.currentIndex() == -1
+    assert panel.stop_distance.text() == ""
+
+
+def test_positions_only_submit_preparation_and_preserve_protection(panel):
+    stops = []
+    closes = []
+    refreshes = []
+    checks = []
+    panel.stop_prepare_requested.connect(lambda *value: stops.append(value))
+    panel.close_prepare_requested.connect(closes.append)
+    panel.refresh_requested.connect(lambda: refreshes.append(True))
+    panel.reconcile_requested.connect(lambda: checks.append(True))
+    panel.set_context(DEMO_SCOPE)
+    panel.set_positions((_position(manageable=False),))
+    panel.positions.selectRow(0)
+    assert not panel.prepare_stop.isEnabled()
+    assert not panel.prepare_close.isEnabled()
+    panel.set_positions((_position(),))
+    panel.positions.selectRow(0)
+    panel.stop_level.setText("111,25")
+    panel.prepare_stop.click()
+    panel.prepare_close.click()
+    assert stops == [("opaque-position-ref", "111.25")]
+    assert closes == ["opaque-position-ref"]
+    assert all(
+        panel.positions.item(0, column).text() != "opaque-position-ref"
+        for column in range(panel.positions.columnCount())
+    )
+
+    panel.set_reconciliation_required(True)
+    assert panel.refresh.isEnabled()
+    assert panel.reconcile.isEnabled()
+    assert not panel.prepare_stop.isEnabled()
+    assert not panel.prepare_close.isEnabled()
+    assert not panel.arm_openings.isEnabled()
+    panel.refresh.click()
+    panel.reconcile.click()
+    assert refreshes == [True]
+    assert checks == [True]
+
+    panel.set_busy(True)
+    assert not panel.refresh.isEnabled()
+    assert not panel.reconcile.isEnabled()
+    panel.set_context(None)
+    assert panel.positions.rowCount() == 0
+
+
+@pytest.mark.parametrize("answer", [QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes])
+def test_confirmation_is_plain_default_no_and_only_yes_emits(panel, application, answer):
+    accepted = []
+    observed = []
+    panel.set_context(DEMO_SCOPE)
+    panel.confirmation_requested.connect(accepted.append)
+
+    def answer_dialog():
+        dialog = application.activeModalWidget()
+        assert isinstance(dialog, QtWidgets.QMessageBox)
+        observed.append(
+            (
+                dialog.defaultButton() == dialog.button(QtWidgets.QMessageBox.No),
+                dialog.textFormat(),
+                dialog.text(),
+            )
+        )
+        dialog.button(answer).click()
+
+    QtCore.QTimer.singleShot(0, answer_dialog)
+    panel.present_confirmation("opaque-ticket", "CFD fixture <b>safe text</b>")
+    application.processEvents()
+    assert observed and observed[0][:2] == (True, QtCore.Qt.PlainText)
+    assert "<b>safe text</b>" in observed[0][2]
+    assert accepted == (["opaque-ticket"] if answer == QtWidgets.QMessageBox.Yes else [])
+
+
+@pytest.mark.parametrize("invalidate", ["switch", "hide", "reconcile"])
+def test_visible_confirmation_is_cancelled_when_scope_changes(panel, application, invalidate):
+    accepted = []
+    panel.set_context(DEMO_SCOPE)
+    panel.confirmation_requested.connect(accepted.append)
+    invalidate_scope = {
+        "switch": lambda: panel.set_context("other-demo-account"),
+        "hide": panel.hide,
+        "reconcile": lambda: panel.set_reconciliation_required(True),
+    }
+    QtCore.QTimer.singleShot(0, invalidate_scope[invalidate])
+    panel.present_confirmation("opaque-ticket", "CFD fixture")
+    application.processEvents()
+    assert accepted == []
+    assert panel._confirmation is None

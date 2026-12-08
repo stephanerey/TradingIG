@@ -38,6 +38,7 @@
 - `src/trading_ig_assistant/adapters/economic_calendar.py`
 - `src/trading_ig_assistant/adapters/gdelt_news.py`
 - `src/trading_ig_assistant/adapters/ig_demo_probe.py`
+- `src/trading_ig_assistant/adapters/ig_manual_demo.py`
 - `src/trading_ig_assistant/adapters/ig_rest.py`
 - `src/trading_ig_assistant/adapters/ig_streaming.py`
 - `src/trading_ig_assistant/adapters/news_provider.py`
@@ -74,6 +75,7 @@
 - `src/trading_ig_assistant/app/qt_connection_controller.py`
 - `src/trading_ig_assistant/app/qt_ig_profiles_controller.py`
 - `src/trading_ig_assistant/app/qt_macro_context_controller.py`
+- `src/trading_ig_assistant/app/qt_manual_demo_controller.py`
 - `src/trading_ig_assistant/app/qt_market_stream_controller.py`
 - `src/trading_ig_assistant/app/qt_paper_session_controller.py`
 - `src/trading_ig_assistant/app/qt_runtime_bridge.py`
@@ -144,6 +146,7 @@
 - `src/trading_ig_assistant/services/macro_context_service.py`
 - `src/trading_ig_assistant/services/macro_event_risk_service.py`
 - `src/trading_ig_assistant/services/macro_ribbon_service.py`
+- `src/trading_ig_assistant/services/manual_demo_execution.py`
 - `src/trading_ig_assistant/services/market_data_service.py`
 - `src/trading_ig_assistant/services/market_history_research_service.py`
 - `src/trading_ig_assistant/services/market_intelligence_runtime.py`
@@ -219,6 +222,7 @@
 - `src/trading_ig_assistant/ui/pages/history_page.py`
 - `src/trading_ig_assistant/ui/pages/ig_profile_form.py`
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
+- `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
 - `src/trading_ig_assistant/ui/pages/positions_page.py`
 - `src/trading_ig_assistant/ui/pages/scanner_page.py`

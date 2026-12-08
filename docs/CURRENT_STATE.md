@@ -1,5 +1,21 @@
 # CURRENT_STATE.md — TradingIG
 
+## Ordres manuels IG DEMO — 2026-12-08
+
+- La GUI V2 présente **Positions et ordres → IG DEMO manuel** pour le compte CFD en EUR.
+  Le pilote couvre BUY, SELL, le resserrement d’un stop fixe et la clôture
+  intégrale du France 40 au comptant (`IX.D.CAC.IMF.IP`, taille `0,5`). Les
+  ouvertures sont bloquées au démarrage et après changement de compte.
+- Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
+  cotation exacte, les règles du contrat, l’exposition et le risque sont
+  contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation
+  et l’état des positions ne concordent pas. Une reprise demande une relecture.
+- Le code et les scénarios hors ligne sont vérifiés selon SR 4.1. La
+  [validation depuis la GUI sur IG DEMO](codex/tasks/2026-12-08_manual-demo/verification.md)
+  reste à effectuer par l’opérateur. LIVE est en lecture seule et AUTO reste
+  désactivé. Les lots de veille mondiale et de notation d’actualité suivent le
+  [plan validé](prd/02_tasks/phases/DEMO_manuel_et_veille_mondiale.md).
+
 ## Scanner et périmètre DEMO — 2026-12-08
 
 - Les quatre vues de marchés du Scanner ajoutent désormais la référence aux
@@ -7,7 +23,7 @@
   courant. Une correspondance indirecte ouvre le choix du contrat explicitement
   associé. Un changement de compte invalide ce choix.
 - L'utilisateur autorise le chantier d'ordres manuels sur IG DEMO et confirme la
-  lecture seule pour IG LIVE. Le parcours général d'ordre est à implémenter.
+  lecture seule pour IG LIVE.
   Périmètre et critères détaillés dans le
   [plan DEMO et veille mondiale](prd/02_tasks/phases/DEMO_manuel_et_veille_mondiale.md).
 
@@ -70,7 +86,7 @@
 - Auteur : Codex / humain
 
 ## Résumé court
-Application desktop PyQt5 existante, conservée et reprise sans reconstruction. SR Method 4.1 est installé et vérifié. R00–R07 et les lots GUI Paper sont terminés avec preuves locales. Une proposition validée peut ouvrir une position dans une session Paper strictement locale, avec vues Positions/Ordres/Journal, suivi du P&L estimé, resserrement manuel du stop et clôture locale explicite. Deux actions explicites permettent de sauvegarder ou restaurer le dernier checkpoint local append-only et contrôlé par checksum ; aucune base n'est ouverte au démarrage. Le ticket propose par défaut des distances relatives stop/objectif `4/12`, cohérentes avec le profil initial equity 1 000 EUR/risque 1 %/taille 1, avec un mode absolu alternatif ; le KO Barrière reste absolu et sa perte max initiale de 9 EUR est une hypothèse Paper à vérifier. Le test R07 DEMO borné a confirmé une ouverture CFD minimale, un resserrement de stop et une clôture avec zéro position finale. R05 dispose de frontières typées pour macro/news et IA ainsi que de sources automatisées Fed/BCE en lecture seule. Le probe GUI OpenAI a été validé humainement avec `gpt-6-luna`. Après ce probe, une action manuelle ou un consentement distinct de session peut envoyer au modèle jusqu'à 20 titres officiels autorisés, sous forme de preuves grises sans score, puis afficher une analyse consultative séparée dans le ruban. Le consentement périodique, désactivé et non persisté par défaut, déclenche au plus un appel toutes les 15 minutes et le résultat ne touche ni scanner, ni ticket, ni ordre. R08 dispose d'un gate AUTO default-deny, de métriques replay, d'un flux future-blind, d'un orchestrateur de signaux et de plans chronologiques/walk-forward liés à l'empreinte du dataset, purement hors ligne et sans chemin broker. La GUI V2 propose désormais DEMO ou LIVE en lecture seule et affiche partout le mode Simulation ; les contrats internes historiques restent nommés PAPER pour compatibilité. AUTO et toute exécution broker LIVE restent désactivés.
+Application desktop PyQt5 existante, conservée et reprise sans reconstruction. SR Method 4.1 est installé et vérifié. R00–R07 et les lots GUI Paper sont terminés avec preuves locales. Une proposition validée peut ouvrir une position dans une session Paper strictement locale, avec vues Positions/Ordres/Journal, suivi du P&L estimé, resserrement manuel du stop et clôture locale explicite. Deux actions explicites permettent de sauvegarder ou restaurer le dernier checkpoint local append-only et contrôlé par checksum ; aucune base n'est ouverte au démarrage. Le ticket propose par défaut des distances relatives stop/objectif `4/12`, cohérentes avec le profil initial equity 1 000 EUR/risque 1 %/taille 1, avec un mode absolu alternatif ; le KO Barrière reste absolu et sa perte max initiale de 9 EUR est une hypothèse Paper à vérifier. Le test R07 DEMO borné a confirmé une ouverture CFD minimale, un resserrement de stop et une clôture avec zéro position finale. R05 dispose de frontières typées pour macro/news et IA ainsi que de sources automatisées Fed/BCE en lecture seule. Le probe GUI OpenAI a été validé humainement avec `gpt-6-luna`. Après ce probe, une action manuelle ou un consentement distinct de session peut envoyer au modèle jusqu'à 20 titres officiels autorisés, sous forme de preuves grises sans score, puis afficher une analyse consultative séparée dans le ruban. Le consentement périodique, désactivé et non persisté par défaut, déclenche au plus un appel toutes les 15 minutes et le résultat ne touche ni scanner, ni ticket, ni ordre. R08 dispose d'un gate AUTO default-deny, de métriques replay, d'un flux future-blind, d'un orchestrateur de signaux et de plans chronologiques/walk-forward liés à l'empreinte du dataset, purement hors ligne et sans chemin broker. La GUI V2 propose le pilote manuel sur IG DEMO et la lecture seule sur IG LIVE. Les vues Paper affichent le mode Simulation ; les contrats internes historiques restent nommés PAPER pour compatibilité. AUTO et toute exécution broker LIVE restent désactivés.
 
 ## Stack détectée
 - Python : 3.12.8 dans `.venv` projet (`pyproject.toml` exige >=3.11)

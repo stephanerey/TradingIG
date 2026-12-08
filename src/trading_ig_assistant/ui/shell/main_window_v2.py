@@ -42,6 +42,7 @@ from trading_ig_assistant.app.qt_catalogue_controller import CatalogueSearchCont
 from trading_ig_assistant.app.qt_connection_controller import ReadOnlyConnectionController
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_macro_context_controller import MacroContextController
+from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.app.qt_market_stream_controller import (
     DEFAULT_PRIORITY_REFERENCE_EPICS,
     CatalogueMarketStreamController,
@@ -57,6 +58,7 @@ from trading_ig_assistant.app.ui_facade import (
 )
 from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
 from trading_ig_assistant.persistence.repositories import (
+    JournalEventRepository,
     MarketAIAnalysisRepository,
     MarketCandleRepository,
     MarketDataEventRepository,
@@ -111,6 +113,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         scanner_session_controller: ScannerSessionController | None = None,
         paper_session_controller: PaperSessionController | None = None,
         macro_context_controller: MacroContextController | None = None,
+        manual_demo_controller: ManualDemoController | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
         research_read_model_service: ResearchReadModelService | None = None,
@@ -127,6 +130,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._scanner_session_controller = scanner_session_controller
         self._paper_session_controller = paper_session_controller
         self._macro_context_controller = macro_context_controller
+        self._manual_demo_controller = manual_demo_controller
         self._api_credentials_controller = api_credentials_controller
         self._ig_profiles_controller = ig_profiles_controller
         self._research_read_model_service = research_read_model_service
@@ -155,6 +159,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._watchlist_account_id,
         )
         self._bind_connection_controller()
+        self._bind_manual_demo_controller()
         self._bind_catalogue_controller()
         self._bind_market_stream_controller()
         self._bind_paper_session_controller()
@@ -163,7 +168,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._restore_workspace_state()
         self.account_header.set_snapshot(self._facade.read_account_header())
         self.router.set_dashboard_snapshot(self._facade.read_dashboard())
-        self.router.set_catalogue_snapshot(self._facade.read_catalogue())
+        catalogue_snapshot = self._facade.read_catalogue()
+        self.router.set_catalogue_snapshot(catalogue_snapshot)
+        if self._manual_demo_controller is not None:
+            self._manual_demo_controller.set_catalogue(catalogue_snapshot)
         self.router.set_scanner_snapshot(self._facade.read_scanner())
         self.router.set_health_snapshot(self._facade.read_health())
         self.router.set_paper_history_snapshot(self._facade.read_paper_history())
@@ -212,7 +220,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.account_header.connect_live_requested.connect(controller.connect_live)
         self.account_header.disconnect_requested.connect(self._disconnect_read_only)
         self.account_header.account_selected.connect(self._switch_read_only_account)
-        controller.busy_changed.connect(self.account_header.set_busy)
+        controller.busy_changed.connect(self._sync_connection_control_busy)
         controller.accounts_changed.connect(self.account_header.set_accounts)
         controller.error.connect(self._on_connection_error)
         controller.connection_changed.connect(self._on_runtime_connection_changed)
@@ -223,6 +231,29 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 tuple(active.accounts),
                 active.current_account_id,
             )
+
+    def _bind_manual_demo_controller(self) -> None:
+        manual = self._manual_demo_controller
+        if manual is None:
+            return
+        connection = self._connection_controller
+        if connection is not None:
+            manual.set_connection_busy(connection.busy)
+            connection.busy_changed.connect(manual.set_connection_busy)
+        manual.context_changed.connect(self.account_header.set_manual_demo_context)
+        manual.busy_changed.connect(self._sync_connection_control_busy)
+        manual.ready_to_close.connect(self.close)
+        manual.sync_context()
+        manual.publish_current()
+
+    @QtCore.pyqtSlot(bool)
+    def _sync_connection_control_busy(self, _busy: bool) -> None:
+        connection = self._connection_controller
+        manual = self._manual_demo_controller
+        self.account_header.set_busy(
+            (connection is not None and connection.busy)
+            or (manual is not None and manual.busy)
+        )
 
     def _bind_catalogue_controller(self) -> None:
         controller = self._catalogue_controller
@@ -345,6 +376,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             if isinstance(connection, ActiveIGConnection)
             else self._config.connection_profiles[environment].selected_account_id
         )
+        if self._manual_demo_controller is not None:
+            self._manual_demo_controller.sync_context()
         self._activate_watchlist_context(environment, account_id)
         if self._scanner_session_controller is not None:
             self._scanner_session_controller.reset_context()
@@ -362,6 +395,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def _disconnect_read_only(self) -> None:
+        if self._manual_demo_controller is not None and self._manual_demo_controller.busy:
+            return
         if self._market_stream_controller is not None:
             self._market_stream_controller.set_connection_ready(False)
         if self._paper_session_controller is not None:
@@ -371,6 +406,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot(str)
     def _switch_read_only_account(self, account_id: str) -> None:
+        if self._manual_demo_controller is not None and self._manual_demo_controller.busy:
+            return
         if self._market_stream_controller is not None:
             self._market_stream_controller.set_connection_ready(False)
         if self._paper_session_controller is not None:
@@ -405,6 +442,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._config,
             self._api_credentials_controller,
             self._ig_profiles_controller,
+            self._manual_demo_controller,
         )
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
@@ -444,6 +482,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         if isinstance(snapshot, CatalogueVM):
             self.router.set_catalogue_snapshot(snapshot)
+            if self._manual_demo_controller is not None:
+                self._manual_demo_controller.set_catalogue(snapshot)
             if self._market_stream_controller is not None:
                 self._market_stream_controller.sync_inventory(snapshot)
 
@@ -676,6 +716,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._manual_demo_controller is not None and not self._manual_demo_controller.close():
+            self.statusBar().showMessage(self.language.text("connection.closing"), 0)
+            event.ignore()
+            return
         if self._ig_profiles_controller is not None and self._ig_profiles_controller.busy:
             self.statusBar().showMessage(self.language.text("ig_profiles.wait_before_close"), 5000)
             event.ignore()
@@ -776,9 +820,11 @@ def run_gui_v2() -> int:
         runtime,
         priority_epics=priority_epics,
         chart_epics=initial_ig_reference_epics(),
+        manual_demo_enabled=True,
     )
     candle_store = SQLiteStore(default_paper_database_path())
     candle_store.initialize()
+    manual_demo_controller = ManualDemoController(runtime, JournalEventRepository(candle_store))
     scanner_session_controller = ScannerSessionController(
         runtime,
         IGProductMarketBindingRegistry(config.product_market_bindings),
@@ -855,6 +901,7 @@ def run_gui_v2() -> int:
         scanner_session_controller=scanner_session_controller,
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
+        manual_demo_controller=manual_demo_controller,
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,
         research_read_model_service=ResearchReadModelService(candle_store),

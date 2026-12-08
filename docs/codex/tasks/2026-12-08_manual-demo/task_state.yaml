@@ -1,0 +1,22 @@
+schema_version: 1
+task_id: "2026-12-08_manual-demo"
+status: user_testing
+objective: "Livrer le pilote d’ordres manuels IG DEMO dans la GUI V2."
+scope:
+  allowed: ["BUY, SELL, resserrement du stop et clôture intégrale sur France 40 CFD EUR"]
+  excluded: ["ordres LIVE", "AUTO", "ordres natifs en attente", "Barrières et Options"]
+requirements: ["SR Method 4.1", "confirmation humaine par opération", "validation hors ligne"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/adapters/ig_manual_demo.py"
+  - "src/trading_ig_assistant/services/manual_demo_execution.py"
+  - "src/trading_ig_assistant/app/qt_manual_demo_controller.py"
+  - "src/trading_ig_assistant/ui/pages/manual_demo_panel.py"
+  - "docs/codex/CODEBASE_MAP.md"
+  - "docs/CURRENT_STATE.md"
+verification:
+  status: pass
+  checks: ["unit tests", "Qt visuel simulé", "intégration", "Ruff", "compileall", "SR pack and policy", "diff check"]
+next_action: "Valider BUY et SELL sur IG DEMO depuis la GUI, puis poursuivre la veille mondiale en observation."
+stop_reason: "Validation authentifiée réservée à l’opérateur."

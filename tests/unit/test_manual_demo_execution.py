@@ -1,0 +1,735 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from threading import Barrier, Event
+from typing import cast
+
+import pytest
+
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    DemoActivity,
+    DemoConfirmation,
+    DemoDayLedger,
+    DemoDistance,
+    DemoMarket,
+    DemoPosition,
+    DemoProtocolError,
+    IGManualDemoAdapter,
+)
+from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.manual_demo_execution import (
+    DemoQuote,
+    ManualDemoError,
+    ManualDemoExecution,
+)
+
+EPIC = "IX.D.CAC.IMF.IP"
+ACCOUNT = "TEST-DEMO"
+NOW = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+BID = Decimal("8000")
+OFFER = Decimal("8001")
+SIZE = Decimal("0.5")
+
+
+@dataclass
+class Clock:
+    now: datetime = NOW
+    observed_at: datetime = NOW
+    received_at: datetime = NOW
+    bid: Decimal = BID
+    offer: Decimal = OFFER
+
+    def quote(self) -> DemoQuote:
+        return DemoQuote(self.bid, self.offer, self.observed_at, self.received_at)
+
+
+class FakeDemoBroker:
+    def __init__(self, journal_entries: Callable[[], tuple[JournalEvent, ...]]) -> None:
+        self.journal_entries = journal_entries
+        self.writes: list[tuple[object, ...]] = []
+        self.open_positions: dict[str, DemoPosition] = {}
+        self.confirmations: dict[str, DemoConfirmation] = {}
+        self.activities: tuple[DemoActivity, ...] = ()
+        self.timeout_after_write = False
+        self.reject_open = False
+        self.confirmation_available = True
+        self.open_stop_override: Decimal | None = None
+        self.leave_position_on_close = False
+        self.working_orders = False
+        self.other_accounts: tuple[Account, ...] = ()
+        self.after_session_attestation: Callable[[], None] | None = None
+        self.ledger = DemoDayLedger(Decimal(0), False, False, 0)
+        self.account = Account(
+            account_id=ACCOUNT,
+            account_name="Test DEMO",
+            account_type="CFD",
+            currency="EUR",
+            balance=1000.0,
+            available=1000.0,
+            deposit=0.0,
+            profit_loss=0.0,
+            raw={"status": "ENABLED"},
+        )
+        self.instrument = DemoMarket(
+            epic=EPIC,
+            expiry="-",
+            instrument_type="INDICES",
+            currencies=("EUR",),
+            bid=BID,
+            offer=OFFER,
+            status="TRADEABLE",
+            delay_minutes=0,
+            update_time="10:00:00",
+            min_size=SIZE,
+            min_stop=DemoDistance(Decimal("4"), "POINTS"),
+            max_stop=DemoDistance(Decimal("75"), "POINTS"),
+            lot_size=Decimal(1),
+            contract_size=Decimal(1),
+            value_of_one_pip="1",
+            one_pip_means="1",
+            force_open_allowed=True,
+            stops_limits_allowed=True,
+            market_order_allowed=True,
+        )
+
+    def accounts(self) -> tuple[Account, ...]:
+        return (self.account, *self.other_accounts)
+
+    def market(self, epic: str) -> DemoMarket:
+        assert epic == EPIC
+        return self.instrument
+
+    def positions(self) -> tuple[DemoPosition, ...]:
+        return tuple(self.open_positions.values())
+
+    def has_working_orders(self) -> bool:
+        return self.working_orders
+
+    def daily_ledger(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
+    ) -> DemoDayLedger:
+        assert currency == "EUR"
+        assert starts_at_utc == datetime(2026, 12, 7, 23, tzinfo=UTC)
+        assert ends_at_utc >= NOW
+        return self.ledger
+
+    def recent_activity(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime
+    ) -> tuple[DemoActivity, ...]:
+        assert starts_at_utc == NOW
+        return tuple(
+            item for item in self.activities
+            if item.occurred_at_utc is not None
+            and starts_at_utc <= item.occurred_at_utc <= ends_at_utc
+        )
+
+    def open_position(
+        self,
+        *,
+        epic: str,
+        expiry: str,
+        currency: str,
+        direction: OrderDirection,
+        size: Decimal,
+        stop_distance: Decimal,
+        deal_reference: str,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        assert (epic, expiry, currency) == (EPIC, "-", "EUR")
+        self._run_before_send(before_send)
+        self._record_write("open", direction.value, size, stop_distance)
+        if self.reject_open:
+            self.confirmations[deal_reference] = DemoConfirmation(
+                deal_reference=deal_reference,
+                deal_id=None,
+                deal_status="REJECTED",
+                status=None,
+                direction=None,
+                epic=None,
+                size=None,
+                level=None,
+                stop_level=None,
+                affected_deals=(),
+            )
+            return deal_reference
+        if direction is OrderDirection.BUY:
+            entry, stop = OFFER, OFFER - stop_distance
+        else:
+            entry, stop = BID, BID + stop_distance
+        position = DemoPosition(
+            deal_id="POSITION-1",
+            deal_reference=deal_reference,
+            epic=epic,
+            direction=direction,
+            size=size,
+            currency=currency,
+            level=entry,
+            stop_level=self.open_stop_override or stop,
+            limit_level=None,
+            controlled_risk=False,
+            trailing=False,
+            instrument_type="INDICES",
+            contract_size=Decimal(1),
+            market_status="TRADEABLE",
+        )
+        self.open_positions[position.deal_id] = position
+        self._accept(deal_reference, position, "OPEN", "OPENED", direction)
+        return self._acknowledge(deal_reference)
+
+    def tighten_stop(
+        self, position: DemoPosition, stop_level: Decimal,
+        *, before_send: Callable[[], None] | None = None,
+    ) -> str:
+        self._run_before_send(before_send)
+        self._record_write("stop", position.deal_id, stop_level)
+        assert self.open_positions[position.deal_id] == position
+        tightened = replace(position, stop_level=stop_level)
+        self.open_positions[position.deal_id] = tightened
+        self._accept("STOP-REF", tightened, "AMENDED", "AMENDED", position.direction)
+        return self._acknowledge("STOP-REF")
+
+    def close_position(
+        self, position: DemoPosition, *, before_send: Callable[[], None] | None = None
+    ) -> str:
+        direction = (
+            OrderDirection.SELL if position.direction is OrderDirection.BUY else OrderDirection.BUY
+        )
+        self._run_before_send(before_send)
+        self._record_write("close", position.deal_id, direction.value, position.size)
+        assert self.open_positions[position.deal_id] == position
+        if not self.leave_position_on_close:
+            del self.open_positions[position.deal_id]
+        self._accept("CLOSE-REF", position, "CLOSED", "FULLY_CLOSED", direction)
+        return self._acknowledge("CLOSE-REF")
+
+    def confirmation(self, deal_reference: str) -> DemoConfirmation:
+        if not self.confirmation_available or deal_reference not in self.confirmations:
+            raise DemoProtocolError("simulated delayed confirmation")
+        return self.confirmations[deal_reference]
+
+    def _run_before_send(self, before_send: Callable[[], None] | None) -> None:
+        if self.after_session_attestation is not None:
+            self.after_session_attestation()
+        if before_send is not None:
+            before_send()
+
+    def _record_write(self, *write: object) -> None:
+        entries = self.journal_entries()
+        assert entries, "mutation attempted before its journal entry"
+        assert entries[-1].event_type == "ig_demo_started"
+        assert entries[-1].payload["action"] == write[0]
+        self.writes.append(write)
+
+    def _acknowledge(self, reference: str) -> str:
+        if self.timeout_after_write:
+            raise DemoProtocolError("simulated acknowledgement timeout")
+        return reference
+
+    def _accept(
+        self,
+        reference: str,
+        position: DemoPosition,
+        status: str,
+        affected_status: str,
+        direction: OrderDirection,
+    ) -> None:
+        self.confirmations[reference] = DemoConfirmation(
+            deal_reference=reference,
+            deal_id=position.deal_id,
+            deal_status="ACCEPTED",
+            status=status,
+            direction=direction,
+            epic=position.epic,
+            size=position.size,
+            level=position.level,
+            stop_level=position.stop_level,
+            affected_deals=((position.deal_id, affected_status),),
+        )
+
+
+@dataclass
+class ExecutionHarness:
+    broker: FakeDemoBroker
+    journal: JournalEventRepository
+    clock: Clock
+    database: Path
+    execution: ManualDemoExecution
+
+    def reopen(self) -> ManualDemoExecution:
+        return bind_execution(
+            self.broker, JournalEventRepository(SQLiteStore(self.database)), self.clock
+        )
+
+
+def bind_execution(
+    broker: FakeDemoBroker, journal: JournalEventRepository, clock: Clock
+) -> ManualDemoExecution:
+    return ManualDemoExecution(
+        cast(IGManualDemoAdapter, broker),
+        ACCOUNT,
+        journal,
+        clock.quote,
+        now=lambda: clock.now,
+        sleep=lambda _delay: None,
+    )
+
+
+@pytest.fixture
+def setup_execution(tmp_path: Path) -> ExecutionHarness:
+    database = tmp_path / "manual-demo.sqlite3"
+    store = SQLiteStore(database)
+    store.initialize()
+    journal = JournalEventRepository(store)
+    broker = FakeDemoBroker(journal.list_events)
+    clock = Clock()
+    execution = bind_execution(broker, journal, clock)
+    return ExecutionHarness(broker, journal, clock, database, execution)
+
+
+@pytest.mark.parametrize(
+    ("side", "entry_level", "existing_stop", "tightened_stop", "closing_side"),
+    [
+        ("BUY", OFFER, "7995", "7995.5", "SELL"),
+        ("SELL", BID, "8006", "8005.5", "BUY"),
+    ],
+)
+def test_demo_open_stop_and_close_lifecycle(
+    setup_execution: ExecutionHarness,
+    side: str,
+    entry_level: Decimal,
+    existing_stop: str,
+    tightened_stop: str,
+    closing_side: str,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    opened = execution.prepare_open(EPIC, side, str(SIZE), "6")
+
+    assert broker.writes == []
+    assert opened.direction == side
+    assert opened.size == SIZE
+    assert opened.quote_price == entry_level
+    assert opened.estimated_loss == Decimal("4")
+    assert opened.budget == Decimal("10")
+
+    execution.submit(opened, openings_blocked=False)
+    (position,) = execution.positions()
+    assert position.stop_level == Decimal(existing_stop)
+    assert position.direction == side
+    assert position.size == SIZE
+
+    edited = execution.prepare_stop(position.deal_id, tightened_stop)
+    execution.submit(edited, openings_blocked=True)
+    assert execution.positions()[0].stop_level == Decimal(tightened_stop)
+
+    closed = execution.prepare_close(position.deal_id)
+    execution.submit(closed, openings_blocked=True)
+    assert execution.positions() == ()
+    assert not execution.reconciliation_required()
+    assert broker.writes == [
+        ("open", side, SIZE, Decimal("6")),
+        ("stop", position.deal_id, Decimal(tightened_stop)),
+        ("close", position.deal_id, closing_side, SIZE),
+    ]
+    assert len(state.journal.list_events()) >= 6
+
+
+@pytest.mark.parametrize(
+    ("epic", "side", "size", "stop"),
+    [
+        ("DIFFERENT.EPIC", "BUY", "0.5", "6"),
+        (EPIC, "BUY", "NaN", "6"),
+        (EPIC, "BUY", "0.1", "6"),
+        (EPIC, "BUY", "0.5", "Infinity"),
+        (EPIC, "BUY", "0.5", "3"),
+    ],
+)
+def test_open_rejects_ineligible_tickets_before_writing(
+    setup_execution: ExecutionHarness, epic: str, side: str, size: str, stop: str
+) -> None:
+    state = setup_execution
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(epic, side, size, stop)
+
+    assert state.broker.writes == []
+    assert state.journal.list_events() == ()
+
+
+def test_stale_market_observation_cannot_be_made_fresh_by_receipt_time(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.clock.observed_at = NOW - timedelta(minutes=5)
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+def test_submission_rechecks_stale_quote_and_cannot_reuse_old_preparation(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    state.clock.now = NOW + timedelta(minutes=5)
+
+    with pytest.raises(ManualDemoError):
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert state.broker.writes == []
+
+
+def test_quote_expiring_at_final_session_attestation_cancels_without_writing(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    def expire_quote_after_attestation() -> None:
+        state.clock.now = NOW + timedelta(seconds=31)
+
+    broker.after_session_attestation = expire_quote_after_attestation
+    with pytest.raises(ManualDemoError) as invalid:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert invalid.value.code == "quote"
+    assert broker.writes == []
+    assert not state.reopen().reconciliation_required()
+    assert [event.event_type for event in state.journal.list_events()] == [
+        "ig_demo_started", "ig_demo_cancelled"
+    ]
+
+    broker.after_session_attestation = None
+    state.clock.observed_at = state.clock.received_at = state.clock.now
+    fresh_ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    assert fresh_ticket.ticket_id != ticket.ticket_id
+
+
+def test_manual_opening_block_applies_at_submission(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    with pytest.raises(ManualDemoError):
+        state.execution.submit(ticket, openings_blocked=True)
+
+    assert state.broker.writes == []
+
+
+def test_account_changed_after_preparation_blocks_submission(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    state.broker.account = replace(state.broker.account, account_id="DIFFERENT-ACCOUNT")
+
+    with pytest.raises(ManualDemoError):
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert state.broker.writes == []
+
+
+def test_open_requires_complete_exposure_evidence(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    state.broker.working_orders = True
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+def test_stockbroking_account_cannot_open_pilot_cfd(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    state.broker.account = replace(state.broker.account, account_type="PHYSICAL")
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+def test_second_enabled_eur_cfd_account_blocks_opening(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    state.broker.other_accounts = (replace(state.broker.account, account_id="CFD-SECOND"),)
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+@pytest.mark.parametrize(
+    ("minimum", "maximum", "allowed", "rejected"),
+    [
+        (DemoDistance(Decimal("0.1"), "PERCENTAGE"), DemoDistance(Decimal(75), "POINTS"),
+         "8.02", "8.01"),
+        (DemoDistance(Decimal(4), "POINTS"), DemoDistance(Decimal("0.1"), "PERCENTAGE"),
+         "8", "8.01"),
+    ],
+)
+def test_percentage_stop_rules_use_offer_for_minimum_and_bid_for_maximum(
+    setup_execution: ExecutionHarness,
+    minimum: DemoDistance,
+    maximum: DemoDistance,
+    allowed: str,
+    rejected: str,
+) -> None:
+    state = setup_execution
+    state.clock.offer = Decimal("8011")
+    state.broker.account = replace(state.broker.account, balance=1100.0, available=1100.0)
+    state.broker.instrument = replace(
+        state.broker.instrument, offer=state.clock.offer, min_stop=minimum, max_stop=maximum
+    )
+
+    assert state.execution.prepare_open(EPIC, "BUY", str(SIZE), allowed).stop_distance == Decimal(
+        allowed
+    )
+    with pytest.raises(ManualDemoError) as invalid:
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), rejected)
+
+    assert invalid.value.code == "invalid_input"
+    assert state.broker.writes == []
+
+
+@pytest.mark.parametrize(
+    "ledger",
+    [
+        DemoDayLedger(Decimal("0"), True, False, 1),
+        DemoDayLedger(Decimal("0"), False, True, 1),
+    ],
+)
+def test_open_rejects_incomplete_daily_pnl_basis(
+    setup_execution: ExecutionHarness, ledger: DemoDayLedger
+) -> None:
+    state = setup_execution
+    state.broker.ledger = ledger
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+def test_daily_loss_limit_uses_start_of_day_equity(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    state.broker.account = replace(state.broker.account, balance=970.0)
+    state.broker.ledger = DemoDayLedger(Decimal("-30"), False, False, 1)
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert state.broker.writes == []
+
+
+def test_buying_power_when_account_gains_does_not_increase_risk_budget(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.broker.account = replace(state.broker.account, balance=1040.0)
+    state.broker.ledger = DemoDayLedger(Decimal("40"), False, False, 1)
+
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert ticket.budget == Decimal("10")
+
+
+def test_stop_cannot_be_widened(setup_execution: ExecutionHarness) -> None:
+    state = setup_execution
+    opened = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    state.execution.submit(opened, openings_blocked=False)
+    (position,) = state.execution.positions()
+
+    with pytest.raises(ManualDemoError):
+        state.execution.prepare_stop(position.deal_id, "7994")
+
+    assert [write[0] for write in state.broker.writes] == ["open"]
+
+
+def test_concurrent_prepared_openings_cannot_create_two_positions(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = setup_execution
+    other_execution = state.reopen()
+    first = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    rival = other_execution.prepare_open(EPIC, "SELL", str(SIZE), "6")
+    ready_to_reserve = Barrier(2)
+    first_confirmed = Event()
+    reserve = JournalEventRepository.reserve_manual_demo_event
+    append = JournalEventRepository.append
+
+    def reserve_in_order(repository: JournalEventRepository, event: JournalEvent) -> bool:
+        ready_to_reserve.wait(timeout=5)
+        if event.correlation_id == rival.ticket_id:
+            assert first_confirmed.wait(timeout=5)
+        return reserve(repository, event)
+
+    def notify_when_first_confirmed(
+        repository: JournalEventRepository, event: JournalEvent
+    ) -> None:
+        append(repository, event)
+        if event.correlation_id == first.ticket_id and event.event_type == "ig_demo_confirmed":
+            first_confirmed.set()
+
+    monkeypatch.setattr(JournalEventRepository, "reserve_manual_demo_event", reserve_in_order)
+    monkeypatch.setattr(JournalEventRepository, "append", notify_when_first_confirmed)
+
+    outcomes = []
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        attempts = (
+            workers.submit(state.execution.submit, first, openings_blocked=False),
+            workers.submit(other_execution.submit, rival, openings_blocked=False),
+        )
+        for attempt in attempts:
+            try:
+                attempt.result(timeout=10)
+            except ManualDemoError as exc:
+                outcomes.append(exc.code)
+
+    assert len(outcomes) == 1
+    assert outcomes[0] in {"changed", "exposure", "pending"}
+    assert [write[0] for write in state.broker.writes] == ["open"]
+    assert len(state.execution.positions()) == 1
+
+
+def test_explicit_rejection_releases_reservation_and_does_not_retry(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.broker.reject_open = True
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    with pytest.raises(ManualDemoError) as rejection:
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert rejection.value.code == "rejected"
+    assert not state.reopen().reconciliation_required()
+    assert state.execution.positions() == ()
+    assert [write[0] for write in state.broker.writes] == ["open"]
+
+
+def test_timed_out_open_is_durable_and_later_reconciles_without_resending(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    broker.timeout_after_write = True
+    broker.confirmation_available = False
+
+    with pytest.raises(ManualDemoError) as timeout:
+        execution.submit(ticket, openings_blocked=False)
+    assert timeout.value.code == "uncertain"
+    assert execution.reconciliation_required()
+
+    restarted = state.reopen()
+    assert restarted.reconciliation_required()
+    assert not restarted.reconcile()
+    with pytest.raises(ManualDemoError):
+        restarted.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    assert [write[0] for write in broker.writes] == ["open"]
+
+    broker.confirmation_available = True
+    assert restarted.reconcile()
+    assert not state.reopen().reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["open"]
+
+
+def test_accepted_open_with_wrong_stop_is_not_marked_resolved(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.broker.open_stop_override = Decimal("7990")
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    with pytest.raises(ManualDemoError) as uncertainty:
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert uncertainty.value.code == "uncertain"
+    assert state.reopen().reconciliation_required()
+    assert [write[0] for write in state.broker.writes] == ["open"]
+
+
+def test_accepted_close_does_not_resolve_while_position_remains(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    opened = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    state.execution.submit(opened, openings_blocked=False)
+    (position,) = state.execution.positions()
+    closing = state.execution.prepare_close(position.deal_id)
+    state.broker.leave_position_on_close = True
+
+    with pytest.raises(ManualDemoError) as uncertainty:
+        state.execution.submit(closing, openings_blocked=True)
+
+    assert uncertainty.value.code == "uncertain"
+    assert state.reopen().reconciliation_required()
+    assert [write[0] for write in state.broker.writes] == ["open", "close"]
+
+
+@pytest.mark.parametrize(
+    ("action", "reference", "activity_type", "activity_effect", "direction"),
+    [
+        ("stop", "STOP-REF", "EDIT_STOP_AND_LIMIT", "STOP_LIMIT_AMENDED", OrderDirection.BUY),
+        ("close", "CLOSE-REF", "POSITION", "POSITION_CLOSED", OrderDirection.SELL),
+    ],
+)
+def test_restart_recovers_ambiguous_mutation_from_exact_activity_and_position_state(
+    setup_execution: ExecutionHarness,
+    action: str,
+    reference: str,
+    activity_type: str,
+    activity_effect: str,
+    direction: OrderDirection,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    opened = execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    (position,) = execution.submit(opened, openings_blocked=False)
+    ticket = (
+        execution.prepare_stop(position.deal_id, "7995.5")
+        if action == "stop" else execution.prepare_close(position.deal_id)
+    )
+    broker.timeout_after_write = True
+
+    with pytest.raises(ManualDemoError) as timeout:
+        execution.submit(ticket, openings_blocked=True)
+    assert timeout.value.code == "uncertain"
+
+    restarted = state.reopen()
+    assert restarted.reconciliation_required()
+    state.clock.now = NOW + timedelta(seconds=2)
+    exact = DemoActivity(
+        deal_reference=reference,
+        epic=EPIC,
+        currency="EUR",
+        activity_type=activity_type,
+        status="ACCEPTED",
+        channel="PUBLIC_WEB_API",
+        direction=direction,
+        size=SIZE,
+        stop_level=ticket.stop_level,
+        affected_deals=((position.deal_id, activity_effect),),
+        occurred_at_utc=NOW + timedelta(seconds=1),
+    )
+    broker.activities = (replace(exact, channel="WEB"),)
+    assert not restarted.reconcile()
+    assert restarted.reconciliation_required()
+    broker.activities = (exact, replace(exact, deal_reference="ANOTHER-REF"))
+    assert not restarted.reconcile()
+
+    broker.activities = (exact,)
+    assert restarted.reconcile()
+    assert not state.reopen().reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["open", action]

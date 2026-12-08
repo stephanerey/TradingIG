@@ -1,0 +1,443 @@
+"""Qt boundary for explicitly confirmed operations in the IG DEMO pilot."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from uuid import uuid4
+
+from PyQt5 import QtCore
+
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_CURRENCY,
+    PILOT_EPIC,
+    DemoPosition,
+    DemoScopeError,
+)
+from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM
+from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.services.manual_demo_execution import (
+    ManualDemoError,
+    ManualDemoExecution,
+    ManualDemoTicket,
+    is_pilot_position,
+)
+
+
+@dataclass(frozen=True)
+class ManualDemoPositionRow:
+    """Redacted, scope-bound position row."""
+
+    position_id: str
+    epic: str
+    direction: str
+    size: Decimal | str
+    entry_level: Decimal | str
+    stop_level: Decimal | str | None
+    currency: str
+    manageable: bool = True
+    stop_editable: bool = True
+
+
+@dataclass(frozen=True)
+class ManualDemoConfirmation:
+    ticket_id: str
+    action: str
+    account_ref: str
+    epic: str
+    direction: str
+    size: Decimal | None
+    quote_price: Decimal | None
+    stop_distance: Decimal | None
+    previous_stop_level: Decimal | None
+    stop_level: Decimal | None
+    estimated_loss: Decimal | None
+    budget: Decimal | None
+
+
+@dataclass(frozen=True)
+class _Scope:
+    token: str
+    generation_id: int
+    connection: ActiveIGConnection = field(repr=False)
+    account_id: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    status_key: str
+    reconciliation_required: bool = True
+    positions: tuple[DemoPosition, ...] | None = None
+    ticket: ManualDemoTicket | None = None
+
+
+_ERROR_CODES = frozenset({
+    "context_changed", "busy", "pending", "uncertain", "rejected", "invalid_input",
+    "account", "market", "quote", "exposure", "ledger", "risk", "changed",
+    "blocked", "expired", "position", "unavailable",
+})
+_ExecutionOperation = Callable[
+    [ManualDemoExecution], ManualDemoTicket | tuple[DemoPosition, ...] | None
+]
+
+
+class _DemoWorker(QtCore.QThread):
+    def __init__(
+        self, scope: _Scope, perform: Callable[[], _Outcome], parent: QtCore.QObject
+    ) -> None:
+        super().__init__(parent)
+        self.scope = scope
+        self.perform = perform
+        self.outcome = _Outcome("manual_demo.error.unavailable")
+
+    def run(self) -> None:
+        try:
+            self.outcome = self.perform()
+        except Exception:
+            # Keep raw connector and persistence errors out of UI feedback and logs.
+            self.outcome = _Outcome("manual_demo.error.unavailable")
+
+
+class ManualDemoController(QtCore.QObject):
+    context_changed = QtCore.pyqtSignal(object)
+    candidates_changed = QtCore.pyqtSignal(object)
+    positions_changed = QtCore.pyqtSignal(object)
+    busy_changed = QtCore.pyqtSignal(bool)
+    openings_blocked_changed = QtCore.pyqtSignal(bool)
+    reconciliation_required_changed = QtCore.pyqtSignal(bool)
+    status_changed = QtCore.pyqtSignal(str)
+    confirmation_ready = QtCore.pyqtSignal(object)
+    ready_to_close = QtCore.pyqtSignal()
+
+    def __init__(self, runtime: TradingRuntime, journal: JournalEventRepository) -> None:
+        super().__init__()
+        self._runtime = runtime
+        self._journal = journal
+        self._worker: _DemoWorker | None = None
+        self._scope: _Scope | None = None
+        self._connection_busy = False
+        self._closing = False
+        self._catalogue: CatalogueVM | None = None
+        self._positions: dict[str, DemoPosition] = {}
+        self._pending: ManualDemoTicket | None = None
+        self._references: dict[str, str] = {}
+        self._openings_blocked = True
+        self._reconciliation_required = True
+        self._status_key = "manual_demo.unavailable"
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    def publish_current(self) -> None:
+        self.context_changed.emit(self._scope.token if self._scope else None)
+        self.candidates_changed.emit(self._candidates())
+        self.positions_changed.emit(self._rows())
+        self.busy_changed.emit(self.busy)
+        self.openings_blocked_changed.emit(self._openings_blocked)
+        self.reconciliation_required_changed.emit(self._reconciliation_required)
+        self.status_changed.emit(self._status_key)
+
+    def set_catalogue(self, snapshot: CatalogueVM) -> None:
+        self._catalogue = snapshot
+        self.candidates_changed.emit(self._candidates())
+
+    @QtCore.pyqtSlot(bool)
+    def set_connection_busy(self, busy: bool) -> None:
+        self._connection_busy = busy
+        self.sync_context()
+
+    def sync_context(self) -> None:
+        connection = self._runtime.active_ig_connection
+        generation_id = self._runtime.generation_id
+        account_id = (
+            _eligible_account(connection)
+            if not self._connection_busy and connection is not None
+            else None
+        )
+        current = self._scope
+        if account_id is None:
+            if current is None:
+                return
+            self._scope = None
+        elif (
+            current is not None
+            and current.connection is connection
+            and current.account_id == account_id
+            and current.generation_id == generation_id
+        ):
+            return
+        else:
+            assert connection is not None
+            self._scope = _Scope(uuid4().hex, generation_id, connection, account_id)
+        self._positions.clear()
+        self._pending = None
+        self._openings_blocked = True
+        self._reconciliation_required = True
+        self._status_key = "manual_demo.ready" if self._scope else "manual_demo.unavailable"
+        self.publish_current()
+
+    @QtCore.pyqtSlot(bool)
+    def set_openings_blocked(self, blocked: bool) -> None:
+        self.sync_context()
+        self._openings_blocked = (
+            blocked or self._scope is None or self.busy or self._reconciliation_required
+        )
+        if self._openings_blocked and self._pending and self._pending.action == "open":
+            self._pending = None
+        self.openings_blocked_changed.emit(self._openings_blocked)
+
+    @QtCore.pyqtSlot()
+    def refresh(self) -> None:
+        self._start("refresh", lambda execution: execution.positions())
+
+    @QtCore.pyqtSlot()
+    def reconcile(self) -> None:
+        def verify(execution: ManualDemoExecution) -> tuple[DemoPosition, ...]:
+            execution.reconcile()
+            return execution.positions()
+
+        self._start("reconcile", verify)
+
+    @QtCore.pyqtSlot(str, str, str, str)
+    def prepare_open(self, epic: str, direction: str, size: str, stop_distance: str) -> None:
+        if epic != PILOT_EPIC:
+            self._set_status("manual_demo.error.market")
+            return
+        if self._openings_blocked:
+            self._set_status("manual_demo.error.blocked")
+            return
+        self._start("prepare", lambda execution: execution.prepare_open(
+            epic, direction, size, stop_distance
+        ))
+
+    @QtCore.pyqtSlot(str, str)
+    def prepare_stop(self, position_id: str, stop_level: str) -> None:
+        position = self._positions.get(position_id)
+        if position is None or not _stop_editable(position):
+            self._set_status("manual_demo.error.position")
+            return
+        self._start("prepare", lambda execution: execution.prepare_stop(
+            position.deal_id, stop_level
+        ))
+
+    @QtCore.pyqtSlot(str)
+    def prepare_close(self, position_id: str) -> None:
+        position = self._positions.get(position_id)
+        if position is None or not is_pilot_position(position):
+            self._set_status("manual_demo.error.position")
+            return
+        self._start("prepare", lambda execution: execution.prepare_close(position.deal_id))
+
+    @QtCore.pyqtSlot(str)
+    def confirm(self, ticket_id: str) -> None:
+        self.sync_context()
+        pending = self._pending
+        if pending is None or pending.ticket_id != ticket_id:
+            self._set_status("manual_demo.error.changed")
+            return
+        self._pending = None
+        openings_blocked = self._openings_blocked
+
+        def submit(execution: ManualDemoExecution) -> tuple[DemoPosition, ...]:
+            return execution.submit(pending, openings_blocked=openings_blocked)
+
+        self._start("submit", submit)
+
+    @QtCore.pyqtSlot(str)
+    def cancel_confirmation(self, ticket_id: str) -> None:
+        if self._pending is not None and self._pending.ticket_id == ticket_id:
+            self._pending = None
+            self._set_status("manual_demo.cancelled")
+
+    def close(self) -> bool:
+        if self.busy:
+            self._closing = True
+            return False
+        self._pending = None
+        return True
+
+    def _start(
+        self,
+        action: str,
+        operation: _ExecutionOperation,
+    ) -> None:
+        self.sync_context()
+        scope = self._scope
+        if self.busy or self._closing or scope is None:
+            return
+        if self._reconciliation_required and action not in ("refresh", "reconcile"):
+            self._set_status("manual_demo.error.pending")
+            return
+        self._pending = None
+        worker = _DemoWorker(
+            scope,
+            lambda: self._execute(scope, action, operation),
+            self,
+        )
+        self._worker = worker
+        worker.finished.connect(self._finish)
+        self.busy_changed.emit(True)
+        self._set_status("manual_demo.working")
+        worker.start()
+
+    def _execute(
+        self,
+        scope: _Scope,
+        action: str,
+        operation: _ExecutionOperation,
+    ) -> _Outcome:
+        try:
+            with self._runtime.manual_demo_session(scope.connection, scope.account_id) as broker:
+                if self._runtime.generation_id != scope.generation_id:
+                    return _Outcome("manual_demo.error.context_changed")
+                execution = ManualDemoExecution(
+                    broker,
+                    scope.account_id,
+                    self._journal,
+                    lambda: self._runtime.read_manual_demo_quote(scope.generation_id),
+                    references=self._references,
+                )
+                try:
+                    result = operation(execution)
+                except ManualDemoError as exc:
+                    code = exc.code if exc.code in _ERROR_CODES else "unavailable"
+                    required = (
+                        action in ("refresh", "reconcile")
+                        or code in ("pending", "uncertain")
+                        or execution.reconciliation_required()
+                    )
+                    return _Outcome(f"manual_demo.error.{code}", required)
+                required = execution.reconciliation_required()
+                if action == "prepare":
+                    if not isinstance(result, ManualDemoTicket):
+                        return _Outcome("manual_demo.error.unavailable")
+                    return _Outcome("manual_demo.prepared", required, ticket=result)
+                if not isinstance(result, tuple):
+                    return _Outcome("manual_demo.error.unavailable")
+                status = "manual_demo.error.pending" if required else {
+                    "refresh": "manual_demo.refreshed",
+                    "reconcile": "manual_demo.reconciled",
+                    "submit": "manual_demo.submitted",
+                }[action]
+                return _Outcome(status, required, positions=result)
+        except DemoScopeError:
+            return _Outcome("manual_demo.error.context_changed")
+
+    @QtCore.pyqtSlot()
+    def _finish(self) -> None:
+        worker = self._worker
+        assert worker is not None
+        scope = worker.scope
+        outcome = worker.outcome
+        self._worker = None
+        worker.deleteLater()
+        self.sync_context()
+        if self._closing:
+            self.ready_to_close.emit()
+            return
+        if self._scope is not scope:
+            self.busy_changed.emit(False)
+            return
+        self._reconciliation_required = outcome.reconciliation_required
+        if self._reconciliation_required:
+            self.set_openings_blocked(True)
+        self.reconciliation_required_changed.emit(outcome.reconciliation_required)
+        if outcome.positions is not None:
+            self._set_positions(outcome.positions)
+        elif self._reconciliation_required:
+            self._set_positions(())
+        self._set_status(outcome.status_key)
+        self.busy_changed.emit(False)
+        if outcome.ticket is not None and not outcome.reconciliation_required:
+            self._pending = outcome.ticket
+            self.confirmation_ready.emit(_confirmation(outcome.ticket))
+
+    def _set_status(self, key: str) -> None:
+        self._status_key = key
+        self.status_changed.emit(key)
+
+    def _set_positions(self, positions: tuple[DemoPosition, ...]) -> None:
+        known = {position.deal_id: token for token, position in self._positions.items()}
+        self._positions = {
+            known.get(position.deal_id) or uuid4().hex: position for position in positions
+        }
+        self.positions_changed.emit(self._rows())
+
+    def _rows(self) -> tuple[ManualDemoPositionRow, ...]:
+        return tuple(
+            ManualDemoPositionRow(
+                position_id=token,
+                epic=position.epic,
+                direction=position.direction.value,
+                size=position.size,
+                entry_level=position.level,
+                stop_level=position.stop_level,
+                currency=position.currency,
+                manageable=is_pilot_position(position),
+                stop_editable=_stop_editable(position),
+            )
+            for token, position in self._positions.items()
+        )
+
+    def _candidates(self) -> tuple[tuple[str, str], ...]:
+        if self._scope is None:
+            return ()
+        snapshot = self._catalogue
+        if snapshot is not None and snapshot.generation_id == self._scope.generation_id:
+            for row in snapshot.rows:
+                if row.epic == PILOT_EPIC:
+                    return ((row.epic, row.name),)
+        return ((PILOT_EPIC, "France 40"),)
+
+
+def _eligible_account(connection: ActiveIGConnection) -> str | None:
+    adapter = connection.adapter
+    if (
+        connection.environment is not IGEnvironment.DEMO
+        or adapter.environment is not IGEnvironment.DEMO
+        or adapter.base_url != IG_DEMO_BASE_URL
+    ):
+        return None
+    account_id = connection.current_account_id
+    session = adapter.session
+    if not account_id or session is None or session.current_account_id != account_id:
+        return None
+    matches = tuple(account for account in connection.accounts if account.account_id == account_id)
+    if len(matches) != 1:
+        return None
+    account = matches[0]
+    if account.account_type == "CFD" and account.currency == PILOT_CURRENCY:
+        return account_id
+    return None
+
+
+def _stop_editable(position: DemoPosition) -> bool:
+    return (
+        is_pilot_position(position)
+        and position.stop_level is not None
+        and not position.controlled_risk
+        and not position.trailing
+    )
+
+
+def _confirmation(ticket: ManualDemoTicket) -> ManualDemoConfirmation:
+    return ManualDemoConfirmation(
+        ticket_id=ticket.ticket_id,
+        action=ticket.action,
+        account_ref=ticket.account_ref,
+        epic=ticket.epic,
+        direction=ticket.direction.value,
+        size=ticket.size,
+        quote_price=ticket.quote_price,
+        stop_distance=ticket.stop_distance,
+        previous_stop_level=ticket.position.stop_level if ticket.position is not None else None,
+        stop_level=ticket.stop_level,
+        estimated_loss=ticket.estimated_loss,
+        budget=ticket.budget,
+    )

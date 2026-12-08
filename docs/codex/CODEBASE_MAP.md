@@ -23,7 +23,7 @@ docs/prd/                              # PRD produit et addendum GUI V2
 ## Modules critiques
 - `ui/main_window.py` : coordonne encore les workers Qt, le streaming et Paper; la session REST read-only est désormais déléguée au runtime, qui reçoit aussi les projections legacy.
 - `app/runtime/trading_runtime.py` : propriétaire unique de la session IG REST read-only et des snapshots GUI immuables; abonnements et rejet des anciennes générations, aucune commande broker.
-- `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour un seul adaptateur `read_only=True`, avec confirmation stricte des changements de compte.
+- `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour un seul adaptateur `read_only=True`, avec confirmation stricte des changements de compte et réservation de session pendant une opération manuelle DEMO.
 - `app/qt_connection_controller.py` : intentions V2 explicites connexion DEMO ou LIVE read-only,
   déconnexion et changement de compte, exécutées par workers Qt; profils/coffres isolés par
   environnement et aucune commande d’ordre.
@@ -33,6 +33,7 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
 - `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.
 - `app/qt_paper_session_controller.py` : propriétaire V2 de la session Paper locale, ouverture confirmée et réévaluée, sauvegarde/restauration explicites, publication dashboard/journal/santé SQLite; aucun chemin d'ordre IG.
+- `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, arrêt des ouvertures et réconciliation du pilote France 40 CFD en DEMO.
 - `app/projections/account*.py`, `app/projections/dashboard*.py` : snapshot REST compte IG typé fusionné aux métriques ACCOUNT temps réel attestées et au dashboard PAPER; positions et PnL réalisé restent locaux.
 - `app/projections/scanner*.py` : cinq marchés configurés toujours visibles, prix/fraîcheur, progression OHLC, scores déterministes et raisons d'indisponibilité sans donnée inventée.
 - `app/projections/paper_history*.py` : journal Paper append-only expurgé pour l'UI, sans payload interne ni mélange Paper/broker.
@@ -40,8 +41,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/macro*.py`, `app/qt_macro_context_controller.py` : collecte RSS Fed/BCE uniquement sur action explicite; appel OpenAI consultatif distinct, borné, lancé seulement après aperçu et consentement à usage unique, sans exécution automatique.
 - `app/projections/optimization*.py` : diagnostic local gouverné de l'aptitude du dataset; état `INSUFFICIENT_EVIDENCE`, blocages auditables et aucune proposition tant que versions/replay hors échantillon manquent.
 - `app/ui_facade.py` : frontière de lecture consommée par le shell V2.
-- `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct; bandeau compte branché
-  au contrôleur applicatif DEMO/LIVE read-only, avec exécution de simulation uniquement. Il active
+- `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct. Le bandeau compte utilise
+  le contrôleur de session, et l’onglet DEMO se raccorde à son contrôleur manuel. Il active
   une liste de produits suivis distincte par environnement/compte et transforme leurs cotations
   PRICE exactes en bougies M1 de session sans les injecter dans le Scanner de références.
 - `ui/shell/account_header.py` : connexion à gauche par sélecteur DEMO/LIVE et action média
@@ -60,13 +61,14 @@ docs/prd/                              # PRD produit et addendum GUI V2
   pagination et budget bornés, qualification warm-up/gaps et conversion déterministe en
   `ReplayDataset` sans chemin broker.
 - `adapters/ig_rest.py` : mutations broker bloquées par `LiveTradingDisabledError`.
+- `adapters/ig_manual_demo.py`, `services/manual_demo_execution.py` : frontière d’écriture DEMO isolée, compte et contrat attestés, estimation par RiskEngine, réservation SQLite, confirmation et relecture IG. Le flux PRICE de ce produit reste disponible sous le budget partagé, indépendamment de la sélection du Catalogue.
 
 ## Commandes critiques
 - `python -m pytest -q`
 - `python -m ruff check --no-cache src tests`
 - `trading-ig-assistant gui` : legacy par défaut.
-- `trading-ig-assistant gui --ui v2` : shell V2 opt-in, connexion DEMO/LIVE read-only,
-  catalogue/scanner/watchlist et vues PAPER.
+- `trading-ig-assistant gui --ui v2` : shell V2 opt-in, connexion DEMO/LIVE,
+  catalogue, Scanner, liste suivie, simulation et ordres manuels du pilote DEMO.
 
 ## Zones risquées
 - Qt : workers, timers et modèles doivent rejoindre le thread GUI par signaux.

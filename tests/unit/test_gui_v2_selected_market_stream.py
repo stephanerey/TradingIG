@@ -1,9 +1,11 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
@@ -153,6 +155,54 @@ def _runtime_with_catalogue(
         )
     )
     return runtime
+
+
+@pytest.mark.parametrize("environment", (IGEnvironment.DEMO, IGEnvironment.LIVE))
+def test_manual_demo_price_scope_is_independent_of_catalogue(environment: IGEnvironment) -> None:
+    app = _application()
+    now = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    runtime = TradingRuntime(now_provider=lambda: now)
+    generation = runtime.generation_id
+    runtime.replace_ig_connection_for_legacy_migration(ActiveIGConnection(
+        environment=environment,
+        current_account_id="DEMO-A",
+        accounts=[Account("DEMO-A", "Demo", account_type="CFD", currency="EUR")],
+        adapter=FakeRestAdapter(),
+    ))
+    adapters: list[FakeStreamAdapter] = []
+
+    def factory(_session: IGSession, _account: str, sink: object) -> FakeStreamAdapter:
+        adapter = FakeStreamAdapter(sink)
+        adapters.append(adapter)
+        return adapter
+
+    controller = CatalogueMarketStreamController(
+        runtime, adapter_factory=factory, now_provider=lambda: now, manual_demo_enabled=True
+    )
+    controller.sync_scope((), 0)
+    if environment == IGEnvironment.LIVE:
+        assert not adapters
+        assert runtime.read_manual_demo_quote(generation) is None
+        return
+
+    assert adapters[0].subscriptions == [[PILOT_EPIC]]
+    price = Quote(
+        PILOT_EPIC, bid=8000.0, offer=8001.0, timestamp_ms=int(now.timestamp() * 1000),
+        raw={"DELAY": "0"},
+    )
+    adapters[0].sink.on_quote(price)
+    app.processEvents()
+    evidence = runtime.read_manual_demo_quote(generation)
+    assert evidence is not None and evidence.bid == Decimal("8000")
+    assert not runtime.read_catalogue().rows
+    adapters[0].sink.on_quote(replace(price, raw={"DELAY": "1"}))
+    app.processEvents()
+    assert runtime.read_manual_demo_quote(generation) is None
+    adapters[0].sink.on_quote(price)
+    app.processEvents()
+    assert runtime.read_manual_demo_quote(generation) is not None
+    controller.stop()
+    assert runtime.read_manual_demo_quote(generation) is None
 
 
 def test_catalogue_stream_subscribes_visible_scope_and_merges_quote() -> None:

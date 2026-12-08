@@ -1,5 +1,7 @@
 from unittest import mock
 
+import pytest
+
 from trading_ig_assistant.adapters.credentials import IGCredentials
 from trading_ig_assistant.adapters.ig_rest import IGAPIError, IGSession
 from trading_ig_assistant.app.config import IGEnvironment
@@ -85,6 +87,28 @@ def test_default_live_adapter_is_always_constructed_read_only() -> None:
 
     assert adapter is sentinel
     adapter_type.assert_called_once_with(environment=IGEnvironment.LIVE, read_only=True)
+
+
+def test_manual_demo_pins_runtime_account_until_worker_finishes() -> None:
+    adapter = FakeReadOnlyAdapter()
+    runtime = ReadOnlyIGSessionRuntime(lambda _environment: adapter)
+    connection = runtime.connect(_request())
+    with mock.patch(
+        "trading_ig_assistant.app.runtime.ig_session_runtime.IGManualDemoAdapter"
+    ) as demo_adapter:
+        with runtime.manual_demo_session(connection, "ACCOUNT-A") as broker:
+            assert broker is demo_adapter.return_value
+            demo_adapter.assert_called_once_with(adapter, "ACCOUNT-A")
+            with pytest.raises(RuntimeError, match="busy"):
+                runtime.switch_account("ACCOUNT-B")
+            with pytest.raises(RuntimeError, match="busy"):
+                runtime.disconnect()
+        runtime.switch_account("ACCOUNT-B")
+        with pytest.raises(RuntimeError, match="context_changed"):
+            with runtime.manual_demo_session(connection, "ACCOUNT-A"):
+                pytest.fail("a stale ticket reached the broker")
+        runtime.disconnect()
+        assert adapter.logged_out
 
 
 def test_read_only_session_runtime_rejects_a_second_active_adapter() -> None:

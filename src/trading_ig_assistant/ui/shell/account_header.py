@@ -56,6 +56,7 @@ class AccountHeader(QtWidgets.QFrame):
         self._snapshot: AccountHeaderVM | None = None
         self._connection_controls_available = False
         self._busy = False
+        self._manual_demo_available = False
         self._accounts: tuple[Account, ...] = ()
         self._current_account_id: str | None = None
         layout = QtWidgets.QHBoxLayout(self)
@@ -173,6 +174,10 @@ class AccountHeader(QtWidgets.QFrame):
         self._busy = busy
         self._update_control_state()
 
+    def set_manual_demo_context(self, scope: str | None) -> None:
+        self._manual_demo_available = scope is not None
+        self._update_safety_text()
+
     def set_accounts(
         self,
         accounts: tuple[Account, ...],
@@ -222,6 +227,7 @@ class AccountHeader(QtWidgets.QFrame):
                 self.environment_combo.setCurrentIndex(index)
         if snapshot.ig_environment != previous_environment and self._accounts:
             self._render_accounts()
+        self._update_safety_text()
         self._render_snapshot()
 
     def retranslate_ui(self) -> None:
@@ -364,11 +370,12 @@ class AccountHeader(QtWidgets.QFrame):
             if self._is_connected() and self._snapshot is not None
             else self.environment_combo.currentData()
         )
-        self.safety_label.setText(
-            self._language.text("header.read_only_safety").format(
-                environment=str(environment or "—").upper()
-            )
-        )
+        key = "header.read_only_safety"
+        if self._manual_demo_available and str(environment).lower() == IGEnvironment.DEMO.value:
+            key = "header.manual_demo_safety"
+        self.safety_label.setText(self._language.text(key).format(
+            environment=str(environment or "—").upper()
+        ))
 
 
 def _format_amount(amount: Amount | None) -> str:

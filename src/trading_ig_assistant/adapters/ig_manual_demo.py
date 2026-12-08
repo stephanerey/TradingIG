@@ -1,0 +1,750 @@
+"""Broker evidence and mutations for the supervised manual IG DEMO pilot."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from urllib.parse import urlencode
+
+from trading_ig_assistant.adapters.ig_rest import (
+    IG_DEMO_BASE_URL,
+    IGAPIError,
+    IGRestAdapter,
+    LiveTradingDisabledError,
+)
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.instruments import Account
+
+PILOT_EPIC = "IX.D.CAC.IMF.IP"
+PILOT_CURRENCY = "EUR"
+PILOT_EXPIRY = "-"
+PILOT_SIZE = Decimal("0.5")
+_TRANSACTION_PAGE_SIZE = 100
+_ACTIVITY_PAGE_SIZE = 50
+_MAX_DECIMAL = Decimal("1000000000")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_REFERENCE = re.compile(r"[A-Za-z0-9_-]{1,30}")
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_ISO_TIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+_EUR_AMOUNT = re.compile(
+    r"(?P<sign>[+-]?)(?:€\s*)?(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
+)
+
+
+class DemoScopeError(LiveTradingDisabledError):
+    """The active session or trade is outside the authorized DEMO pilot."""
+
+
+class DemoPreflightError(DemoScopeError):
+    """A preflight read failed before the transport could send any mutation."""
+
+
+class DemoProtocolError(IGAPIError):
+    """IG evidence is missing, unverified or malformed."""
+
+
+@dataclass(frozen=True)
+class DemoDistance:
+    value: Decimal
+    unit: str
+
+
+@dataclass(frozen=True)
+class DemoMarket:
+    epic: str
+    expiry: str
+    instrument_type: str
+    currencies: tuple[str, ...]
+    bid: Decimal | None
+    offer: Decimal | None
+    status: str
+    delay_minutes: int
+    update_time: str | None
+    min_size: Decimal
+    min_stop: DemoDistance
+    max_stop: DemoDistance
+    lot_size: Decimal
+    contract_size: Decimal
+    value_of_one_pip: str
+    one_pip_means: str
+    force_open_allowed: bool
+    stops_limits_allowed: bool
+    market_order_allowed: bool
+    scaling_factor: Decimal = Decimal(1)
+    decimal_places: int = 2
+
+
+@dataclass(frozen=True)
+class DemoPosition:
+    deal_id: str = field(repr=False)
+    deal_reference: str = field(repr=False)
+    epic: str
+    direction: OrderDirection
+    size: Decimal
+    currency: str
+    level: Decimal
+    stop_level: Decimal | None
+    limit_level: Decimal | None
+    controlled_risk: bool
+    trailing: bool
+    instrument_type: str
+    contract_size: Decimal
+    market_status: str
+    expiry: str = PILOT_EXPIRY
+
+
+@dataclass(frozen=True)
+class DemoConfirmation:
+    deal_reference: str = field(repr=False)
+    deal_id: str | None = field(repr=False)
+    deal_status: str
+    status: str | None
+    direction: OrderDirection | None
+    epic: str | None
+    size: Decimal | None
+    level: Decimal | None
+    stop_level: Decimal | None
+    affected_deals: tuple[tuple[str, str], ...] = field(repr=False)
+    reason: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class DemoDayLedger:
+    net_pnl: Decimal
+    has_overnight_trade: bool
+    has_non_trade_transactions: bool
+    transaction_count: int
+
+
+@dataclass(frozen=True)
+class DemoActivity:
+    deal_reference: str | None = field(repr=False)
+    epic: str | None
+    currency: str | None
+    activity_type: str
+    status: str
+    channel: str
+    direction: OrderDirection | None
+    size: Decimal | None
+    stop_level: Decimal | None
+    affected_deals: tuple[tuple[str, str], ...] = field(repr=False)
+    occurred_at_utc: datetime | None = None
+
+
+class IGManualDemoAdapter:
+    """Use the already active IG DEMO session for a single attested account."""
+
+    def __init__(self, adapter: IGRestAdapter, account_id: str) -> None:
+        self._adapter = adapter
+        self._account_id = account_id
+        self._session = adapter.session
+        self._require_scope()
+
+    def accounts(self) -> tuple[Account, ...]:
+        return tuple(
+            _parse_account(item)
+            for item in _objects(self._request("GET", "/accounts", version="1").get("accounts"))
+        )
+
+    def market(self, epic: str) -> DemoMarket:
+        if epic != PILOT_EPIC:
+            raise DemoScopeError("Only the pilot market may be read for manual IG DEMO execution.")
+        body = self._request("GET", f"/markets/{PILOT_EPIC}", version="3")
+        market = _parse_market(body)
+        if market.epic != epic:
+            raise DemoProtocolError("IG returned a different market from the requested pilot.")
+        return market
+
+    def positions(self) -> tuple[DemoPosition, ...]:
+        body = self._request("GET", "/positions", version="2")
+        positions = tuple(_parse_position(item) for item in _objects(body.get("positions")))
+        if len({position.deal_id for position in positions}) != len(positions):
+            raise DemoProtocolError("IG returned duplicate positions.")
+        return positions
+
+    def has_working_orders(self) -> bool:
+        # R07 verified the gateway's path, which differs from the IG Labs reference page name.
+        body = self._request("GET", "/workingorders", version="2")
+        keys = [key for key in ("workingOrders", "working-orders") if key in body]
+        if len(keys) != 1:
+            raise DemoProtocolError("IG working orders collection is missing or ambiguous.")
+        return bool(_objects(body[keys[0]]))
+
+    def daily_ledger(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
+    ) -> DemoDayLedger:
+        if currency != PILOT_CURRENCY:
+            raise DemoScopeError("Only EUR is authorized for the manual IG DEMO ledger.")
+        _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(hours=25))
+        query = urlencode(
+            {
+                "type": "ALL",
+                "from": starts_at_utc.replace(tzinfo=None).isoformat(),
+                "to": ends_at_utc.replace(tzinfo=None).isoformat(),
+                "pageSize": _TRANSACTION_PAGE_SIZE,
+                "pageNumber": 1,
+            }
+        )
+        body = self._request("GET", f"/history/transactions?{query}", version="2")
+        rows = _objects(body.get("transactions"))
+        meta = _object(body.get("metadata"))
+        page = _object(meta.get("pageData"))
+        total_pages = _integer(page.get("totalPages"))
+        if (
+            _integer(meta.get("size")) != len(rows)
+            or _integer(page.get("pageNumber")) != 1
+            or _integer(page.get("pageSize")) != _TRANSACTION_PAGE_SIZE
+            or len(rows) > _TRANSACTION_PAGE_SIZE
+            or total_pages not in (0, 1)
+            or (total_pages == 0 and rows)
+        ):
+            raise DemoProtocolError("IG transaction history completeness could not be verified.")
+
+        net_pnl = Decimal(0)
+        overnight = non_trade = False
+        references: set[str] = set()
+        for row in rows:
+            closed = _utc_datetime(row.get("dateUtc"))
+            reference = _identifier(row.get("reference"), _IDENTIFIER)
+            if reference in references or not starts_at_utc <= closed <= ends_at_utc:
+                raise DemoProtocolError(
+                    "IG transaction history has duplicate or out-of-period rows."
+                )
+            references.add(reference)
+            transaction_type = _string(row.get("transactionType"))
+            cash_transaction = _boolean(row.get("cashTransaction"))
+            if transaction_type != "DEAL" or cash_transaction:
+                non_trade = True
+                continue
+            if row.get("currency") != currency:
+                raise DemoProtocolError("IG trade currency differs from the pilot ledger currency.")
+            opened = _utc_datetime(row.get("openDateUtc"))
+            if opened > closed:
+                raise DemoProtocolError("IG transaction opening time follows its closing time.")
+            overnight |= opened < starts_at_utc
+            net_pnl += _money_eur(row.get("profitAndLoss"))
+        return DemoDayLedger(net_pnl, overnight, non_trade, len(rows))
+
+    def recent_activity(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime
+    ) -> tuple[DemoActivity, ...]:
+        _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(minutes=5))
+        query = urlencode(
+            {
+                "from": starts_at_utc.replace(tzinfo=None).isoformat(),
+                "to": ends_at_utc.replace(tzinfo=None).isoformat(),
+                "detailed": "true",
+                "filter": "status==ACCEPTED;channel==PUBLIC_WEB_API",
+                "pageSize": _ACTIVITY_PAGE_SIZE,
+            }
+        )
+        body = self._request("GET", f"/history/activity?{query}", version="3")
+        rows = _objects(body.get("activities"))
+        paging = _object(_object(body.get("metadata")).get("paging"))
+        if paging.get("next") not in (None, "") or len(rows) >= _ACTIVITY_PAGE_SIZE:
+            raise DemoProtocolError("IG activity history completeness could not be verified.")
+        activities = []
+        for row in rows:
+            occurred = _utc_datetime(row.get("date"))
+            if not starts_at_utc <= occurred <= ends_at_utc:
+                raise DemoProtocolError("IG activity history contains an out-of-period row.")
+            activities.append(_parse_activity(row, occurred))
+        return tuple(activities)
+
+    def open_position(
+        self,
+        *,
+        epic: str,
+        expiry: str,
+        currency: str,
+        direction: OrderDirection,
+        size: Decimal,
+        stop_distance: Decimal,
+        deal_reference: str,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        _require_pilot_instrument(epic, expiry, currency)
+        if not isinstance(direction, OrderDirection):
+            raise DemoScopeError("Manual IG DEMO requires a recognized order direction.")
+        if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
+            raise DemoScopeError("Manual IG DEMO requires the exact pilot trade size.")
+        reference = _identifier(deal_reference, _REFERENCE)
+        body = {
+            "currencyCode": currency,
+            "dealReference": reference,
+            "direction": direction.value,
+            "epic": epic,
+            "expiry": expiry,
+            "forceOpen": True,
+            "guaranteedStop": False,
+            "orderType": "MARKET",
+            "size": _outbound_decimal(size),
+            "stopDistance": _outbound_decimal(stop_distance),
+            "timeInForce": "FILL_OR_KILL",
+            "trailingStop": False,
+        }
+        ack = self._mutation(
+            "POST", "/positions/otc", version="2", body=body, before_send=before_send
+        )
+        if ack != reference:
+            raise DemoProtocolError("IG acknowledgement differs from the requested deal reference.")
+        return ack
+
+    def tighten_stop(
+        self,
+        position: DemoPosition,
+        stop_level: Decimal,
+        *,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        _require_pilot_position(position)
+        level = _outbound_decimal(stop_level)
+        current = position.stop_level
+        if (
+            position.controlled_risk is not False
+            or position.trailing is not False
+            or current is None
+            or not current.is_finite()
+            or (position.direction is OrderDirection.BUY and stop_level <= current)
+            or (position.direction is OrderDirection.SELL and stop_level >= current)
+        ):
+            raise DemoScopeError("Manual IG DEMO may only tighten an existing normal fixed stop.")
+        body: dict[str, Any] = {"guaranteedStop": False, "trailingStop": False, "stopLevel": level}
+        if position.limit_level is not None:
+            body["limitLevel"] = _outbound_decimal(position.limit_level)
+        return self._mutation(
+            "PUT",
+            f"/positions/otc/{position.deal_id}",
+            version="2",
+            body=body,
+            before_send=before_send,
+        )
+
+    def close_position(
+        self, position: DemoPosition, *, before_send: Callable[[], None] | None = None
+    ) -> str:
+        _require_pilot_position(position)
+        direction = (
+            OrderDirection.SELL if position.direction is OrderDirection.BUY else OrderDirection.BUY
+        )
+        body = {
+            "dealId": position.deal_id,
+            "direction": direction.value,
+            "orderType": "MARKET",
+            "size": _outbound_decimal(position.size),
+            "timeInForce": "FILL_OR_KILL",
+        }
+        return self._mutation(
+            "POST",
+            "/positions/otc",
+            version="1",
+            body=body,
+            extra_headers={"_method": "DELETE"},
+            before_send=before_send,
+        )
+
+    def confirmation(self, deal_reference: str) -> DemoConfirmation:
+        reference = _identifier(deal_reference, _REFERENCE)
+        body = self._request("GET", f"/confirms/{reference}", version="1")
+        return _parse_confirmation(body, reference)
+
+    def _mutation(
+        self,
+        method: str,
+        path: str,
+        *,
+        version: str,
+        body: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        # Keep a local login, logout or account switch from interleaving with the attestation/write.
+        with self._adapter._session_lock:
+            try:
+                session = self._request("GET", "/session", version="1")
+            except (DemoScopeError, DemoProtocolError):
+                raise DemoPreflightError(
+                    "IG DEMO session attestation failed before submission."
+                ) from None
+            if (
+                session.get("accountId") != self._account_id
+                or session.get("currency") != PILOT_CURRENCY
+            ):
+                raise DemoPreflightError(
+                    "IG did not attest the permitted DEMO account and currency."
+                )
+            if before_send is not None:
+                before_send()
+            response = self._request(
+                method, path, version=version, body=body, extra_headers=extra_headers
+            )
+        return _identifier(response.get("dealReference"), _REFERENCE)
+
+    def _require_scope(self) -> None:
+        if (
+            self._adapter.environment is not IGEnvironment.DEMO
+            or self._adapter.base_url != IG_DEMO_BASE_URL
+        ):
+            raise DemoScopeError("Manual execution requires the official IG DEMO endpoint.")
+        session = self._adapter.session
+        if (
+            not self._account_id
+            or session is None
+            or session is not self._session
+            or session.current_account_id != self._account_id
+            or self._adapter.read_only is not True
+        ):
+            raise DemoScopeError(
+                "Manual execution requires the original authenticated IG DEMO account."
+            )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        version: str,
+        body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        self._require_scope()
+        try:
+            response = self._adapter._request(
+                method,
+                path,
+                version=version,
+                json_body=body,
+                extra_headers=extra_headers,
+                demo_session=self._session,
+            )
+        except LiveTradingDisabledError:
+            raise DemoScopeError(
+                "The original authenticated IG DEMO session is required."
+            ) from None
+        except (IGAPIError, OSError, ValueError):
+            raise DemoProtocolError("IG DEMO did not return a usable response.") from None
+        self._require_scope()
+        if not 200 <= response.status_code < 300:
+            raise DemoProtocolError("IG DEMO did not return a successful HTTP status.")
+        return _object(response.body)
+
+
+def _parse_market(body: dict[str, Any]) -> DemoMarket:
+    instrument = _object(body.get("instrument"))
+    snapshot = _object(body.get("snapshot"))
+    rules = _object(body.get("dealingRules"))
+    minimum_size = _distance(rules.get("minDealSize"))
+    preference = rules.get("marketOrderPreference")
+    currencies = tuple(
+        _currency(item.get("code")) for item in _objects(instrument.get("currencies"))
+    )
+    if (
+        minimum_size.unit != "POINTS"
+        or not currencies
+        or preference not in ("AVAILABLE_DEFAULT_OFF", "AVAILABLE_DEFAULT_ON", "NOT_AVAILABLE")
+    ):
+        raise DemoProtocolError(
+            "IG market rules do not attest the permitted order size or currencies."
+        )
+    bid = _optional_positive(snapshot.get("bid"))
+    offer = _optional_positive(snapshot.get("offer"))
+    if bid is not None and offer is not None and offer < bid:
+        raise DemoProtocolError("IG returned an inverted market spread.")
+    min_stop = _distance(rules.get("minNormalStopOrLimitDistance"))
+    max_stop = _distance(rules.get("maxStopOrLimitDistance"))
+    if min_stop.unit == max_stop.unit and min_stop.value > max_stop.value:
+        raise DemoProtocolError("IG returned inconsistent stop-distance bounds.")
+    return DemoMarket(
+        epic=_string(instrument.get("epic")),
+        expiry=_string(instrument.get("expiry")),
+        instrument_type=_string(instrument.get("type")),
+        currencies=currencies,
+        bid=bid,
+        offer=offer,
+        status=_string(snapshot.get("marketStatus")),
+        delay_minutes=_integer(snapshot.get("delayTime")),
+        update_time=_optional_string(snapshot.get("updateTime")),
+        min_size=minimum_size.value,
+        min_stop=min_stop,
+        max_stop=max_stop,
+        lot_size=_positive(instrument.get("lotSize")),
+        contract_size=_positive(instrument.get("contractSize")),
+        value_of_one_pip=_string(instrument.get("valueOfOnePip")),
+        one_pip_means=_string(instrument.get("onePipMeans")),
+        force_open_allowed=_boolean(instrument.get("forceOpenAllowed")),
+        stops_limits_allowed=_boolean(instrument.get("stopsLimitsAllowed")),
+        market_order_allowed=preference != "NOT_AVAILABLE",
+        scaling_factor=_positive(snapshot.get("scalingFactor")),
+        decimal_places=_integer(snapshot.get("decimalPlacesFactor")),
+    )
+
+
+def _parse_account(body: dict[str, Any]) -> Account:
+    balances = _object(body.get("balance"))
+    return Account(
+        account_id=_identifier(body.get("accountId"), _IDENTIFIER),
+        account_name=_string(body.get("accountName")),
+        account_type=_string(body.get("accountType")),
+        currency=_currency(body.get("currency")),
+        balance=_optional_float(balances.get("balance")),
+        available=_optional_float(balances.get("available")),
+        deposit=_optional_float(balances.get("deposit")),
+        profit_loss=_optional_float(balances.get("profitLoss")),
+        preferred=_boolean(body.get("preferred")),
+        raw={"status": _string(body.get("status"))},
+    )
+
+
+def _parse_position(body: dict[str, Any]) -> DemoPosition:
+    position = _object(body.get("position"))
+    market = _object(body.get("market"))
+    if "stopLevel" not in position or "limitLevel" not in position:
+        raise DemoProtocolError("IG did not return the position's stop and limit state.")
+    trailing_step = _optional_positive(position.get("trailingStep"))
+    trailing_distance = _optional_positive(position.get("trailingStopDistance"))
+    return DemoPosition(
+        deal_id=_identifier(position.get("dealId"), _IDENTIFIER),
+        deal_reference=_identifier(position.get("dealReference"), _REFERENCE),
+        epic=_string(market.get("epic")),
+        direction=_direction(position.get("direction")),
+        size=_positive(position.get("size")),
+        currency=_currency(position.get("currency")),
+        level=_positive(position.get("level")),
+        stop_level=_optional_positive(position["stopLevel"]),
+        limit_level=_optional_positive(position["limitLevel"]),
+        controlled_risk=_boolean(position.get("controlledRisk")),
+        trailing=trailing_step is not None or trailing_distance is not None,
+        instrument_type=_string(market.get("instrumentType")),
+        contract_size=_positive(position.get("contractSize")),
+        market_status=_string(market.get("marketStatus")),
+        expiry=_string(market.get("expiry")),
+    )
+
+
+def _parse_confirmation(body: dict[str, Any], reference: str) -> DemoConfirmation:
+    if body.get("dealReference") != reference:
+        raise DemoProtocolError("IG confirmation differs from the requested deal reference.")
+    deal_status = body.get("dealStatus")
+    status = body.get("status")
+    if deal_status not in ("ACCEPTED", "REJECTED") or status not in (
+        None,
+        "OPEN",
+        "AMENDED",
+        "CLOSED",
+        "PARTIALLY_CLOSED",
+        "DELETED",
+    ):
+        raise DemoProtocolError("IG sent an unknown confirmation status.")
+    deal_id = body.get("dealId")
+    if deal_status == "ACCEPTED" and (deal_id is None or status is None):
+        raise DemoProtocolError("IG acceptance lacks the corresponding deal identity or status.")
+    direction = body.get("direction")
+    affected = []
+    for item in _objects(body.get("affectedDeals"), nullable=deal_status == "REJECTED"):
+        affected_status = _string(item.get("status"))
+        if affected_status not in (
+            "AMENDED",
+            "DELETED",
+            "FULLY_CLOSED",
+            "OPENED",
+            "PARTIALLY_CLOSED",
+        ):
+            raise DemoProtocolError("IG sent an unknown affected-deal status.")
+        affected.append((_identifier(item.get("dealId"), _IDENTIFIER), affected_status))
+    return DemoConfirmation(
+        deal_reference=reference,
+        deal_id=None if deal_id is None else _identifier(deal_id, _IDENTIFIER),
+        deal_status=deal_status,
+        status=status,
+        direction=None if direction is None else _direction(direction),
+        epic=_optional_string(body.get("epic")),
+        size=_optional_positive(body.get("size")),
+        level=_optional_positive(body.get("level")),
+        stop_level=_optional_positive(body.get("stopLevel")),
+        affected_deals=tuple(affected),
+        reason=_optional_string(body.get("reason")),
+    )
+
+
+def _parse_activity(row: dict[str, Any], occurred: datetime) -> DemoActivity:
+    details = _object(row.get("details"))
+    reference = details.get("dealReference")
+    currency = details.get("currency")
+    direction = details.get("direction")
+    affected = tuple(
+        (_identifier(item.get("affectedDealId"), _IDENTIFIER), _string(item.get("actionType")))
+        for item in _objects(details.get("actions"))
+    )
+    return DemoActivity(
+        deal_reference=None if reference is None else _identifier(reference, _REFERENCE),
+        epic=_optional_string(row.get("epic")),
+        currency=None if currency is None else _currency(currency),
+        activity_type=_string(row.get("type")),
+        status=_string(row.get("status")),
+        channel=_string(row.get("channel")),
+        direction=None if direction is None else _direction(direction),
+        size=_optional_positive(details.get("size")),
+        stop_level=_optional_positive(details.get("stopLevel")),
+        affected_deals=affected,
+        occurred_at_utc=occurred,
+    )
+
+
+def _require_pilot_instrument(epic: str, expiry: str, currency: str) -> None:
+    if (epic, expiry, currency) != (PILOT_EPIC, PILOT_EXPIRY, PILOT_CURRENCY):
+        raise DemoScopeError("Manual IG DEMO is restricted to the France 40 EUR cash pilot.")
+
+
+def _require_pilot_position(position: DemoPosition) -> None:
+    _require_pilot_instrument(position.epic, position.expiry, position.currency)
+    _identifier(position.deal_id, _IDENTIFIER)
+    if (
+        position.instrument_type != "INDICES"
+        or not isinstance(position.direction, OrderDirection)
+        or not isinstance(position.size, Decimal)
+        or not position.size.is_finite()
+        or position.size != PILOT_SIZE
+    ):
+        raise DemoScopeError("Manual IG DEMO requires an attested pilot position.")
+
+
+def _object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise DemoProtocolError("IG returned an invalid object.")
+    return value
+
+
+def _objects(value: Any, *, nullable: bool = False) -> list[dict[str, Any]]:
+    if nullable and value is None:
+        return []
+    if not isinstance(value, list):
+        raise DemoProtocolError("IG returned an invalid collection.")
+    return [_object(item) for item in value]
+
+
+def _string(value: Any) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise DemoProtocolError("IG returned a missing or invalid text field.")
+    return value
+
+
+def _optional_string(value: Any) -> str | None:
+    return None if value is None else _string(value)
+
+
+def _identifier(value: Any, pattern: re.Pattern[str]) -> str:
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        raise DemoProtocolError("IG deal, account or transaction identity is invalid.")
+    return value
+
+
+def _currency(value: Any) -> str:
+    if not isinstance(value, str) or _CURRENCY.fullmatch(value) is None:
+        raise DemoProtocolError("IG returned an invalid currency.")
+    return value
+
+
+def _direction(value: Any) -> OrderDirection:
+    if value not in ("BUY", "SELL"):
+        raise DemoProtocolError("IG returned an invalid order direction.")
+    return OrderDirection(value)
+
+
+def _boolean(value: Any) -> bool:
+    if type(value) is not bool:
+        raise DemoProtocolError("IG returned a missing or invalid permission or state flag.")
+    return value
+
+
+def _integer(value: Any) -> int:
+    if type(value) is not int or value < 0:
+        raise DemoProtocolError("IG returned a missing or invalid integer.")
+    return value
+
+
+def _decimal(value: Any) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        raise DemoProtocolError("IG returned an invalid decimal value.")
+    if isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value) is None:
+        raise DemoProtocolError("IG returned an invalid decimal value.")
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        raise DemoProtocolError("IG returned an invalid decimal value.") from None
+    if not number.is_finite() or not -_MAX_DECIMAL <= number <= _MAX_DECIMAL:
+        raise DemoProtocolError("IG returned a non-finite or out-of-bounds decimal value.")
+    return number
+
+
+def _positive(value: Any) -> Decimal:
+    number = _decimal(value)
+    if number <= 0:
+        raise DemoProtocolError("IG returned a missing or non-positive decimal value.")
+    return number
+
+
+def _optional_positive(value: Any) -> Decimal | None:
+    return None if value is None else _positive(value)
+
+
+def _optional_float(value: Any) -> float | None:
+    return None if value is None else float(_decimal(value))
+
+
+def _distance(value: Any) -> DemoDistance:
+    rule = _object(value)
+    unit = rule.get("unit")
+    if unit not in ("POINTS", "PERCENTAGE"):
+        raise DemoProtocolError("IG returned an unsupported dealing-rule unit.")
+    return DemoDistance(value=_positive(rule.get("value")), unit=unit)
+
+
+def _outbound_decimal(value: Decimal) -> float:
+    if not isinstance(value, Decimal) or not value.is_finite() or not 0 < value <= _MAX_DECIMAL:
+        raise DemoScopeError("Manual IG DEMO requires a positive bounded order value.")
+    wire = float(value)
+    wire_decimal = Decimal(str(wire))
+    if wire_decimal != value or wire_decimal.as_tuple().exponent < -12:
+        raise DemoScopeError("The IG REST numeric field cannot represent the exact order value.")
+    return wire
+
+
+def _utc_datetime(value: Any) -> datetime:
+    raw = _string(value)
+    if _ISO_TIME.fullmatch(raw) is None:
+        raise DemoProtocolError("IG history time does not include ISO-8601 seconds.")
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        raise DemoProtocolError("IG history time is invalid.") from None
+    if stamp.tzinfo is not None and stamp.utcoffset() != timedelta(0):
+        raise DemoProtocolError("IG UTC history time has a non-UTC offset.")
+    return stamp.replace(tzinfo=UTC)
+
+
+def _require_utc_range(starts_at: datetime, ends_at: datetime, *, maximum: timedelta) -> None:
+    if (
+        starts_at.utcoffset() != timedelta(0)
+        or ends_at.utcoffset() != timedelta(0)
+        or not timedelta(0) <= ends_at - starts_at <= maximum
+    ):
+        raise DemoProtocolError("IG history requires a bounded UTC period.")
+
+
+def _money_eur(value: Any) -> Decimal:
+    raw = _string(value)
+    if raw.startswith("€") and raw[1:2] in ("+", "-"):
+        raw = f"{raw[1]}€{raw[2:]}"
+    match = _EUR_AMOUNT.fullmatch(raw)
+    if match is None:
+        raise DemoProtocolError("IG P/L has an unsupported EUR money format.")
+    return _decimal(match["sign"] + match["value"].replace(",", ""))

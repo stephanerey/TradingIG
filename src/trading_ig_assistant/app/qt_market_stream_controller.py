@@ -8,8 +8,10 @@ from typing import Protocol
 
 from PyQt5 import QtCore
 
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.adapters.ig_streaming import IGStreamingAdapter, StreamingEventSink
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.streaming_bridge import StreamingEventBridge
 from trading_ig_assistant.domain.market_data import (
@@ -89,6 +91,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
         item_budget: int = CATALOGUE_STREAM_ITEM_BUDGET,
         priority_epics: tuple[str, ...] = DEFAULT_PRIORITY_REFERENCE_EPICS,
         chart_epics: tuple[str, ...] = (),
+        manual_demo_enabled: bool = False,
     ) -> None:
         super().__init__()
         self._runtime = runtime
@@ -108,6 +111,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
         self._priority_epics = tuple(dict.fromkeys(epic for epic in priority_epics if epic))
         self._requested_epics: tuple[str, ...] = ()
         self._requested_total = 0
+        self._manual_demo_enabled = manual_demo_enabled
+        self._manual_demo_in_scope = False
         self._protected_epics: tuple[str, ...] = ()
         self._tracked_epics: tuple[str, ...] = ()
         self._active_priority_count = 0
@@ -188,6 +193,19 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     def _apply_scope(self) -> None:
         requested = self._requested_epics
+        connection = self._runtime.active_ig_connection
+        pilot = ()
+        if (
+            self._manual_demo_enabled and connection is not None
+            and connection.environment == IGEnvironment.DEMO
+            and PILOT_EPIC not in self._unavailable_price_epics
+            and any(
+                account.account_id == connection.current_account_id
+                and account.account_type == "CFD" and account.currency == PILOT_CURRENCY
+                for account in connection.accounts
+            )
+        ):
+            pilot = (PILOT_EPIC,)
         known_epics = {row.epic for row in self._runtime.read_catalogue().rows}
         priorities = tuple(epic for epic in self._priority_epics if epic in known_epics)
         price_priorities = tuple(
@@ -211,6 +229,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
             dict.fromkeys(
                 (
                     *protected,
+                    *pilot,
                     *tracked,
                     *price_priorities,
                     *(
@@ -223,7 +242,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 )
             )
         )[: self._item_budget]
-        priority_scope = frozenset((*price_priorities, *protected, *tracked))
+        self._manual_demo_in_scope = bool(pilot and PILOT_EPIC in normalized)
+        priority_scope = frozenset((*price_priorities, *protected, *pilot, *tracked))
         self._active_priority_count = (
             len(self._chart_epics) - len(self._unavailable_chart_epics)
         ) + sum(
@@ -238,7 +258,6 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 0,
             )
             return
-        connection = self._runtime.active_ig_connection
         if connection is None or not connection.current_account_id:
             if self._adapter is not None:
                 self.stop()
@@ -369,11 +388,15 @@ class CatalogueMarketStreamController(QtCore.QObject):
         ):
             return
         now = self._now_provider()
-        if not self._runtime.publish_live_catalogue_quote(
+        pilot = self._manual_demo_in_scope and value.epic == PILOT_EPIC
+        if pilot:
+            self._runtime.publish_manual_demo_price(generation_id, value, now)
+        published = self._runtime.publish_live_catalogue_quote(
             generation_id=generation_id,
             quote=value,
             received_at_utc=now,
-        ):
+        )
+        if not published and (not pilot or generation_id != self._runtime.generation_id):
             self.stop()
             return
         self.quote_received.emit(value)

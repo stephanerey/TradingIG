@@ -7,10 +7,17 @@ read-only IG session owner used by the legacy path during incremental migration.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from threading import RLock
 
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_CURRENCY,
+    PILOT_EPIC,
+    IGManualDemoAdapter,
+)
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.account_projection import (
     build_runtime_health_projection,
@@ -55,6 +62,7 @@ from trading_ig_assistant.app.runtime.ig_session_runtime import (
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.market_data import AccountMetricsUpdate, Quote
 from trading_ig_assistant.services.ig_connection_service import IGConnectionRequest
+from trading_ig_assistant.services.manual_demo_execution import DemoQuote
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
@@ -99,6 +107,7 @@ class TradingRuntime:
         }
         self._account_header = self._empty_account_header()
         self._catalogue = self._empty_catalogue()
+        self._manual_demo_quote: DemoQuote | None = None
         self._dashboard = self._empty_dashboard()
         self._health: tuple[HealthServiceVM, ...] = ()
         self._macro = self._empty_macro()
@@ -121,6 +130,11 @@ class TradingRuntime:
     def disconnect_ig(self) -> None:
         self._ig_session.disconnect()
 
+    def manual_demo_session(
+        self, expected: ActiveIGConnection, account_id: str
+    ) -> AbstractContextManager[IGManualDemoAdapter]:
+        return self._ig_session.manual_demo_session(expected, account_id)
+
     def replace_ig_connection_for_legacy_migration(
         self,
         connection: ActiveIGConnection | None,
@@ -137,6 +151,7 @@ class TradingRuntime:
             self._generation_id += 1
             self._account_header = self._empty_account_header()
             self._catalogue = self._empty_catalogue()
+            self._manual_demo_quote = None
             self._dashboard = self._empty_dashboard()
             self._health = ()
             self._macro = self._empty_macro()
@@ -188,6 +203,32 @@ class TradingRuntime:
     def read_catalogue(self) -> CatalogueVM:
         with self._lock:
             return self._catalogue
+
+    def read_manual_demo_quote(self, generation_id: int) -> DemoQuote | None:
+        with self._lock:
+            return self._manual_demo_quote if generation_id == self._generation_id else None
+
+    def publish_manual_demo_price(
+        self, generation_id: int, quote: Quote, received_at_utc: datetime
+    ) -> None:
+        """Keep exact top-of-book PRICE observations for the active DEMO generation."""
+
+        if quote.epic != PILOT_EPIC:
+            return
+        evidence = None
+        if (
+            not quote.snapshot and quote.delayed is False
+            and quote.raw.get("CURRENCY0") in (None, "", PILOT_CURRENCY)
+            and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
+            and quote.bid is not None and quote.offer is not None
+            and (observed_at := _timestamp_from_epoch_ms(quote.timestamp_ms)) is not None
+        ):
+            evidence = DemoQuote(
+                Decimal(str(quote.bid)), Decimal(str(quote.offer)), observed_at, received_at_utc
+            )
+        with self._lock:
+            if generation_id == self._generation_id:
+                self._manual_demo_quote = evidence
 
     def read_scanner(self) -> ScannerVM:
         with self._lock:
@@ -454,6 +495,8 @@ class TradingRuntime:
         with self._lock:
             if generation_id != self._generation_id:
                 return False
+            if status != "live":
+                self._manual_demo_quote = None
             header = replace(
                 self._account_header,
                 ig_stream_status=status,
@@ -571,3 +614,10 @@ def _merge_health(
         update_by_id.pop(snapshot.service_id, snapshot) for snapshot in existing
     )
     return (*merged, *update_by_id.values())
+
+
+def _timestamp_from_epoch_ms(value: int) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(value / 1_000, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None

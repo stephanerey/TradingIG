@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 
 from trading_ig_assistant.adapters.credentials import IGCredentials
+from trading_ig_assistant.adapters.ig_manual_demo import IGManualDemoAdapter
 from trading_ig_assistant.adapters.ig_rest import (
     IGAPIError,
     IGRestAdapter,
@@ -49,6 +51,7 @@ class ReadOnlyIGSessionRuntime:
         self._token_retry_delay_seconds = max(0.0, token_retry_delay_seconds)
         self._sleep = sleep_fn
         self._active_connection: ActiveIGConnection | None = None
+        self._manual_demo_busy = False
         self._lock = RLock()
 
     @property
@@ -120,6 +123,7 @@ class ReadOnlyIGSessionRuntime:
         """Switch account only after IG confirms the requested context."""
 
         with self._lock:
+            self._require_no_manual_demo_operation()
             connection = self._active_connection
             if connection is None:
                 raise RuntimeError("no active IG session")
@@ -137,6 +141,7 @@ class ReadOnlyIGSessionRuntime:
         """Clear runtime ownership and then close the former adapter session."""
 
         with self._lock:
+            self._require_no_manual_demo_operation()
             connection = self._active_connection
             self._active_connection = None
         if connection is not None:
@@ -149,7 +154,33 @@ class ReadOnlyIGSessionRuntime:
         """Compatibility seam for legacy tests and callbacks during incremental migration."""
 
         with self._lock:
+            self._require_no_manual_demo_operation()
             self._active_connection = connection
+
+    @contextmanager
+    def manual_demo_session(
+        self, expected: ActiveIGConnection, account_id: str
+    ) -> Iterator[IGManualDemoAdapter]:
+        """Pin the authenticated session for a foreground DEMO operation."""
+
+        with self._lock:
+            self._require_no_manual_demo_operation()
+            if (
+                self._active_connection is not expected
+                or expected.environment != IGEnvironment.DEMO
+                or expected.current_account_id != account_id
+            ):
+                raise RuntimeError("manual_demo.error.context_changed")
+            self._manual_demo_busy = True
+        try:
+            yield IGManualDemoAdapter(expected.adapter, account_id)
+        finally:
+            with self._lock:
+                self._manual_demo_busy = False
+
+    def _require_no_manual_demo_operation(self) -> None:
+        if self._manual_demo_busy:
+            raise RuntimeError("manual_demo.error.busy")
 
     @staticmethod
     def _default_adapter_factory(environment: IGEnvironment) -> IGRestAdapter:

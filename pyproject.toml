@@ -14,6 +14,7 @@ dependencies = [
   "lightstreamer-client-lib>=2.2.2",
   "PyQt5>=5.15",
   "pyqtgraph>=0.13",
+  "tzdata; platform_system == 'Windows'",
 ]
 
 [project.optional-dependencies]

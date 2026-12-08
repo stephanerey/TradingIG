@@ -9,6 +9,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
+from threading import RLock
 from typing import Any, Protocol
 
 from trading_ig_assistant.adapters.credentials import IGCredentials
@@ -108,6 +110,31 @@ class UrllibHttpClient:
         json_body: dict[str, Any] | None = None,
         timeout: float,
     ) -> HttpResponse:
+        return self._send(method, url, headers=headers, json_body=json_body, timeout=timeout)
+
+    def _request_demo(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        json_body: dict[str, Any] | None = None,
+        timeout: float,
+    ) -> HttpResponse:
+        return self._send(
+            method, url, headers=headers, json_body=json_body, timeout=timeout, exact_demo=True
+        )
+
+    def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        json_body: dict[str, Any] | None,
+        timeout: float,
+        exact_demo: bool = False,
+    ) -> HttpResponse:
         body_bytes = None
         if json_body is not None:
             body_bytes = json.dumps(json_body).encode("utf-8")
@@ -120,22 +147,28 @@ class UrllibHttpClient:
             method=method.upper(),
         )
 
+        open_url = urllib.request.urlopen
+        if exact_demo:
+            open_url = urllib.request.build_opener(_NoIGRedirect()).open
+        logged_url = IG_DEMO_BASE_URL if exact_demo else _safe_url_for_log(url)
+
         try:
             LOGGER.debug(
                 "HTTP request start method=%s url=%s headers=%s has_body=%s timeout=%s",
                 method.upper(),
-                _safe_url_for_log(url),
+                logged_url,
                 redact_mapping(headers),
                 json_body is not None,
                 timeout,
             )
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_url(request, timeout=timeout) as response:
                 raw_body = response.read().decode("utf-8")
-                parsed_body = json.loads(raw_body) if raw_body else {}
+                parse_options = {"parse_float": Decimal} if exact_demo else {}
+                parsed_body = json.loads(raw_body, **parse_options) if raw_body else {}
                 LOGGER.debug(
                     "HTTP request success method=%s url=%s status=%s",
                     method.upper(),
-                    _safe_url_for_log(url),
+                    logged_url,
                     response.status,
                 )
                 return HttpResponse(
@@ -144,6 +177,9 @@ class UrllibHttpClient:
                     body=parsed_body,
                 )
         except urllib.error.HTTPError as exc:
+            if exact_demo:
+                exc.close()
+                raise IGAPIError(f"IG DEMO REST request failed with HTTP {exc.code}.") from None
             raw_body = exc.read().decode("utf-8")
             try:
                 parsed_body = json.loads(raw_body) if raw_body else {}
@@ -153,7 +189,7 @@ class UrllibHttpClient:
             LOGGER.debug(
                 "HTTP request HTTPError method=%s url=%s status=%s body=%s",
                 method.upper(),
-                _safe_url_for_log(url),
+                logged_url,
                 exc.code,
                 detail,
             )
@@ -161,14 +197,21 @@ class UrllibHttpClient:
                 f"IG REST request failed with HTTP {exc.code}: {detail}"
             ) from None
         except urllib.error.URLError as exc:
+            if exact_demo:
+                raise IGAPIError("IG DEMO REST request failed.") from None
             detail = _safe_error_detail({"reason": str(exc.reason)}, headers, json_body)
             LOGGER.debug(
                 "HTTP request URLError method=%s url=%s reason=%s",
                 method.upper(),
-                _safe_url_for_log(url),
+                logged_url,
                 detail,
             )
             raise IGAPIError(f"IG REST request failed: {detail}") from None
+
+
+class _NoIGRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
 
 
 class IGRestAdapter:
@@ -191,6 +234,7 @@ class IGRestAdapter:
         self._http_client = http_client or UrllibHttpClient()
         self._session: IGSession | None = None
         self._api_key: str | None = None
+        self._session_lock = RLock()
 
     @property
     def provider_id(self) -> str:
@@ -227,6 +271,10 @@ class IGRestAdapter:
         return self._session
 
     def login(self, credentials: IGCredentials) -> IGSession:
+        with self._session_lock:
+            return self._login(credentials)
+
+    def _login(self, credentials: IGCredentials) -> IGSession:
         LOGGER.debug(
             "IG login start environment=%s",
             self.environment.value,
@@ -262,6 +310,10 @@ class IGRestAdapter:
         return self._session
 
     def logout(self) -> None:
+        with self._session_lock:
+            self._logout()
+
+    def _logout(self) -> None:
         LOGGER.debug(
             "IG logout start environment=%s has_session=%s",
             self.environment.value,
@@ -283,6 +335,10 @@ class IGRestAdapter:
         IG may return a new security token when changing account context. Preserve and reuse it
         immediately so later requests do not keep using a stale token.
         """
+        with self._session_lock:
+            return self._switch_account(account_id, set_default=set_default)
+
+    def _switch_account(self, account_id: str, *, set_default: bool) -> IGSession:
 
         if self._session is None:
             raise IGAPIError("IG REST session is not authenticated.")
@@ -540,7 +596,17 @@ class IGRestAdapter:
         json_body: dict[str, Any] | None = None,
         include_session: bool = True,
         extra_headers: dict[str, str] | None = None,
+        demo_session: IGSession | None = None,
     ) -> HttpResponse:
+        base_url = self.base_url
+        session = self._session
+        if demo_session is not None and (
+            self.environment is not IGEnvironment.DEMO
+            or base_url != IG_DEMO_BASE_URL
+            or session is not demo_session
+            or not include_session
+        ):
+            raise LiveTradingDisabledError("The original IG DEMO session is required.")
         headers = {
             "Accept": "application/json; charset=UTF-8",
             "VERSION": version,
@@ -550,19 +616,24 @@ class IGRestAdapter:
         if extra_headers:
             headers.update(extra_headers)
         if include_session:
-            if self._session is None:
+            if session is None:
                 raise IGAPIError("IG REST session is not authenticated.")
-            headers["CST"] = self._session.cst
-            headers["X-SECURITY-TOKEN"] = self._session.security_token
+            headers["CST"] = session.cst
+            headers["X-SECURITY-TOKEN"] = session.security_token
 
-        response = self._http_client.request(
+        request = self._http_client.request
+        if demo_session is not None and isinstance(self._http_client, UrllibHttpClient):
+            request = self._http_client._request_demo
+        response = request(
             method,
-            f"{self.base_url}{path}",
+            f"{base_url}{path}",
             headers=headers,
             json_body=json_body,
             timeout=self.timeout,
         )
         if response.status_code >= 400:
+            if demo_session is not None:
+                raise IGAPIError(f"IG DEMO REST request failed with HTTP {response.status_code}.")
             raise IGAPIError(
                 f"IG REST request failed with HTTP {response.status_code}: "
                 f"{_safe_error_detail(response.body, headers, json_body)}"
@@ -699,7 +770,12 @@ def load_prices_with_adaptive_fallback(
 
 def _safe_url_for_log(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
-    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    path = parsed.path
+    for private_prefix in ("/gateway/deal/confirms/", "/gateway/deal/positions/otc/"):
+        if path.startswith(private_prefix):
+            path = f"{private_prefix}[redacted]"
+            break
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
 def _optional_float(value: Any) -> float | None:

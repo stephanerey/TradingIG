@@ -1015,6 +1015,51 @@ class JournalEventRepository:
             ).fetchall()
         return frozenset(str(row["event_id"]) for row in rows)
 
+    def pending_manual_demo_event(self, account_ref: str) -> JournalEvent | None:
+        with self._store.connection() as connection:
+            row = self._pending_manual_demo_row(connection, account_ref)
+        return _event_from_row(row) if row is not None else None
+
+    def reserve_manual_demo_event(self, event: JournalEvent) -> bool:
+        """Record one in-flight mutation before contacting IG, even across processes."""
+
+        if event.event_type != "ig_demo_started":
+            raise ValueError("a DEMO reservation requires a start event")
+        with self._store.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if self._pending_manual_demo_row(connection, event.account_ref) is not None:
+                return False
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO journal_events(
+                    event_id, timestamp_utc, event_type, correlation_id,
+                    account_ref, instrument_id, payload_json, pnl_amount,
+                    pnl_currency, pnl_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                _journal_event_values(event),
+            )
+            return cursor.rowcount == 1
+
+    @staticmethod
+    def _pending_manual_demo_row(
+        connection: sqlite3.Connection, account_ref: str
+    ) -> sqlite3.Row | None:
+        return connection.execute(
+            """
+            SELECT started.* FROM journal_events AS started
+            WHERE started.account_ref = ? AND started.event_type = 'ig_demo_started'
+              AND NOT EXISTS (
+                SELECT 1 FROM journal_events AS terminal
+                WHERE terminal.event_id = started.correlation_id || ':terminal'
+                  AND terminal.account_ref = started.account_ref
+              )
+            ORDER BY started.sequence
+            LIMIT 1
+            """,
+            (account_ref,),
+        ).fetchone()
+
     def list_events(self) -> tuple[JournalEvent, ...]:
         with self._store.connection() as connection:
             rows = connection.execute(
