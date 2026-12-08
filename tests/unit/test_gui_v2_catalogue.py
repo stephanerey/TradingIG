@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.config import IGEnvironment
@@ -942,6 +944,153 @@ def test_catalogue_adds_and_watchlist_removes_only_exact_current_products() -> N
 
     stack.close()
     language.close()
+
+
+@pytest.mark.parametrize(
+    ("tab", "direction", "recommendation"),
+    [
+        (1, "bullish", "candidate"),
+        (2, "bullish", "candidate"),
+        (3, "bearish", "candidate"),
+        (4, "flat", "watch"),
+    ],
+)
+def test_scanner_market_tabs_follow_the_exact_catalogue_product(
+    tab, direction, recommendation
+) -> None:
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.shell.page_router import PageRouter
+
+    app = _application()
+    language = LanguageManager()
+    stack = QtWidgets.QStackedWidget()
+    router = PageRouter(stack, language)
+    scanner_snapshot = TradingRuntime().read_scanner()
+    row = replace(
+        scanner_snapshot.rows[0], signal_direction=direction, recommendation=recommendation
+    )
+    router.set_scanner_snapshot(replace(scanner_snapshot, rows=(row,)))
+    router.set_catalogue_snapshot(_scanner_catalogue((row.reference_epic,)))
+    router.open_page("scanner")
+    scanner = stack.currentWidget()
+    scanner.tabs.setCurrentIndex(tab)
+    panel = scanner.tabs.currentWidget()
+    changes = []
+    router.followed_product_epics_changed.connect(changes.append)
+
+    panel.table.selectRow(0)
+    assert panel.follow_button.isEnabled()
+    panel.follow_button.click()
+    assert router.current_key == "watchlist"
+    assert stack.currentWidget().market_list.currentItem().data(QtCore.Qt.UserRole) == (
+        row.reference_epic
+    )
+    router.open_page("scanner")
+    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+    assert router.current_key == "watchlist"
+    assert changes == [(row.reference_epic,)]
+
+    stack.close()
+    language.close()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("switch_account", [False, True])
+def test_scanner_requires_an_explicit_choice_for_linked_products(monkeypatch, switch_account):
+    from trading_ig_assistant.app.config import AppConfig
+    from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+    from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.shell.page_router import PageRouter
+
+    app = _application()
+    language = LanguageManager()
+    stack = QtWidgets.QStackedWidget()
+    snapshot = TradingRuntime().read_scanner()
+    row = snapshot.rows[0]
+    bound_products = ("PRODUCT.BUY", "PRODUCT.SELL")
+    config = AppConfig(
+        product_market_bindings=tuple(
+            IGProductMarketBinding(
+                product, CanonicalUnderlyingId(row.underlying_id), row.reference_epic, ("test",)
+            )
+            for product in bound_products
+        )
+    )
+    router = PageRouter(stack, language, config)
+    router.set_market_context("DEMO", "account-one")
+    router.set_scanner_snapshot(replace(snapshot, rows=(row,)))
+    router.set_catalogue_snapshot(_scanner_catalogue((*bound_products, "UNRELATED")))
+    router.open_page("scanner")
+    scanner = stack.currentWidget()
+    scanner.tabs.setCurrentIndex(1)
+    panel = scanner.tabs.currentWidget()
+    changes = []
+    router.followed_product_epics_changed.connect(changes.append)
+
+    def choose(_parent, _title, _label, items, _index, _editable):
+        assert items == tuple(f"Same market name [{epic}]" for epic in bound_products)
+        if switch_account:
+            router.set_market_context("DEMO", "account-two")
+        return items[1], True
+
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", choose)
+    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+    assert changes == ([] if switch_account else [("PRODUCT.SELL",)])
+    assert router.current_key == ("scanner" if switch_account else "watchlist")
+
+    stack.close()
+    language.close()
+    app.processEvents()
+
+
+def test_scanner_keeps_the_current_page_when_only_unlinked_products_exist(monkeypatch):
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.shell.page_router import PageRouter
+
+    app = _application()
+    language = LanguageManager()
+    stack = QtWidgets.QStackedWidget()
+    router = PageRouter(stack, language)
+    snapshot = TradingRuntime().read_scanner()
+    row = snapshot.rows[0]
+    messages = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "information", lambda _parent, _title, text: messages.append(text)
+    )
+    router.set_scanner_snapshot(replace(snapshot, rows=(row,)))
+    router.set_catalogue_snapshot(_scanner_catalogue(("UNRELATED",)))
+    router.open_page("scanner")
+    scanner = stack.currentWidget()
+    scanner.tabs.setCurrentIndex(1)
+    panel = scanner.tabs.currentWidget()
+    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+
+    assert router.current_key == "scanner"
+    assert len(messages) == 1 and row.reference_epic in messages[0]
+    assert router._followed_product_epics == ()
+
+    stack.close()
+    language.close()
+    app.processEvents()
+
+
+def _scanner_catalogue(epics: tuple[str, ...]):
+    return build_catalogue_projection(
+        generation_id=0,
+        query="",
+        products=tuple(
+            TradableProduct(
+                epic=epic,
+                name="Same market name",
+                product_type=ProductType.CASH_OR_DFB,
+                asset_class=AssetClass.INDICES,
+            )
+            for epic in epics
+        ),
+        generated_at_utc=datetime(2026, 12, 8, 8, tzinfo=UTC),
+        kind="inventory",
+    )
 
 
 def test_followed_product_uses_its_direct_price_quote_and_local_m1_candle() -> None:

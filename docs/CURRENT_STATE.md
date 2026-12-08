@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Scanner et périmètre DEMO — 2026-12-08
+
+- Les quatre vues de marchés du Scanner ajoutent désormais la référence aux
+  valeurs suivies lorsqu'il existe un produit IG de même EPIC dans le catalogue
+  courant. Une correspondance indirecte ouvre le choix du contrat explicitement
+  associé. Un changement de compte invalide ce choix.
+- L'utilisateur autorise le chantier d'ordres manuels sur IG DEMO et confirme la
+  lecture seule pour IG LIVE. Le parcours général d'ordre est à implémenter.
+  Périmètre et critères détaillés dans le
+  [plan DEMO et veille mondiale](prd/02_tasks/phases/DEMO_manuel_et_veille_mondiale.md).
+
 ## Correctif des profils IG — 2026-12-08
 
 - Les paramètres GUI V2 exposent **IG DEMO** et **IG LIVE** dans

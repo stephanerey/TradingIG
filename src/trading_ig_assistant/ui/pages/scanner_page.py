@@ -424,9 +424,15 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSortingEnabled(True)
         self.table.doubleClicked.connect(self._open_market)
+        self.follow_button = QtWidgets.QPushButton()
+        self.follow_button.setEnabled(False)
+        self.follow_button.clicked.connect(self._follow_selected_market)
+        self.table.selectionModel().selectionChanged.connect(self._sync_follow_button)
+        self.proxy.modelReset.connect(self._sync_follow_button)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().resizeSection(0, 190)
         layout.addWidget(self.table, stretch=1)
+        layout.addWidget(self.follow_button, alignment=QtCore.Qt.AlignLeft)
 
     def set_snapshot(self, snapshot: ScannerVM) -> None:
         self._snapshot = snapshot
@@ -435,6 +441,7 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         self._render_status()
 
     def retranslate_ui(self) -> None:
+        self.follow_button.setText(self._language.text("catalogue.follow"))
         self.model.retranslate_ui()
         self._render_status()
 
@@ -458,3 +465,11 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         epic = self.model.data(source, QtCore.Qt.UserRole + 1)
         if epic:
             self.market_open_requested.emit(str(epic))
+
+    def _sync_follow_button(self, *_args: object) -> None:
+        self.follow_button.setEnabled(bool(self.table.selectionModel().selectedRows()))
+
+    def _follow_selected_market(self) -> None:
+        rows = self.table.selectionModel().selectedRows()
+        if rows:
+            self._open_market(rows[0])

@@ -129,6 +129,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "dashboard.position.status": "État",
         "catalogue.search": "Compléter depuis IG",
         "catalogue.follow": "Ajouter aux valeurs suivies",
+        "scanner.follow.no_product": (
+            "Aucun produit du catalogue courant ne correspond à {epic}. "
+            "Choisissez un instrument précis depuis l’onglet Catalogue IG."
+        ),
+        "scanner.follow.choose_product": "Choisissez le produit à suivre pour {epic}.",
         "catalogue.query_placeholder": "Filtrer le catalogue à la volée…",
         "catalogue.empty": "Aucun inventaire local disponible. La navigation n’appelle pas IG.",
         "catalogue.inventory": (
@@ -1023,6 +1028,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "dashboard.position.status": "State",
         "catalogue.search": "Add from IG",
         "catalogue.follow": "Add to watchlist",
+        "scanner.follow.no_product": (
+            "No product in the current catalogue matches {epic}. "
+            "Choose a specific instrument in the IG Catalogue tab."
+        ),
+        "scanner.follow.choose_product": "Choose the product to follow for {epic}.",
         "catalogue.query_placeholder": "Filter the catalogue as you type…",
         "catalogue.empty": "No local inventory is available. Navigation does not call IG.",
         "catalogue.inventory": (

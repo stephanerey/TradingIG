@@ -1,0 +1,7 @@
+task: scanner-watchlist
+date: 2026-12-08
+method: SR-4.1
+status: implemented
+branch: docs/gui-v2-prd
+verification: verification.md
+next_action: implement supervised manual CFD orders in IG DEMO as planned

@@ -349,10 +349,47 @@ class PageRouter(QtCore.QObject):
 
     @QtCore.pyqtSlot(str)
     def _open_watchlist_market(self, epic: str) -> None:
-        self.open_page("watchlist")
-        page = self._pages.get("watchlist")
-        if isinstance(page, WatchlistPage):
-            page.select_reference_epic(epic)
+        snapshot = self._catalogue_snapshot
+        rows = snapshot.rows if snapshot is not None else ()
+        exact = next((row for row in rows if row.epic == epic), None)
+        if exact is not None:
+            self._open_watchlist_product(exact)
+            return
+
+        bound_epics = {
+            binding.product_epic
+            for binding in self._config.product_market_bindings
+            if binding.reference_epic == epic
+        }
+        choices = {f"{row.name} [{row.epic}]": row for row in rows if row.epic in bound_epics}
+        title = self._language.text("catalogue.follow")
+        if not choices:
+            QtWidgets.QMessageBox.information(
+                self._stack,
+                title,
+                self._language.text("scanner.follow.no_product").format(epic=epic),
+            )
+            return
+
+        # A reference market can represent several instruments, including derivatives
+        # with different directions. Let the user select the exact contract.
+        context = (self._chart_environment, self._chart_account_id, snapshot.generation_id)
+        selection, accepted = QtWidgets.QInputDialog.getItem(
+            self._stack,
+            title,
+            self._language.text("scanner.follow.choose_product").format(epic=epic),
+            tuple(choices),
+            0,
+            False,
+        )
+        current = self._catalogue_snapshot
+        if (
+            accepted
+            and selection in choices
+            and current is not None
+            and context == (self._chart_environment, self._chart_account_id, current.generation_id)
+        ):
+            self._open_watchlist_product(choices[selection])
 
     @QtCore.pyqtSlot(object)
     def _open_watchlist_product(self, value: object) -> None:

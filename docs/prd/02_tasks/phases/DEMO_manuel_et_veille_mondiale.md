@@ -1,0 +1,104 @@
+# Ordres manuels IG DEMO et veille mondiale
+
+## Décision du 8 décembre 2026
+
+Le développement des ordres manuels est autorisé en IG DEMO. IG LIVE est en
+lecture seule. L'exécution automatique, les ordres natifs en attente, les
+Barrières et les Options restent hors du premier lot. Les tests de développement
+emploient un transport simulé. La preuve authentifiée se fait dans un scénario
+DEMO borné que l'utilisateur déclenche depuis l'interface.
+
+Le test R07 a prouvé une ouverture BUY CFD, un resserrement du stop et une
+clôture sur une seule position DEMO. Il sert de référence pour la réconciliation,
+les données du compte et les réponses IG. SELL doit être prouvé séparément.
+
+## Données d'entrée
+
+| Source proposée | Données retenues | Cadence initiale à mesurer |
+| --- | --- | --- |
+| Fed, BCE, BoE, BoJ, statistiques chinoises officielles, BLS, BEA et Eurostat | Calendrier, taux, communiqués, inflation, emploi, croissance. Heure annoncée, valeur publiée, précédente et révisions. Consensus séparé, lorsqu’une source autorise sa collecte avant publication. | Calendrier au démarrage puis toutes les heures. Surveillance ciblée autour de chaque échéance selon les limites du fournisseur. |
+| X et Truth Social | Publications originales de Donald Trump et Elon Musk. Ajouter progressivement banques centrales, gouvernements, régulateurs et autres comptes à impact documenté. Utiliser les identités de compte stables lorsqu'elles sont disponibles. | Flux filtré X avec accès autorisé. Truth Social via une source qui permet cet usage, ou via les dépêches attribuées et reliées à l’original. Mesurer le retard par source. |
+| Gouvernements, régulateurs, banques centrales, dépêches sous licence | Maison-Blanche, Conseil de l'UE, autorités commerciales et sanctions, annonces de marché. Déclarations officielles, droits de douane, sanctions, conflits, transport et ruptures d'approvisionnement. | Flux direct dès réception, sinon interrogation sélective toutes les 2 à 5 minutes pour les sources qui l'autorisent. Un flux Reuters/LSEG est une option à évaluer selon l’accès et le budget. |
+| Tavily et GDELT | Découverte multilingue et régions moins couvertes, recherche ciblée de source primaire, corroboration et contexte. | Tavily à budget borné avec une réserve pour les événements urgents. GDELT en revue différée, selon la fraîcheur mesurée. |
+| SEC EDGAR, relations investisseurs et calendriers de résultats | Résultats, prévisions, fusions, événements déclarés pour les sociétés qui pèsent sur les marchés suivis. | Selon le flux autorisé et les heures de publication, en ciblant les sociétés et secteurs pertinents. |
+| EIA, OPEP, FRED/ALFRED, CFTC | Stocks, production, courbes de taux, dollar, inflation, crédit et positions sur futures. Contexte d'offre et de demande, tendances sur plusieurs jours. | À chaque publication avec actualisation quotidienne du contexte. Rejeu avec les versions disponibles à la date. |
+| IG et références de marché autorisées | Prix, bid/ask, spread, volatilité et réaction de l'actif, taux, dollar ou indice sectoriel lorsque le flux et les droits sont qualifiés. | Cotations reçues et bougies closes. Les prix servent à la confirmation et les conditions d’exécution au contrôle du risque. |
+
+Couverture de départ : États-Unis, Europe, Asie, géopolitique mondiale et énergie,
+avec rattachement explicite aux cinq références actuelles du Scanner. On étend
+la collecte géographique avant d'étendre le nombre de cas où elle intervient
+dans la décision. Le catalogue peut intégrer d'autres marchés sans héritage
+automatique d'un biais régional.
+
+Références : [Fed](https://www.federalreserve.gov/newsevents/calendar.htm),
+[BCE](https://www.ecb.europa.eu/press/govcdec/mopo/html/index.en.html),
+[BoJ](https://www.boj.or.jp/en/about/calendar),
+[Eurostat](https://ec.europa.eu/eurostat/news/euro-indicators/release-calendar),
+[flux X](https://docs.x.com/x-api/posts/filtered-stream/introduction),
+[Maison-Blanche](https://www.whitehouse.gov/presidential-actions/),
+[Conseil de l'UE](https://www.consilium.europa.eu/en/press/press-releases/),
+[Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search),
+[GDELT](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/),
+[SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces),
+[Reuters/LSEG](https://www.lseg.com/en/data-catalogue/news/reuters-news/reuters),
+[EIA](https://www.eia.gov/petroleum/supply/weekly/schedule.php),
+[ALFRED](https://alfred.stlouisfed.org/),
+[CFTC](https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm).
+
+## Notation et fraîcheur
+
+- Regrouper les dépêches, traductions, reprises et publications sociales sur le
+  même fait. Conserver source originale, identifiant, auteur, statut de
+  vérification, horodatage de publication, première réception UTC, disponibilité
+  pour la décision, corrections et durée de validité.
+- Classer le fait par type (publié, annoncé, prévu, déclaration ou rumeur), thème,
+  région, actifs exposés et horizon. Pour une statistique, conserver l'unité, le
+  consensus attesté avant publication, le chiffre publié et la version de la
+  valeur précédente. Une révision ultérieure est une observation distincte.
+- Enrichir les faits nouveaux ou ambigus par OpenAI avec sortie structurée,
+  preuves référencées, modèle et version de consigne. Le flux reçoit et déduplique
+  sans attendre l'IA. Les mises à jour sont liées aux nouvelles preuves et aux
+  expirations, avec cadence maximale, quotas et état des sources visibles.
+- Produire par marché et horizon un biais signé, un impact, un niveau de
+  confiance et un risque événementiel distinct. L'agrégation déterministe combine
+  direction, pertinence, importance, qualité de preuve et décroissance temporelle.
+  Elle plafonne les reprises d'un même événement et signale les contradictions.
+  Une couverture insuffisante produit l'état « inconnu ».
+- Afficher la note technique, la note d'actualité et la raison de la décision.
+  Une échéance majeure ouvre une fenêtre d'attente. Une annonce surprise relance
+  l'évaluation. Les conditions de cotation et le RiskEngine peuvent opposer un veto.
+- Journaliser localement les preuves autorisées et les états de la décision.
+  Mesurer délais, doublons, couverture et erreurs d'attribution avant de modifier
+  les seuils. Réutiliser la persistance horodatée R10 et le replay R11.
+
+## Lots et critères de sortie
+
+1. **Ordres manuels DEMO.** Créer un parcours CFD explicite avec compte et
+   instrument qualifiés, ticket immuable, confirmation par action et contrôle
+   de risque au moment de la soumission. Porter les écritures sur une frontière
+   DEMO dédiée, avec point d'accès DEMO fixé et vérification du compte courant.
+   Réutiliser la construction du ticket, le RiskEngine et la réconciliation
+   prouvée en R07. Ajouter dans la GUI V2 un ticket et une vue de positions
+   DEMO identifiables, avec arrêt des nouvelles ouvertures à la demande.
+   Couvrir BUY, SELL, modification du stop
+   protecteur puis clôture, avec accusé, confirmation et relecture broker. Tester
+   refus, bascule de compte, session périmée, doublon, délai dépassé, reprise après
+   panne, stop refusé et protection LIVE. Démontrer les deux sens sur un produit
+   et un compte DEMO précis avant extension.
+2. **Veille en observation.** Brancher le calendrier et les sources publiques,
+   puis les publications ciblées pour Trump et Musk selon l'accès autorisé.
+   Montrer événements, couverture, heures originales et de réception, retard,
+   état du fournisseur et coût. Sélectionner un flux professionnel seulement si
+   la mesure montre que la couverture ou le délai le justifie. Les cadences
+   s'appliquent pendant le fonctionnement du collecteur. Mesurer les trous
+   de couverture lors des arrêts et des coupures.
+3. **Sentiment avec preuves et comparaison.** Relier le runner R11-01B et le
+   contexte historique R10 à trois variantes, technique seule, filtre calendrier,
+   puis calendrier et actualité. Valider une temporisation Fed et une annonce
+   urgente dédupliquée. Comparer les résultats Paper sur les mêmes périodes et
+   les mêmes coûts, avec un échantillon hors période de réglage.
+4. **Supervision et post-mortem.** Ajouter cohérence des publications, effets des
+   vetos, retards d'entrée, spread et faux signaux dans R11-02/03/04. Rejouer les
+   décisions et conserver la capacité de suspendre toute nouvelle collecte ou
+   tout test DEMO. Le passage à l'automatisation relève d'une validation R08
+   séparée.
