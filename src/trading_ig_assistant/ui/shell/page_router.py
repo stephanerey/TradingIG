@@ -80,6 +80,7 @@ class PageRouter(QtCore.QObject):
         self._macro_snapshot: MacroVM | None = None
         self._optimization_snapshot: OptimizationReviewVM | None = None
         self._macro_ai_key_present = False
+        self._ig_market_data_status = ("disconnected", "disconnected")
         self._stream_state = "disconnected"
         self._stream_subscribed = 0
         self._stream_total = 0
@@ -175,6 +176,10 @@ class PageRouter(QtCore.QObject):
                 macro = MacroPage(self._language)
                 if self._market_watch_controller is not None:
                     macro.attach_market_watch(self._market_watch_controller)
+                    rest_status, stream_status = self._ig_market_data_status
+                    macro.set_market_data_status(
+                        rest_status=rest_status, stream_status=stream_status
+                    )
                     if self._scanner_snapshot is not None:
                         macro.set_scanner_snapshot(self._scanner_snapshot)
                 macro.news_refresh_requested.connect(self.macro_news_refresh_requested)
@@ -237,6 +242,15 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
             page.set_tracked_products(self._resolved_followed_products())
+
+    def set_market_data_status(self, *, rest_status: str, stream_status: str) -> None:
+        status = (rest_status, stream_status)
+        if status == self._ig_market_data_status:
+            return
+        self._ig_market_data_status = status
+        macro = self._pages.get("macro")
+        if isinstance(macro, MacroPage):
+            macro.set_market_data_status(rest_status=rest_status, stream_status=stream_status)
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
         self._scanner_snapshot = snapshot

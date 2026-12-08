@@ -42,7 +42,24 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.technical.unavailable": "Note du Scanner indisponible",
         "sentiment.technical.paused": "Scanner en pause",
         "sentiment.technical.stale": "{direction} · Données périmées",
-        "sentiment.technical.warming": "Bougies disponibles · {observed}/{required}",
+        "sentiment.technical.warming": "{observed}/{required} bougies clôturées",
+        "sentiment.technical.disconnected": "Connectez IG pour recevoir les bougies du Scanner.",
+        "sentiment.technical.connecting": "Connexion à IG en cours.",
+        "sentiment.technical.no_stream": "En attente du flux de cotations IG.",
+        "sentiment.background.title": "Contexte de fond France",
+        "sentiment.background.unknown": (
+            "PIB trimestriel Eurostat indisponible. Actualisez la veille mondiale."
+        ),
+        "sentiment.background.release": (
+            "PIB réel T{quarter} {year} · {change} % sur le trimestre · {source}"
+        ),
+        "sentiment.background.updated": "Données mises à jour le {stamp}",
+        "sentiment.background.open_source": "Ouvrir la série Eurostat",
+        "sentiment.background.tooltip": (
+            "Le contexte de fond attribue 5 points par dixième de point de croissance "
+            "trimestrielle du PIB, dans la limite de ±20. La note d’actualité couvre les "
+            "annonces qualifiées sur l’horizon sélectionné."
+        ),
         "sentiment.no_direction": "Preuves directionnelles insuffisantes",
         "sentiment.discordant": "Preuves contradictoires",
         "sentiment.risk": "Risque événementiel · {level}",
@@ -1233,7 +1250,22 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.technical.unavailable": "Scanner score unavailable",
         "sentiment.technical.paused": "Scanner paused",
         "sentiment.technical.stale": "{direction} · Stale data",
-        "sentiment.technical.warming": "Available candles · {observed}/{required}",
+        "sentiment.technical.warming": "{observed}/{required} closed candles",
+        "sentiment.technical.disconnected": "Connect to IG to receive Scanner candles.",
+        "sentiment.technical.connecting": "Connecting to IG.",
+        "sentiment.technical.no_stream": "Waiting for the IG price stream.",
+        "sentiment.background.title": "French macro backdrop",
+        "sentiment.background.unknown": "Eurostat quarterly GDP unavailable. Refresh Global watch.",
+        "sentiment.background.release": (
+            "Real GDP Q{quarter} {year} · {change}% quarter on quarter · {source}"
+        ),
+        "sentiment.background.updated": "Data updated {stamp}",
+        "sentiment.background.open_source": "Open Eurostat data",
+        "sentiment.background.tooltip": (
+            "The macro backdrop assigns 5 points per 0.1 percentage point of quarterly GDP "
+            "growth, capped at ±20. The news score uses qualified releases over the "
+            "selected horizon."
+        ),
         "sentiment.no_direction": "Insufficient directional evidence",
         "sentiment.discordant": "Conflicting evidence",
         "sentiment.risk": "Event risk · {level}",

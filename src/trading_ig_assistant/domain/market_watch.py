@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -13,6 +15,33 @@ from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 if TYPE_CHECKING:
     from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+
+
+@dataclass(frozen=True)
+class QuarterlyGdpRelease:
+    """Actual quarter-on-quarter growth in real GDP, in percent."""
+
+    year: int
+    quarter: int
+    change_pct: Decimal
+
+    def __post_init__(self) -> None:
+        if type(self.year) is not int or not 1 <= self.year < 9999:
+            raise ValueError("quarterly GDP requires a valid reference year")
+        if type(self.quarter) is not int or not 1 <= self.quarter <= 4:
+            raise ValueError("quarterly GDP requires a reference quarter from 1 to 4")
+        if (
+            not isinstance(self.change_pct, Decimal)
+            or not self.change_pct.is_finite()
+            or abs(self.change_pct.as_tuple().exponent) > 6
+            or self.change_pct.copy_abs() > Decimal("100")
+        ):
+            raise ValueError("quarterly GDP variation must be a finite decimal percentage")
+
+    @property
+    def period_end(self) -> date:
+        month = self.quarter * 3
+        return date(self.year, month, monthrange(self.year, month)[1])
 
 
 @dataclass(frozen=True)
@@ -31,10 +60,17 @@ class WatchItem:
     author: str | None = None
     markets: tuple[CanonicalUnderlyingId, ...] = ()
     scheduled_date: date | None = None
+    gdp_release: QuarterlyGdpRelease | None = None
 
     def __post_init__(self) -> None:
         if not self.item_id.strip() or not self.title.strip() or not self.source.strip():
             raise ValueError("market watch identity, title and source are required")
+        if self.gdp_release is not None and (
+            not isinstance(self.gdp_release, QuarterlyGdpRelease)
+            or self.scheduled_at_utc is not None
+            or self.scheduled_date is not None
+        ):
+            raise ValueError("an actual quarterly GDP release cannot be scheduled")
         if self.scheduled_at_utc is not None and self.scheduled_date is not None:
             raise ValueError("a watch item has one schedule precision")
         if (self.scheduled_at_utc is not None or self.scheduled_date is not None) and (

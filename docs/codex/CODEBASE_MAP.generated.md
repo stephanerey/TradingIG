@@ -36,6 +36,7 @@
 - `src/trading_ig_assistant/adapters/api_connection_testers.py`
 - `src/trading_ig_assistant/adapters/credentials.py`
 - `src/trading_ig_assistant/adapters/economic_calendar.py`
+- `src/trading_ig_assistant/adapters/eurostat_gdp.py`
 - `src/trading_ig_assistant/adapters/gdelt_news.py`
 - `src/trading_ig_assistant/adapters/ig_demo_probe.py`
 - `src/trading_ig_assistant/adapters/ig_manual_demo.py`

@@ -1,12 +1,13 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_sentiment import SENTIMENT_POLICY_VERSION, SentimentHorizon
-from trading_ig_assistant.domain.market_watch import WatchItem
+from trading_ig_assistant.domain.market_watch import QuarterlyGdpRelease, WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
@@ -221,3 +222,99 @@ def test_date_only_eurostat_never_invents_a_hold_window():
     assert report.score is None
     assert report.hold_until_utc is None
     assert _score(FRANCE, publication, at=NOW + timedelta(hours=6)).timing == "unknown"
+
+
+def _fr_gdp(change: str, *, quarter: int = 3, observed: datetime = NOW) -> WatchItem:
+    return WatchItem(
+        f"fr-gdp-2026-q{quarter}",
+        "PIB réel de la France",
+        "Eurostat",
+        "https://ec.europa.eu/eurostat/databrowser/view/namq_10_gdp/default/table?lang=fr",
+        ContextCategory.GROWTH,
+        observed,
+        updated_at_utc=observed - timedelta(minutes=5),
+        markets=(FRANCE,),
+        gdp_release=QuarterlyGdpRelease(2026, quarter, Decimal(change)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"), [("-0.2", -10), ("0.3", 15), ("0", 0), ("1.9", 20), ("-1.2", -20)]
+)
+def test_france_gdp_has_separate_bounded_background_points(change, expected):
+    item = _fr_gdp(change)
+    intraday = _score(FRANCE, item)
+    day = _score(FRANCE, item, horizon=SentimentHorizon.DAY)
+
+    assert intraday.background is not None
+    assert intraday.background.contribution == expected
+    assert intraday.background.reason_code == "fr_gdp_background"
+    assert intraday.background.item is item
+    assert day.background == intraday.background
+    assert intraday.policy_version == "sentiment-watch-v2"
+    assert intraday.bias is DirectionalBias.UNKNOWN
+    assert intraday.score is None
+    assert intraday.evidence == ()
+    assert day.score is None
+    assert day.evidence == ()
+
+
+def test_quarterly_gdp_is_only_france_background_with_verified_update_and_source():
+    official = _fr_gdp("-0.2")
+    untrusted = replace(official, source_url="https://news.example.com/gdp")
+    wrong_series = replace(
+        official, source_url=official.source_url.replace("namq_10_gdp", "namq_10_a10")
+    )
+    undisclosed_update = replace(official, updated_at_utc=None)
+    unofficial = replace(official, verification="unconfirmed")
+    future_quarter = _fr_gdp("0.3", quarter=4)
+    for item in (untrusted, wrong_series, undisclosed_update, unofficial, future_quarter):
+        assert _score(FRANCE, item).background is None
+    assert _score(TECH, replace(official, markets=(TECH,))).background is None
+
+
+def test_gdp_precedence_is_latest_reference_quarter_then_latest_known_revision():
+    observed = datetime(2026, 10, 15, 11, tzinfo=UTC)
+    latest_quarter = _fr_gdp("-0.1", observed=observed)
+    earlier_period = _fr_gdp("0.2", quarter=2, observed=observed + timedelta(hours=1))
+    late_revision = _fr_gdp("-0.2", observed=observed + timedelta(hours=2))
+    items = earlier_period, latest_quarter, late_revision
+
+    assert _score(FRANCE, *items, at=observed - timedelta(seconds=1)).background is None
+    before_revision = _score(FRANCE, *items, at=earlier_period.observed_at_utc)
+    assert before_revision.background.contribution == -5
+    assert before_revision.background.item is latest_quarter
+    assert _score(FRANCE, *items, at=late_revision.observed_at_utc).background.contribution == -10
+
+
+def test_gdp_expires_at_midnight_in_france_on_120th_day():
+    item = _fr_gdp("-0.2")
+    expiry = datetime(2027, 1, 27, 23, tzinfo=UTC)  # 28 January 00:00 in France.
+    result = _score(FRANCE, item, at=expiry - timedelta(seconds=1))
+    assert result.background is not None
+    assert result.background.valid_until_utc == expiry
+    assert _score(FRANCE, item, at=expiry).background is None
+
+
+@pytest.mark.parametrize(
+    ("year", "quarter", "change"),
+    [
+        (2026, 0, Decimal("-0.2")),
+        (2026, 5, Decimal("-0.2")),
+        (True, 3, Decimal("-0.2")),
+        (2026, 3, Decimal("NaN")),
+        (2026, 3, Decimal("Infinity")),
+        (2026, 3, Decimal("100.01")),
+        (2026, 3, Decimal("1E-100000000")),
+        (2026, 3, Decimal("1E+100000000")),
+        (2026, 3, -0.2),
+    ],
+)
+def test_quarterly_gdp_rejects_malformed_actuals(year, quarter, change):
+    with pytest.raises(ValueError):
+        QuarterlyGdpRelease(year, quarter, change)
+
+
+def test_gdp_actual_cannot_double_as_scheduled_calendar_event():
+    with pytest.raises(ValueError, match="cannot be scheduled"):
+        replace(_fr_gdp("-0.2"), scheduled_at_utc=NOW + timedelta(days=1))

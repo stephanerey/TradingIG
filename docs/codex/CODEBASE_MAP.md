@@ -52,6 +52,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
   `ui/pages/market_sentiment_panel.py` : analyse expérimentale par marché et
   horizon, contributions explicites, risque calendrier et note technique lue
   dans le Scanner.
+- `adapters/eurostat_gdp.py` : série trimestrielle de PIB français à cadence
+  horaire dans la veille, contexte de fond du France 40 à réception attestée.
 - `services/market_sentiment_replay_service.py` : comparaison de trois variantes
   sur les mêmes bougies avec réceptions de veille à la date de chaque décision,
   partition de test verrouillée disponible et résultats consultatifs.

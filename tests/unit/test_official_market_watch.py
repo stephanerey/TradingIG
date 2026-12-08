@@ -72,11 +72,15 @@ def _fed_row(time: str, title: str, day: str) -> str:
 def test_official_market_watch_registers_public_independent_source_intervals() -> None:
     sources = official_market_watch_sources()
 
-    assert len({source.source_id for source in sources}) == len(sources) == 11
-    assert sum(source.kind == "official" for source in sources) == 7
+    assert len({source.source_id for source in sources}) == len(sources) == 12
+    assert sum(source.kind == "official" for source in sources) == 8
     assert sum(source.kind == "calendar" for source in sources) == 4
     assert all(not source.uses_credits for source in sources)
-    assert all(source.interval_seconds == 300 for source in sources if source.kind == "official")
+    assert all(
+        source.interval_seconds == (3600 if source.source_id == "eurostat-fr-gdp" else 300)
+        for source in sources
+        if source.kind == "official"
+    )
     assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
 
 

@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from hashlib import sha256
 from threading import RLock
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -19,6 +20,7 @@ from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
+    QuarterlyGdpRelease,
     WatchItem,
     WatchResult,
     WatchSource,
@@ -29,12 +31,16 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
-from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
+from trading_ig_assistant.services.market_sentiment_service import (
+    GDP_BACKGROUND_LIFETIME,
+    score_market_sentiment,
+)
 
 _SCOPE = "market-watch:public"
 _NEWS_RECEIPTS = "market-watch:metadata"
 _CALENDAR_RECEIPTS = "market-watch:calendar"
-_RECEIPTS = (_NEWS_RECEIPTS, _CALENDAR_RECEIPTS)
+_GDP_RECEIPTS = "market-watch:gdp"
+_RECEIPTS = (_NEWS_RECEIPTS, _CALENDAR_RECEIPTS, _GDP_RECEIPTS)
 _CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
 _FED_CALENDAR_ZONE = ZoneInfo("America/New_York")
 _RECORD = "market_watch_metadata"
@@ -60,6 +66,7 @@ class MarketWatchReplayHistory:
     ends_at_utc: datetime
     _calendar: tuple[JournalEvent, ...]
     _news: tuple[JournalEvent, ...]
+    _macro: tuple[JournalEvent, ...]
     _polls: tuple[JournalEvent, ...]
     _calendar_sources: tuple[WatchSource, ...]
 
@@ -71,7 +78,12 @@ class MarketWatchReplayHistory:
         news_end = bisect_right(self._news, as_of_utc, key=_received_at)
         polls = self._polls[: bisect_right(self._polls, as_of_utc, key=_received_at)]
         coverage = {poll.instrument_id: poll for poll in polls}
-        receipts = (*self._calendar[:calendar_end], *self._news[news_start:news_end])
+        macro_end = bisect_right(self._macro, as_of_utc, key=_received_at)
+        receipts = (
+            *self._calendar[:calendar_end],
+            *self._news[news_start:news_end],
+            *self._macro[:macro_end],
+        )
         calendar, news = _recent_items(receipts, as_of_utc, for_scoring=True)
         return score_market_sentiment(
             market,
@@ -212,6 +224,14 @@ class MarketWatchService:
             ends_at_utc=ends_at_utc,
             limit=_REPLAY_LIMIT + 1,
         )
+        macro = self._journal.events_for_instruments_between(
+            account_ref=_SCOPE,
+            instrument_ids=(_GDP_RECEIPTS,),
+            event_type=_RECORD,
+            starts_at_utc=starts_at_utc - GDP_BACKGROUND_LIFETIME,
+            ends_at_utc=ends_at_utc,
+            limit=_REPLAY_LIMIT + 1,
+        )
         polls = self._journal.events_for_instruments_between(
             account_ref=_SCOPE,
             instrument_ids=tuple(source.source_id for source in calendar_sources),
@@ -220,13 +240,14 @@ class MarketWatchService:
             ends_at_utc=ends_at_utc,
             limit=_REPLAY_LIMIT + 1,
         )
-        if len(calendar) + len(news) + len(polls) > _REPLAY_LIMIT:
+        if len(calendar) + len(news) + len(macro) + len(polls) > _REPLAY_LIMIT:
             raise ValueError("Market watch replay history exceeds its receipt budget.")
         return MarketWatchReplayHistory(
             starts_at_utc,
             ends_at_utc,
             tuple(sorted(calendar, key=_received_at)),
             tuple(sorted(news, key=_received_at)),
+            tuple(sorted(macro, key=_received_at)),
             tuple(sorted(polls, key=_received_at)),
             calendar_sources,
         )
@@ -247,9 +268,14 @@ class MarketWatchService:
             previous = self._last_attempts.get(source.source_id)
             revisions: dict[str, JournalEvent] = {}
             if source.kind in {"calendar", "official"}:
-                stream = _CALENDAR_RECEIPTS if source.kind == "calendar" else _NEWS_RECEIPTS
+                streams = (
+                    (_CALENDAR_RECEIPTS,)
+                    if source.kind == "calendar"
+                    else (_NEWS_RECEIPTS, _GDP_RECEIPTS)
+                )
                 revisions = {
                     _watch_group(event): event
+                    for stream in streams
                     for event in self._history[stream]
                     if event.payload["verification"] == "official"
                 }
@@ -354,11 +380,16 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
         return None
     url = _public_article_url(item.source_url)
     is_calendar = item.scheduled_at_utc is not None or item.scheduled_date is not None
-    group = (
-        f"calendar:{source_id}:{item.item_id}"
-        if is_calendar
-        else f"article:{url or f'{source_id}:{item.item_id}'}"
-    )
+    if item.gdp_release is not None:
+        release = item.gdp_release
+        group = f"gdp:{source_id}:{release.year}:Q{release.quarter}"
+        instrument = _GDP_RECEIPTS
+    elif is_calendar:
+        group = f"calendar:{source_id}:{item.item_id}"
+        instrument = _CALENDAR_RECEIPTS
+    else:
+        group = f"article:{url or f'{source_id}:{item.item_id}'}"
+        instrument = _NEWS_RECEIPTS
     payload = {
         "title": " ".join(item.title.split())[:300],
         "source": " ".join(item.source.split())[:90],
@@ -373,6 +404,12 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
         "author": " ".join(item.author.split())[:90] if item.author else None,
         "markets": [market.value for market in item.markets or _related_markets(item, source_id)],
     }
+    if item.gdp_release is not None:
+        payload["gdp_release"] = {
+            "year": item.gdp_release.year,
+            "quarter": item.gdp_release.quarter,
+            "change_pct": str(item.gdp_release.change_pct),
+        }
     correlation_id = sha256(group.encode()).hexdigest()
     version = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return JournalEvent(
@@ -381,7 +418,7 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
         event_type=_RECORD,
         correlation_id=correlation_id,
         account_ref=_SCOPE,
-        instrument_id=_CALENDAR_RECEIPTS if is_calendar else _NEWS_RECEIPTS,
+        instrument_id=instrument,
         payload=payload,
     )
 
@@ -432,8 +469,20 @@ def _recent_items(
             day is not None and day < today
         ):
             continue
-        if not is_calendar and (published or updated or event.timestamp_utc) < now - max_news_age:
-            continue
+        gdp = fields.get("gdp_release")
+        if gdp is not None:
+            if not for_scoring:
+                continue
+            gdp_release = QuarterlyGdpRelease(
+                gdp["year"], gdp["quarter"], Decimal(gdp["change_pct"])
+            )
+        else:
+            gdp_release = None
+            if (
+                not is_calendar
+                and (published or updated or event.timestamp_utc) < now - max_news_age
+            ):
+                continue
         observed = event.timestamp_utc if is_calendar or for_scoring else first_receipts[key]
         if (published is not None and published > observed) or (
             updated is not None and updated > observed
@@ -454,6 +503,7 @@ def _recent_items(
             author=fields["author"],
             markets=tuple(CanonicalUnderlyingId(market) for market in fields.get("markets", ())),
             scheduled_date=day,
+            gdp_release=gdp_release,
         )
         (calendar if is_calendar else news).append(item)
     calendar.sort(key=_calendar_order)

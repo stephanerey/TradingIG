@@ -1,8 +1,14 @@
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from threading import Event
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
-from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
+from trading_ig_assistant.domain.market_watch import (
+    QuarterlyGdpRelease,
+    WatchItem,
+    WatchResult,
+    WatchSource,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
@@ -299,3 +305,62 @@ def test_replay_uses_microsecond_receipt_and_does_not_skip_authoritative_revisio
     restored = replay.score(gold, clock[0])
     assert restored.score == 29
     assert restored.evidence[0].item.observed_at_utc == clock[0]
+
+
+def test_quarterly_gdp_survives_restart_and_point_in_time_revisions(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+    readings = iter(("-0.2", "0.1"))
+
+    def quarterly_gdp(now):
+        return WatchResult(
+            (
+                WatchItem(
+                    "eurostat-fr-gdp:2026-Q3",
+                    "PIB réel de la France",
+                    "Eurostat",
+                    "https://ec.europa.eu/eurostat/databrowser/view/namq_10_gdp/default/table?lang=fr",
+                    ContextCategory.GROWTH,
+                    now,
+                    updated_at_utc=now - timedelta(hours=12),
+                    markets=(CanonicalUnderlyingId.FRANCE_40,),
+                    gdp_release=QuarterlyGdpRelease(2026, 3, Decimal(next(readings))),
+                ),
+            )
+        )
+
+    source = WatchSource("eurostat-fr-gdp", "Eurostat", "official", 3600, quarterly_gdp)
+    recorder = MarketWatchService((source,), journal, now=lambda: clock[0])
+    recorder.collect(discovery_enabled=False, cancelled=lambda: False)
+    clock[0] += timedelta(days=2)
+    recorder.collect(discovery_enabled=False, cancelled=lambda: False)
+
+    reopened = MarketWatchService((source,), journal, now=lambda: clock[0])
+    reopened.load()
+    live = _snapshot(reopened)
+    for result in live.sentiments:
+        if result.market is CanonicalUnderlyingId.FRANCE_40:
+            assert result.background is not None
+            assert result.background.contribution == 5
+            assert result.score is None
+            assert result.evidence == ()
+        else:
+            assert result.background is None
+    assert live.events == ()
+
+    market = CanonicalUnderlyingId.FRANCE_40
+    history = reopened.prepare_replay_history(
+        starts_at_utc=NOW - timedelta(days=1), ends_at_utc=clock[0]
+    )
+    before = history.score(market, NOW - timedelta(microseconds=1))
+    first = history.score(market, NOW)
+    retained = history.score(market, NOW + timedelta(days=1, hours=12))
+    after = history.score(market, clock[0])
+    assert before.background is None
+    assert first.background is not None
+    assert first.background.contribution == -10
+    assert first.background.item.published_at_utc is None
+    assert retained.background == first.background
+    assert after.background is not None
+    assert after.background.contribution == 5
+    assert after.score is None

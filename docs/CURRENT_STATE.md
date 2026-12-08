@@ -8,6 +8,10 @@
 - Les règles expérimentales signées couvrent l’offre de brut attestée par
   l’EIA et les variations explicites des taux de la Fed pour l’or. Une
   preuve insuffisante garde le score inconnu.
+- Le France 40 affiche un contexte de fond chiffré à partir du PIB trimestriel
+  français d’Eurostat. La note de court terme dépend de ses propres preuves.
+  L’interface explique les états de connexion et de préchauffage du Scanner.
+  [Vérification France 40](codex/tasks/2026-12-08_france40-score/verification.md)
 - Le replay compare trois variantes sur les mêmes décisions techniques. Les
   révisions sont relues à leur heure de réception. La
   [vérification du lot](codex/tasks/2026-12-08_market-sentiment/verification.md)

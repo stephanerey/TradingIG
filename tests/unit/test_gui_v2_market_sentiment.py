@@ -8,7 +8,11 @@ from trading_ig_assistant.app.projections.common import Availability, DataProven
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
-from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchItem
+from trading_ig_assistant.domain.market_watch import (
+    MarketWatchSnapshot,
+    QuarterlyGdpRelease,
+    WatchItem,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -195,6 +199,99 @@ def test_market_assessment_keeps_unknown_date_only_and_neutral_distinct() -> Non
     assert panel._metrics["sentiment"].detail.text() == "Neutre"
     assert panel._metrics["confidence"].detail.text() == "Preuves contradictoires"
 
+    panel.close()
+    language.close()
+    app.processEvents()
+
+
+def test_france_market_distinguishes_fundamental_context_from_a_short_term_score(monkeypatch):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    watch = _watch()
+    panel.set_watch_snapshot(watch)
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    assert not panel.background_card.isHidden()
+    assert "Inconnu" in panel.background_title.text()
+    requests = []
+    panel.watch_requested.connect(lambda: requests.append("watch"))
+    panel.background_action.click()
+    assert requests == ["watch"]
+
+    source_url = "https://ec.europa.eu/eurostat/databrowser/view/namq_10_gdp/default/table"
+    release = WatchItem(
+        "gdp-fr",
+        "France quarterly GDP",
+        "Eurostat",
+        source_url,
+        ContextCategory.GROWTH,
+        NOW,
+        updated_at_utc=NOW - timedelta(days=1),
+        markets=(FRANCE,),
+        gdp_release=QuarterlyGdpRelease(2026, 3, Decimal("-0.2")),
+    )
+    assessments = tuple(
+        score_market_sentiment(
+            FRANCE, (*watch.events, release), as_of_utc=NOW, horizon=item.horizon
+        )
+        if item.market is FRANCE
+        else item
+        for item in watch.sentiments
+    )
+    panel.set_watch_snapshot(replace(watch, sentiments=assessments))
+
+    assert panel.background_title.text() == "Contexte de fond France · -10 / 100"
+    assert "PIB réel T3 2026 · -0,2 % sur le trimestre · Eurostat" in panel.background_detail.text()
+    assert "Données mises à jour le 2026-12-07 18:40 UTC" in panel.background_detail.text()
+    assert panel._metrics["sentiment"].value.text() == "Inconnu"
+    opened = []
+    monkeypatch.setattr(
+        QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString())
+    )
+    panel.background_action.click()
+    assert opened == [source_url]
+
+    language.set_locale("en_US")
+    panel.retranslate_ui()
+    assert panel.background_title.text() == "French macro backdrop · -10 / 100"
+    assert (
+        "Real GDP Q3 2026 · -0.2% quarter on quarter · Eurostat" in panel.background_detail.text()
+    )
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    assert panel.background_card.isHidden()
+    panel.close()
+    language.close()
+    app.processEvents()
+
+
+def test_technical_note_uses_transport_status_to_explain_wait_for_candles():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    scanner = _scanner()
+    no_candles = replace(
+        scanner.rows[0],
+        underlying_id=FRANCE.value,
+        observed_candles=0,
+        required_candles=24,
+        technical_score=None,
+    )
+    panel.set_scanner_snapshot(replace(scanner, rows=(no_candles,)))
+    technical = panel._metrics["technical"]
+    panel.set_market_data_status(rest_status="disconnected", stream_status="disconnected")
+    assert technical.value.text() == "Inconnu"
+    assert "Connectez IG" in technical.detail.text()
+    panel.set_market_data_status(rest_status="connecting", stream_status="disconnected")
+    assert technical.detail.text() == "Connexion à IG en cours."
+    panel.set_market_data_status(
+        rest_status="connected", stream_status="subscribed_waiting_first_tick"
+    )
+    assert technical.detail.text() == "En attente du flux de cotations IG."
+    panel.set_market_data_status(rest_status="connected", stream_status="live")
+    assert technical.detail.text() == "0/24 bougies clôturées"
+    panel.set_scanner_snapshot(replace(scanner, rows=(replace(no_candles, observed_candles=6),)))
+    assert technical.detail.text() == "6/24 bougies clôturées"
     panel.close()
     language.close()
     app.processEvents()

@@ -10,7 +10,7 @@ from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_watch import WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
-SENTIMENT_POLICY_VERSION = "sentiment-watch-v1"
+SENTIMENT_POLICY_VERSION = "sentiment-watch-v2"
 
 
 class SentimentHorizon(StrEnum):
@@ -43,3 +43,4 @@ class MarketSentiment:
     evidence: tuple[SentimentEvidence, ...]
     policy_version: str = SENTIMENT_POLICY_VERSION
     calendar_covered: bool = False
+    background: SentimentEvidence | None = None

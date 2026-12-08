@@ -155,3 +155,8 @@ Le scénario FOMC et ses résultats sont décrits dans la
 [vérification du lot](../../../codex/tasks/2026-12-08_market-sentiment/verification.md).
 La comparaison des résultats financiers à coûts identiques et la validation
 hors échantillon restent à établir sur des données locales suffisantes.
+
+Le France 40 affiche également un **contexte de fond France**, alimenté par
+le PIB réel trimestriel d’Eurostat. La valeur est multipliée par 50, arrondie
+et plafonnée à ±20 points. Le caractère trimestriel et la date de mise à jour
+sont visibles dans la vue. [Source du PIB](https://ec.europa.eu/eurostat/databrowser/view/namq_10_gdp/default/table?lang=fr)

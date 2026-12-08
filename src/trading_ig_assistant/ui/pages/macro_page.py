@@ -27,6 +27,7 @@ class MacroPage(QtWidgets.QWidget):
         self.market_watch_panel: MarketWatchPanel | None = None
         self.sentiment_panel: MarketSentimentPanel | None = None
         self._scanner_snapshot: ScannerVM | None = None
+        self._market_data_status: tuple[str, str] | None = None
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -230,10 +231,27 @@ class MacroPage(QtWidgets.QWidget):
             self.sentiment_panel = MarketSentimentPanel(self._language)
             if self._scanner_snapshot is not None:
                 self.sentiment_panel.set_scanner_snapshot(self._scanner_snapshot)
+            if self._market_data_status is not None:
+                rest_status, stream_status = self._market_data_status
+                self.sentiment_panel.set_market_data_status(
+                    rest_status=rest_status, stream_status=stream_status
+                )
             controller.snapshot_changed.connect(self.sentiment_panel.set_watch_snapshot)
             self.market_watch_panel = MarketWatchPanel(self._language, controller)
+            self.sentiment_panel.watch_requested.connect(self._open_market_watch)
             self.tabs.addTab(self.market_watch_panel, self._language.text("watch.tab"))
             self.tabs.addTab(self.sentiment_panel, self._language.text("sentiment.tab"))
+
+    def set_market_data_status(self, *, rest_status: str, stream_status: str) -> None:
+        self._market_data_status = (rest_status, stream_status)
+        if self.sentiment_panel is not None:
+            self.sentiment_panel.set_market_data_status(
+                rest_status=rest_status, stream_status=stream_status
+            )
+
+    def _open_market_watch(self) -> None:
+        if self.market_watch_panel is not None:
+            self.tabs.setCurrentWidget(self.market_watch_panel)
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
         self._scanner_snapshot = snapshot

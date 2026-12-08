@@ -23,11 +23,15 @@ _COLUMNS = ("evidence", "source", "received", "weight", "reason")
 
 
 class MarketSentimentPanel(QtWidgets.QWidget):
+    watch_requested = QtCore.pyqtSignal()
+
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
         self._language = language
         self._watch: MarketWatchSnapshot | None = None
         self._scanner: ScannerVM | None = None
+        self._rest_status: str | None = None
+        self._stream_status: str | None = None
         self._evidence: tuple[SentimentEvidence, ...] = ()
         layout = QtWidgets.QVBoxLayout(self)
 
@@ -73,6 +77,24 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         for metric in self._metrics.values():
             metrics.addWidget(metric, 1)
         layout.addLayout(metrics)
+
+        self.background_card = QtWidgets.QFrame()
+        self.background_card.setProperty("role", "accountMetric")
+        background_layout = QtWidgets.QHBoxLayout(self.background_card)
+        background_layout.setContentsMargins(10, 7, 10, 8)
+        background_text = QtWidgets.QVBoxLayout()
+        background_text.setSpacing(3)
+        self.background_title = _label("metricTitle")
+        self.background_detail = _label("secondary")
+        self.background_detail.setWordWrap(True)
+        background_text.addWidget(self.background_title)
+        background_text.addWidget(self.background_detail)
+        background_layout.addLayout(background_text, 1)
+        self.background_action = QtWidgets.QPushButton()
+        self._background_url: QtCore.QUrl | None = None
+        self.background_action.clicked.connect(self._open_background)
+        background_layout.addWidget(self.background_action)
+        layout.addWidget(self.background_card)
 
         event_card = QtWidgets.QFrame()
         event_card.setProperty("role", "accountMetric")
@@ -146,6 +168,12 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self._scanner = snapshot
         self._render_technical(self.market_combo.currentData())
 
+    def set_market_data_status(self, *, rest_status: str, stream_status: str) -> None:
+        if (rest_status, stream_status) != (self._rest_status, self._stream_status):
+            self._rest_status = rest_status
+            self._stream_status = stream_status
+            self._render_technical(self.market_combo.currentData())
+
     def retranslate_ui(self) -> None:
         text = self._language.text
         self.market_label.setText(text("sentiment.market"))
@@ -184,6 +212,7 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         )
         self._render_technical(market)
         self._render_assessment(assessment)
+        self._render_background(market, assessment.background if assessment is not None else None)
         self._render_evidence(assessment.evidence if assessment is not None else ())
 
     def _render_technical(self, market: str) -> None:
@@ -195,7 +224,11 @@ class MarketSentimentPanel(QtWidgets.QWidget):
             else None
         )
         metric = self._metrics["technical"]
-        if row is None or row.technical_score is None:
+        if (
+            row is None
+            or row.technical_score is None
+            or self._rest_status in {"disconnected", "connecting"}
+        ):
             metric.set_value(text("sentiment.level.unknown"), self._technical_detail(row))
             return
         separator = QtCore.QLocale(self._language.locale).decimalPoint()
@@ -205,6 +238,12 @@ class MarketSentimentPanel(QtWidgets.QWidget):
 
     def _technical_detail(self, row: ScannerMarketRowVM | None) -> str:
         text = self._language.text
+        if self._rest_status == "disconnected":
+            return text("sentiment.technical.disconnected")
+        if self._rest_status == "connecting":
+            return text("sentiment.technical.connecting")
+        if self._rest_status == "connected" and self._stream_status != "live":
+            return text("sentiment.technical.no_stream")
         if row is None:
             return text("sentiment.technical.unavailable")
         if self._scanner is not None and self._scanner.paused:
@@ -286,6 +325,38 @@ class MarketSentimentPanel(QtWidgets.QWidget):
             else ""
         )
 
+    def _render_background(self, market: str, proof: SentimentEvidence | None) -> None:
+        self.background_card.setVisible(market == CanonicalUnderlyingId.FRANCE_40)
+        text = self._language.text
+        title = text("sentiment.background.title")
+        item = proof.item if proof is not None else None
+        release = item.gdp_release if item is not None else None
+        if proof is None or proof.contribution is None or item is None or release is None:
+            self._background_url = None
+            self.background_title.setText(f"{title} · {text('sentiment.level.unknown')}")
+            detail = text("sentiment.background.unknown")
+        else:
+            score = text("sentiment.on_100").format(score=_signed(proof.contribution))
+            self.background_title.setText(f"{title} · {score}")
+            separator = QtCore.QLocale(self._language.locale).decimalPoint()
+            change = format(release.change_pct, "+f").replace(".", separator)
+            detail = text("sentiment.background.release").format(
+                quarter=release.quarter,
+                year=release.year,
+                change=change,
+                source=item.source,
+            )
+            if item.updated_at_utc is not None:
+                detail += " · " + text("sentiment.background.updated").format(
+                    stamp=_stamp(item.updated_at_utc)
+                )
+            self._background_url = _https_url(item.source_url)
+        self.background_detail.setText(detail)
+        self.background_action.setText(
+            text("sentiment.background.open_source" if self._background_url else "watch.tab")
+        )
+        self.background_card.setToolTip(text("sentiment.background.tooltip"))
+
     def _render_evidence(self, evidence: tuple[SentimentEvidence, ...]) -> None:
         text = self._language.text
         selected = self._selected_evidence()
@@ -351,6 +422,12 @@ class MarketSentimentPanel(QtWidgets.QWidget):
                 )
             self.detail.setText(description)
         self.open_source.setEnabled(self._selected_url() is not None)
+
+    def _open_background(self) -> None:
+        if self._background_url is None:
+            self.watch_requested.emit()
+        else:
+            QtGui.QDesktopServices.openUrl(self._background_url)
 
     def _open_event_source(self) -> None:
         if self._event_url is not None:

@@ -174,7 +174,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._bind_macro_context_controller()
         self._bind_api_credentials_controller()
         self._restore_workspace_state()
-        self.account_header.set_snapshot(self._facade.read_account_header())
+        self._on_account_header(self._facade.read_account_header())
         self.router.set_dashboard_snapshot(self._facade.read_dashboard())
         catalogue_snapshot = self._facade.read_catalogue()
         self.router.set_catalogue_snapshot(catalogue_snapshot)
@@ -477,6 +477,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         if isinstance(snapshot, AccountHeaderVM):
             self.account_header.set_snapshot(snapshot)
+            self.router.set_market_data_status(
+                rest_status=snapshot.ig_rest_status, stream_status=snapshot.ig_stream_status
+            )
 
     @QtCore.pyqtSlot(object)
     def _on_dashboard(self, snapshot: object) -> None:

@@ -1,0 +1,20 @@
+schema_version: 1
+task_id: "2026-12-08_france40-score"
+status: verified
+objective: "Afficher un contexte chiffré et expliquer le préchauffage technique du France 40."
+scope:
+  allowed: ["PIB officiel France", "projection macro de fond", "états du flux du Scanner", "GUI V2"]
+  excluded: ["ordres", "nouveau service payant", "modification du Scanner", "signal de court terme fondé sur le PIB"]
+requirements: ["SR Method 4.1", "réception horodatée", "reprise SQLite", "provenance officielle"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/adapters/eurostat_gdp.py"
+  - "src/trading_ig_assistant/services/market_sentiment_service.py"
+  - "src/trading_ig_assistant/services/market_watch_service.py"
+  - "src/trading_ig_assistant/ui/pages/market_sentiment_panel.py"
+verification:
+  status: pass
+  checks: ["source publique", "notation", "point-in-time", "GUI Windows", "régression"]
+next_action: "Continuer la qualification d’autres faits de court terme et la comparaison en simulation."
+stop_reason: null

@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
+from trading_ig_assistant.adapters.eurostat_gdp import eurostat_fr_gdp_source
 from trading_ig_assistant.adapters.official_rss_news import (
     FetchedDocument,
     OfficialRssNewsProvider,
@@ -116,6 +117,7 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
         fetcher=fetch,
     )
     return (
+        eurostat_fr_gdp_source(fetcher=fetch),
         _news_source(
             federal_reserve_monetary_news_provider(fetcher=fetch), "Federal Reserve Board"
         ),

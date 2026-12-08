@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from urllib.parse import SplitResult, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -23,16 +23,19 @@ from trading_ig_assistant.services.market_intelligence_service import (
     normalize_headline,
 )
 
-__all__ = ["SENTIMENT_POLICY_VERSION", "score_market_sentiment"]
+__all__ = ["GDP_BACKGROUND_LIFETIME", "SENTIMENT_POLICY_VERSION", "score_market_sentiment"]
 
 FED_HOLD_BEFORE = timedelta(minutes=30)
 FED_HOLD_AFTER = timedelta(minutes=15)
+GDP_BACKGROUND_LIFETIME = timedelta(days=120)
 _HORIZONS = {
     SentimentHorizon.INTRADAY: timedelta(hours=6),
     SentimentHorizon.DAY: timedelta(hours=24),
 }
 _FED_HOST = "www.federalreserve.gov"
 _EIA_HOST = "www.eia.gov"
+_EUROSTAT_GDP_PATH = "/eurostat/databrowser/view/namq_10_gdp/default/table"
+_FRANCE_ZONE = ZoneInfo("Europe/Paris")
 _CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
 _HEDGED_CLAIM = re.compile(
     r"\b(?:if|may|might|could|would|can|will|expected|expects|forecasts?|plans?|seeks?|"
@@ -170,7 +173,48 @@ def score_market_sentiment(
         contradictory=contradictory,
         evidence=evidence,
         calendar_covered=calendar_covered,
+        background=_quarterly_gdp_background(market, relevant, as_of_utc),
     )
+
+
+def _quarterly_gdp_background(
+    market: CanonicalUnderlyingId, items: tuple[WatchItem, ...], now: datetime
+) -> SentimentEvidence | None:
+    if market is not CanonicalUnderlyingId.FRANCE_40:
+        return None
+
+    today = now.astimezone(_FRANCE_ZONE).date()
+    latest = max(
+        (
+            (release, item)
+            for item in items
+            if (release := item.gdp_release) is not None
+            and release.period_end < today
+            and item.category is ContextCategory.GROWTH
+            and item.updated_at_utc is not None
+            and (source := _official_reference(item)) is not None
+            and source.hostname == "ec.europa.eu"
+            and source.path == _EUROSTAT_GDP_PATH
+        ),
+        key=lambda pair: (
+            pair[0].period_end,
+            pair[1].observed_at_utc,
+            pair[1].updated_at_utc,
+            pair[1].item_id,
+        ),
+        default=None,
+    )
+    if latest is None:
+        return None
+
+    release, item = latest
+    expiry_date = release.period_end + GDP_BACKGROUND_LIFETIME
+    expires = datetime.combine(expiry_date, time.min, tzinfo=_FRANCE_ZONE).astimezone(UTC)
+    if now >= expires:
+        return None
+
+    points = max(-20, min(20, round(release.change_pct * 50)))
+    return SentimentEvidence(item, points, "fr_gdp_background", expires)
 
 
 def _directional_evidence(
@@ -187,7 +231,9 @@ def _directional_evidence(
         (
             item
             for item in relevant
-            if item.scheduled_at_utc is None and item.scheduled_date is None
+            if item.gdp_release is None
+            and item.scheduled_at_utc is None
+            and item.scheduled_date is None
         ),
         key=lambda item: (
             item.observed_at_utc,
