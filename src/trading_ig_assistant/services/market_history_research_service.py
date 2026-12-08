@@ -84,10 +84,19 @@ def describe_market_dataset(
     candles: Sequence[Candle],
     *,
     created_at_utc: datetime,
+    selected_starts_at_utc: datetime | None = None,
+    selected_ends_at_utc: datetime | None = None,
 ) -> MarketDatasetDescriptor:
     if not candles:
         raise ValueError("Cannot describe an empty market dataset.")
     _require_utc(created_at_utc)
+    if (selected_starts_at_utc is None) != (selected_ends_at_utc is None):
+        raise ValueError("Dataset selection boundaries must be provided together.")
+    if selected_starts_at_utc is not None and selected_ends_at_utc is not None:
+        _require_utc(selected_starts_at_utc)
+        _require_utc(selected_ends_at_utc)
+        if selected_ends_at_utc <= selected_starts_at_utc:
+            raise ValueError("Dataset selection end must follow its start.")
     ordered = tuple(sorted(candles, key=lambda candle: candle.timestamp))
     canonical = {
         "scope": {
@@ -99,6 +108,11 @@ def describe_market_dataset(
         },
         "candles": [_canonical_candle(candle) for candle in ordered],
     }
+    if selected_starts_at_utc is not None and selected_ends_at_utc is not None:
+        canonical["selection"] = {
+            "starts_at_utc": _utc_text(selected_starts_at_utc),
+            "ends_at_utc": _utc_text(selected_ends_at_utc),
+        }
     digest = sha256(
         json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()

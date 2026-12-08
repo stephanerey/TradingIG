@@ -1,5 +1,31 @@
 # CURRENT_STATE.md — TradingIG
 
+## Checkpoint de reprise R11 — 2026-12-08
+
+- Le projet est repris sous Windows dans `E:\PLDesign\IG_trading`, sur
+  `docs/gui-v2-prd` depuis le checkpoint distant `b536149`.
+- Le venv Python 3.12.8 est reconstruit localement avec les extras
+  `secure-store,dev,gui`; PyCharm Community dispose d'une configuration locale
+  ignorée par Git pour lancer `gui --ui v2`.
+- La baseline du nouveau PC est verte : 785 tests unitaires dans la campagne
+  principale après R11-01A, 25 tests GUI/Lightstreamer isolés, 1 test
+  replay/intégration, Ruff, compileall et `git diff --check`.
+- R11-00 est documenté dans
+  `docs/codex/tasks/2026-12-08_r11-strategy-lab/coverage_matrix.md`. Les
+  fondations R10 sont réutilisées ; aucun moteur parallèle n'est créé.
+- Le premier lot R11-01A qualifie désormais une période SQLite par pages bornées,
+  avec correction canonique, budget mémoire, empreinte incluant les bornes UTC,
+  warm-up, gaps attestés et conversion en `ReplayDataset` future-blind. Une
+  sélection vide, trop grande, trop courte ou discontinue est refusée
+  explicitement.
+- Le smoke natif GUI V2 sans credentials ouvre Dashboard, Scanner, Valeurs
+  suivies, Positions, Historique/Strategy Lab, Diagnostics et Paramètres sans
+  erreur critique. La SQLite locale neuve passe `PRAGMA quick_check = ok` en
+  schéma 7.
+- R10 reste `implemented_pending_grouped_validation` et ses onze validations
+  humaines ne sont pas déclarées acquises. LIVE reste lecture seule, AUTO et les
+  mutations broker restent désactivés.
+
 ## Checkpoint de continuité — 2026-12-07
 
 - La branche de continuité est `docs/gui-v2-prd` ; le checkpoint R10 vérifié est
@@ -15,14 +41,14 @@
   restent désactivés.
 
 ## Dernière mise à jour
-- Date : 2026-12-07
+- Date : 2026-12-08
 - Auteur : Codex / humain
 
 ## Résumé court
 Application desktop PyQt5 existante, conservée et reprise sans reconstruction. SR Method 4.1 est installé et vérifié. R00–R07 et les lots GUI Paper sont terminés avec preuves locales. Une proposition validée peut ouvrir une position dans une session Paper strictement locale, avec vues Positions/Ordres/Journal, suivi du P&L estimé, resserrement manuel du stop et clôture locale explicite. Deux actions explicites permettent de sauvegarder ou restaurer le dernier checkpoint local append-only et contrôlé par checksum ; aucune base n'est ouverte au démarrage. Le ticket propose par défaut des distances relatives stop/objectif `4/12`, cohérentes avec le profil initial equity 1 000 EUR/risque 1 %/taille 1, avec un mode absolu alternatif ; le KO Barrière reste absolu et sa perte max initiale de 9 EUR est une hypothèse Paper à vérifier. Le test R07 DEMO borné a confirmé une ouverture CFD minimale, un resserrement de stop et une clôture avec zéro position finale. R05 dispose de frontières typées pour macro/news et IA ainsi que de sources automatisées Fed/BCE en lecture seule. Le probe GUI OpenAI a été validé humainement avec `gpt-6-luna`. Après ce probe, une action manuelle ou un consentement distinct de session peut envoyer au modèle jusqu'à 20 titres officiels autorisés, sous forme de preuves grises sans score, puis afficher une analyse consultative séparée dans le ruban. Le consentement périodique, désactivé et non persisté par défaut, déclenche au plus un appel toutes les 15 minutes et le résultat ne touche ni scanner, ni ticket, ni ordre. R08 dispose d'un gate AUTO default-deny, de métriques replay, d'un flux future-blind, d'un orchestrateur de signaux et de plans chronologiques/walk-forward liés à l'empreinte du dataset, purement hors ligne et sans chemin broker. La GUI V2 propose désormais DEMO ou LIVE en lecture seule et affiche partout le mode Simulation ; les contrats internes historiques restent nommés PAPER pour compatibilité. AUTO et toute exécution broker LIVE restent désactivés.
 
 ## Stack détectée
-- Python : 3.12.6 dans `.venv` projet (`pyproject.toml` exige >=3.11)
+- Python : 3.12.8 dans `.venv` projet (`pyproject.toml` exige >=3.11)
 - Layout : `src/trading_ig_assistant`
 - UI : PyQt5 + pyqtgraph
 - Tests : pytest
@@ -33,6 +59,11 @@ Application desktop PyQt5 existante, conservée et reprise sans reconstruction. 
   sont terminés localement, sans commit.
 
 ## Tranche active
+- R11-00 est terminé et le premier lot R11-01A est implémenté/testé : la frontière
+  de dataset du Strategy Lab lit la SQLite locale par intervalle UTC semi-ouvert,
+  en lots bornés, sans charger toute la base. La prochaine étape est R11-01B :
+  runner déterministe d'une stratégie existante sur ce dataset, avant la grille
+  bornée et le raccordement GUI.
 - Le périmètre d'implémentation demandé par le prompt consolidé R10 est désormais
   couvert jusqu'aux fondations R10-07 et dashboard prévues à ce stade. Les ordres
   conditionnels logiciels et les clôtures partielles sont inclus dans le checkpoint
@@ -459,7 +490,7 @@ pytest -q
   pour le Paper manuel.
 
 ## Notes d'environnement
-- Venv : `C:\Projects\TradingIG\.venv`
+- Venv : `E:\PLDesign\IG_trading\.venv`
 - OS : Windows
 - Dépendances natives : aucune nouvelle dépendance ajoutée
 - Matériel externe nécessaire : aucun pour la baseline hors ligne

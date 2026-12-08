@@ -54,6 +54,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `ui/chart_view.py` : graphique PyQtGraph réutilisé, avec surface, axes, chips et infobulles alignés sur le thème sombre; l'axe compact supprime les trous temporels sans fabriquer de bougies et utilise des corps larges avec libellés dédupliqués. Un vrai écart clôture→ouverture reste intact, est relié en pointillé ambré et son delta est explicité au survol. Environnement de données, EPIC source, base Bid/Mid/Ask, timeframe et dernier UTM sont affichés près du graphe pour empêcher une comparaison DEMO/LIVE ambiguë. Les lignes synthétiques Stop/Limit/KO ont été supprimées : seules la zone d'entrée, l'invalidation et la cible d'un signal projeté peuvent être superposées et désactivées individuellement.
 - `services/paper_session.py` : frontière locale Paper indépendante d'IG; `services/analytics_service.py` agrège PnL et statistiques uniquement sur clôtures attestées.
 - `services/scanner_runtime_batch_service.py` : scanner multi-marchés à bindings exacts.
+- `services/strategy_lab_dataset_service.py` : sélection SQLite locale par période UTC,
+  pagination et budget bornés, qualification warm-up/gaps et conversion déterministe en
+  `ReplayDataset` sans chemin broker.
 - `adapters/ig_rest.py` : mutations broker bloquées par `LiveTradingDisabledError`.
 
 ## Commandes critiques

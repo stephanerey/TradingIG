@@ -5,7 +5,6 @@
 ## Frontend route candidates
 
 ## Backend Python candidates
-- `.codex_artifacts/gui_v2/qa_r09_10.py`
 - `scripts/codex/audit_codex_pack.py`
 - `scripts/codex/audit_sr_project.py`
 - `scripts/codex/audit_sr_task_contracts.py`
@@ -66,6 +65,8 @@
 - `src/trading_ig_assistant/app/projections/paper_history.py`
 - `src/trading_ig_assistant/app/projections/paper_history_projection.py`
 - `src/trading_ig_assistant/app/projections/paper_ticket.py`
+- `src/trading_ig_assistant/app/projections/research_dashboard.py`
+- `src/trading_ig_assistant/app/projections/research_diagnostics.py`
 - `src/trading_ig_assistant/app/projections/scanner.py`
 - `src/trading_ig_assistant/app/projections/scanner_projection.py`
 - `src/trading_ig_assistant/app/qt_api_credentials_controller.py`
@@ -90,10 +91,12 @@
 - `src/trading_ig_assistant/domain/api_credentials.py`
 - `src/trading_ig_assistant/domain/automation.py`
 - `src/trading_ig_assistant/domain/context_sources.py`
+- `src/trading_ig_assistant/domain/historical_context.py`
 - `src/trading_ig_assistant/domain/instruments.py`
 - `src/trading_ig_assistant/domain/journal.py`
 - `src/trading_ig_assistant/domain/macro_context.py`
 - `src/trading_ig_assistant/domain/market_data.py`
+- `src/trading_ig_assistant/domain/market_history.py`
 - `src/trading_ig_assistant/domain/market_intelligence.py`
 - `src/trading_ig_assistant/domain/market_navigation.py`
 - `src/trading_ig_assistant/domain/markets.py`
@@ -101,10 +104,13 @@
 - `src/trading_ig_assistant/domain/pending_orders.py`
 - `src/trading_ig_assistant/domain/positions.py`
 - `src/trading_ig_assistant/domain/products.py`
+- `src/trading_ig_assistant/domain/proposal_lifecycle.py`
 - `src/trading_ig_assistant/domain/replay.py`
 - `src/trading_ig_assistant/domain/replay_validation.py`
+- `src/trading_ig_assistant/domain/research_experiment.py`
 - `src/trading_ig_assistant/domain/risk.py`
 - `src/trading_ig_assistant/domain/scanner_profiles.py`
+- `src/trading_ig_assistant/domain/strategy_research.py`
 - `src/trading_ig_assistant/domain/streaming.py`
 - `src/trading_ig_assistant/domain/supervised_demo.py`
 - `src/trading_ig_assistant/domain/tickets.py`
@@ -129,6 +135,8 @@
 - `src/trading_ig_assistant/services/candle_history_service.py`
 - `src/trading_ig_assistant/services/context_source_service.py`
 - `src/trading_ig_assistant/services/event_driven_strategy_service.py`
+- `src/trading_ig_assistant/services/historical_context_recorder.py`
+- `src/trading_ig_assistant/services/historical_context_replay_service.py`
 - `src/trading_ig_assistant/services/ig_connection_service.py`
 - `src/trading_ig_assistant/services/indicator_service.py`
 - `src/trading_ig_assistant/services/journal_service.py`
@@ -136,6 +144,7 @@
 - `src/trading_ig_assistant/services/macro_event_risk_service.py`
 - `src/trading_ig_assistant/services/macro_ribbon_service.py`
 - `src/trading_ig_assistant/services/market_data_service.py`
+- `src/trading_ig_assistant/services/market_history_research_service.py`
 - `src/trading_ig_assistant/services/market_intelligence_runtime.py`
 - `src/trading_ig_assistant/services/market_intelligence_scheduler.py`
 - `src/trading_ig_assistant/services/market_intelligence_service.py`
@@ -156,12 +165,16 @@
 - `src/trading_ig_assistant/services/pending_order_engine.py`
 - `src/trading_ig_assistant/services/product_context_projection_service.py`
 - `src/trading_ig_assistant/services/product_discovery_service.py`
+- `src/trading_ig_assistant/services/proposal_lifecycle_service.py`
 - `src/trading_ig_assistant/services/quote_candle_fallback_service.py`
 - `src/trading_ig_assistant/services/replay_feed_service.py`
 - `src/trading_ig_assistant/services/replay_metrics_service.py`
 - `src/trading_ig_assistant/services/replay_strategy_service.py`
 - `src/trading_ig_assistant/services/replay_validation_service.py`
+- `src/trading_ig_assistant/services/research_experiment_service.py`
+- `src/trading_ig_assistant/services/research_projection_service.py`
 - `src/trading_ig_assistant/services/research_quota_service.py`
+- `src/trading_ig_assistant/services/research_read_model_service.py`
 - `src/trading_ig_assistant/services/risk_engine.py`
 - `src/trading_ig_assistant/services/scanner_component_service.py`
 - `src/trading_ig_assistant/services/scanner_market_input_service.py`
@@ -170,8 +183,11 @@
 - `src/trading_ig_assistant/services/scanner_runtime_batch_service.py`
 - `src/trading_ig_assistant/services/setup_scoring_service.py`
 - `src/trading_ig_assistant/services/strategy_clock_service.py`
+- `src/trading_ig_assistant/services/strategy_lab_dataset_service.py`
 - `src/trading_ig_assistant/services/supervised_demo_gate.py`
+- `src/trading_ig_assistant/services/technical_research_journal.py`
 - `src/trading_ig_assistant/services/technical_strategy_service.py`
+- `src/trading_ig_assistant/services/technical_validation_export.py`
 - `src/trading_ig_assistant/services/ticket_builder.py`
 - `src/trading_ig_assistant/services/trade_manager.py`
 - `src/trading_ig_assistant/services/trading_economics_calendar_runtime.py`

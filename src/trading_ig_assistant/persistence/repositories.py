@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -193,6 +194,75 @@ class MarketCandleRepository:
             )
             for row in reversed(rows)
         )
+
+    def iter_range(
+        self,
+        scope: MarketCandleScope,
+        *,
+        starts_at_utc: datetime,
+        ends_at_utc: datetime,
+        batch_size: int = 1_000,
+        max_candles: int = 10_000,
+    ) -> Iterator[tuple[Candle, ...]]:
+        """Yield canonical closed candles in bounded chronological batches.
+
+        The requested interval is half-open: ``starts_at_utc`` is included and
+        ``ends_at_utc`` is excluded. Corrections remain append-only in SQLite;
+        only the latest correction for each timestamp is exposed.
+        """
+
+        _require_utc(starts_at_utc, "Candle range start")
+        _require_utc(ends_at_utc, "Candle range end")
+        if ends_at_utc <= starts_at_utc:
+            raise ValueError("Candle range end must follow its start.")
+        if batch_size <= 0 or max_candles <= 0:
+            raise ValueError("Candle range batch size and limit must be positive.")
+
+        emitted = 0
+        cursor: datetime | None = None
+        while emitted < max_candles:
+            limit = min(batch_size, max_candles - emitted)
+            cursor_clause = "" if cursor is None else "AND candle.timestamp_utc > ?"
+            parameters: tuple[object, ...] = (
+                *_market_candle_scope_values(scope),
+                _utc_text(starts_at_utc),
+                _utc_text(ends_at_utc),
+                *((_utc_text(cursor),) if cursor is not None else ()),
+                limit,
+            )
+            with self._store.connection() as connection:
+                rows = connection.execute(
+                    f"""
+                    SELECT timestamp_utc, open_value, high_value, low_value,
+                           close_value, volume_value
+                    FROM market_candles AS candle
+                    WHERE environment = ? AND account_ref = ? AND source_epic = ?
+                      AND price_basis = ? AND resolution_seconds = ?
+                      AND candle.timestamp_utc >= ? AND candle.timestamp_utc < ?
+                      {cursor_clause}
+                      AND correction_version = (
+                          SELECT MAX(revision.correction_version)
+                          FROM market_candles AS revision
+                          WHERE revision.environment = candle.environment
+                            AND revision.account_ref = candle.account_ref
+                            AND revision.source_epic = candle.source_epic
+                            AND revision.price_basis = candle.price_basis
+                            AND revision.resolution_seconds = candle.resolution_seconds
+                            AND revision.timestamp_utc = candle.timestamp_utc
+                      )
+                    ORDER BY candle.timestamp_utc ASC
+                    LIMIT ?
+                    """,
+                    parameters,
+                ).fetchall()
+            if not rows:
+                return
+            batch = tuple(_market_candle_from_row(row) for row in rows)
+            yield batch
+            emitted += len(batch)
+            cursor = batch[-1].timestamp
+            if len(batch) < limit:
+                return
 
     def scopes(
         self,
@@ -1060,6 +1130,17 @@ def _market_candle_values(candle: Candle) -> tuple[str, str, str, str, str | Non
         str(candle.low),
         str(candle.close),
         str(candle.volume) if candle.volume is not None else None,
+    )
+
+
+def _market_candle_from_row(row: sqlite3.Row) -> Candle:
+    return Candle(
+        timestamp=_datetime(row["timestamp_utc"]),
+        open=Decimal(str(row["open_value"])),
+        high=Decimal(str(row["high_value"])),
+        low=Decimal(str(row["low_value"])),
+        close=Decimal(str(row["close_value"])),
+        volume=(Decimal(str(row["volume_value"])) if row["volume_value"] is not None else None),
     )
 
 

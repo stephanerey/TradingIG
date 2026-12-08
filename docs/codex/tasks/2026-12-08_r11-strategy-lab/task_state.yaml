@@ -1,0 +1,32 @@
+task: r11-strategy-lab
+date: 2026-12-08
+status: in_progress
+method: SR-4.1
+branch: docs/gui-v2-prd
+base_commit: b536149015cd57ec078d9e0d8f3e7909020001f8
+objective: >-
+  Rebuild the isolated Windows environment, complete R11-00, and implement the
+  first bounded offline R11-01 lot without broker mutation or future leakage.
+scope:
+  environment_setup: true
+  r11_00_audit: true
+  r11_01_first_lot: true
+  sqlite: local_additive_only
+safety:
+  real_orders: disabled
+  automatic_trading: disabled
+  paid_ai_calls: disabled
+  secrets_in_repository: forbidden
+evidence:
+  baseline: docs/codex/tasks/2026-12-08_r11-strategy-lab/verification.md
+  coverage: docs/codex/tasks/2026-12-08_r11-strategy-lab/coverage_matrix.md
+changed_files:
+  - src/trading_ig_assistant/persistence/repositories.py
+  - src/trading_ig_assistant/services/market_history_research_service.py
+  - src/trading_ig_assistant/services/strategy_lab_dataset_service.py
+  - tests/unit/test_strategy_lab_dataset_service.py
+  - docs/CURRENT_STATE.md
+  - docs/codex/CODEBASE_MAP.md
+  - docs/codex/CODEBASE_MAP.generated.md
+final_verification: docs/codex/tasks/2026-12-08_r11-strategy-lab/verification.md
+next_action: implement_r11_01b_deterministic_strategy_runner
