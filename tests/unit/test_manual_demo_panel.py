@@ -60,7 +60,7 @@ def _active_account(environment: IGEnvironment) -> ActiveIGConnection:
     return ActiveIGConnection(environment, account.account_id, [account], adapter)
 
 
-def _verified_position(stop: str) -> DemoPosition:
+def _verified_position(stop: str, limit: Decimal | None = None) -> DemoPosition:
     return DemoPosition(
         deal_id="private-broker-deal",
         deal_reference="private-broker-reference",
@@ -70,7 +70,7 @@ def _verified_position(stop: str) -> DemoPosition:
         currency="EUR",
         level=Decimal("125"),
         stop_level=Decimal(stop),
-        limit_level=None,
+        limit_level=limit,
         controlled_risk=False,
         trailing=False,
         instrument_type="INDICES",
@@ -96,11 +96,14 @@ class _Execution:
         self.pending = False
         return True
 
-    def prepare_open(self, epic, side, size, distance):
+    def prepare_open(self, epic, side, size, distance, *, limit_distance=""):
+        limit = Decimal(limit_distance) if limit_distance else None
         return ManualDemoTicket(
             "opaque-open", DemoAction.OPEN, "demo-ref", epic, OrderDirection(side),
             Decimal(size), datetime.now(UTC), stop_distance=Decimal(distance),
             quote_price=Decimal("125"), estimated_loss=Decimal("7.50"), budget=Decimal("10"),
+            limit_distance=limit,
+            estimated_target_gain=Decimal(size) * limit if limit is not None else None,
         )
 
     def prepare_stop(self, position_id, stop_level):
@@ -126,9 +129,11 @@ class _Execution:
             self.pending = True
             raise ManualDemoError("uncertain")
         if ticket.action == DemoAction.OPEN:
-            self.current = (_verified_position("110"),)
+            limit = Decimal("125") + ticket.limit_distance if ticket.limit_distance else None
+            self.current = (_verified_position("110", limit),)
         elif ticket.action == DemoAction.STOP:
-            self.current = (_verified_position(str(ticket.stop_level)),)
+            limit = self.current[0].limit_level
+            self.current = (_verified_position(str(ticket.stop_level), limit),)
         else:
             self.current = ()
         return self.current
@@ -198,12 +203,18 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     panel.direction.setCurrentIndex(0)
     panel.quantity.setText("0.5")
     panel.stop_distance.setText("15")
+    panel.limit_distance.setText("25")
     panel.prepare_open.click()
     _wait_until_idle(controller)
 
     assert panel.positions.rowCount() == 1
     assert execution.submissions[0][0].action == DemoAction.OPEN
-    assert "Estimated loss at the stop 7.50 EUR" in seen[0][1]
+    assert execution.submissions[0][0].limit_distance == Decimal("25")
+    assert "Take-profit limit distance 25 points" in seen[0][1]
+    assert "Indicative gross gain at the limit 12.5 EUR" in seen[0][1]
+    assert panel.positions.horizontalHeaderItem(5).text() == "Limit"
+    assert panel.positions.item(0, 5).text() == "150"
+    assert "Estimated loss including spread and slippage 7.50 EUR" in seen[0][1]
     assert "Available risk limit 10 EUR" in seen[0][1]
     assert "private-account-id" not in seen[0][1]
     assert panel._rows[0].position_id != "private-broker-deal"
@@ -214,6 +225,7 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     panel.prepare_stop.click()
     _wait_until_idle(controller)
     assert panel.positions.item(0, 4).text() == "115"
+    assert panel.positions.item(0, 5).text() == "150"
     assert "Current stop 110" in seen[1][1]
     assert "New stop 115" in seen[1][1]
     assert "private-broker-deal" not in seen[1][1]
@@ -241,8 +253,10 @@ def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(i
     panel.prepare_open.click()
     _wait_until_idle(controller)
     assert execution.submissions[0][0].direction == OrderDirection.SELL
+    assert execution.submissions[0][0].limit_distance is None
     assert panel.reconcile.isEnabled()
     assert not panel.arm_openings.isEnabled()
+    assert not panel.limit_distance.isEnabled()
     assert not panel.arm_openings.isChecked()
     panel.refresh.click()
     _wait_until_idle(controller)
@@ -325,7 +339,13 @@ def test_openings_require_context_explicit_arming_and_valid_inputs(panel):
     assert not panel.prepare_open.isEnabled()
     panel.stop_distance.setText("4.25")
     panel.prepare_open.click()
-    assert opens == [("FIXTURE.SECOND.IP", "SELL", "0.5", "4.25")]
+    assert opens == [("FIXTURE.SECOND.IP", "SELL", "0.5", "4.25", "")]
+    for invalid in ("0", "NaN", "-12"):
+        panel.limit_distance.setText(invalid)
+        assert not panel.prepare_open.isEnabled()
+    panel.limit_distance.setText("12,5")
+    panel.prepare_open.click()
+    assert opens[-1] == ("FIXTURE.SECOND.IP", "SELL", "0.5", "4.25", "12.5")
 
     panel.set_openings_blocked(True)
     assert not panel.arm_openings.isChecked()
@@ -334,6 +354,7 @@ def test_openings_require_context_explicit_arming_and_valid_inputs(panel):
     assert panel.product.count() == 1
     assert panel.direction.currentIndex() == -1
     assert panel.stop_distance.text() == ""
+    assert panel.limit_distance.text() == ""
 
 
 def test_positions_only_submit_preparation_and_preserve_protection(panel):
@@ -378,6 +399,40 @@ def test_positions_only_submit_preparation_and_preserve_protection(panel):
     assert not panel.reconcile.isEnabled()
     panel.set_context(None)
     assert panel.positions.rowCount() == 0
+
+
+def test_indicative_estimates_recalculate_and_require_pilot_instrument(panel):
+    panel.set_context(DEMO_SCOPE)
+    panel.set_candidates(((PILOT_EPIC, "France 40"), ("FIXTURE.OTHER.IP", "Autre")))
+    panel.arm_openings.click()
+    panel.product.setCurrentIndex(1)
+    panel.quantity.setText("0,5")
+    panel.stop_distance.setText("15")
+    assert panel.stop_estimate.text() == "Perte indicative au stop -7,50 EUR"
+    assert panel.limit_estimate.text() == "Gain brut indicatif —"
+
+    panel.limit_distance.setText("25")
+    panel.stop_distance.setText("20,5")
+    assert panel.stop_estimate.text() == "Perte indicative au stop -10,25 EUR"
+    assert panel.limit_estimate.text() == "Gain brut indicatif +12,50 EUR"
+
+    panel.quantity.setText("1")
+    assert panel.stop_estimate.text().endswith("—")
+    assert panel.limit_estimate.text().endswith("—")
+    panel.quantity.setText("0,50")
+    panel.stop_distance.clear()
+    assert panel.stop_estimate.text().endswith("—")
+    assert panel.limit_estimate.text().endswith("+12,50 EUR")
+    panel.limit_distance.setText("NaN")
+    assert panel.limit_estimate.text().endswith("—")
+
+    panel.limit_distance.setText("25")
+    panel.product.setCurrentIndex(2)
+    assert panel.limit_estimate.text().endswith("—")
+    panel.product.setCurrentIndex(1)
+    assert panel.limit_estimate.text().endswith("+12,50 EUR")
+    panel.set_context(None)
+    assert panel.limit_estimate.text().endswith("—")
 
 
 @pytest.mark.parametrize("answer", [QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes])

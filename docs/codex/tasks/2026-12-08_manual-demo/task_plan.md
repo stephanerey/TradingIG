@@ -17,3 +17,15 @@ Routes `EXECUTE_LOT`, `DIAGNOSE`, `VERIFY` et `CLOSEOUT`. Guides `aurora-lot-run
 - [ ] Validation humaine BUY et SELL sur le compte IG DEMO.
 
 Les clés locales et la validation opérateur sur le compte DEMO sont hors des manipulations de développement. La validation humaine reste en attente avant de considérer le parcours courtier comme vérifié.
+
+## Complément du ticket CFD — limite de prise de bénéfice
+
+Correction demandée après lecture du ticket dans la GUI V2. Réutiliser les
+règles de distance IG et ajouter une limite facultative en points au ticket,
+à la confirmation, à l’ordre et à la relecture. Le KO appartient au produit
+Barrière et exige sa propre qualification, comme prévu au plan validé.
+
+- [x] Relier la limite facultative de la saisie au transport DEMO et à la relecture.
+- [x] Afficher en cours de saisie la perte au stop et le gain à la limite en EUR. Réutiliser la valeur du point qualifiée et afficher séparément le risque retenu à la confirmation.
+- [x] Vérifier BUY, SELL, limite absente, limite invalide, stop modifié et reprise.
+- [x] Contrôler le rendu Qt et enregistrer les résultats.

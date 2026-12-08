@@ -6,6 +6,10 @@
   Le pilote couvre BUY, SELL, le resserrement d’un stop fixe et la clôture
   intégrale du France 40 au comptant (`IX.D.CAC.IMF.IP`, taille `0,5`). Les
   ouvertures sont bloquées au démarrage et après changement de compte.
+- Le ticket affiche pendant la saisie la perte au stop et le gain possible à
+  la limite, en EUR avant coûts. La limite facultative accompagne le stop à
+  l’ouverture. Son niveau est vérifié puis affiché dans les positions, et un
+  resserrement du stop le préserve. Le KO relève du produit Barrière.
 - Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
   cotation exacte, les règles du contrat, l’exposition et le risque sont
   contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation

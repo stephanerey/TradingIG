@@ -115,6 +115,7 @@ class DemoConfirmation:
     stop_level: Decimal | None
     affected_deals: tuple[tuple[str, str], ...] = field(repr=False)
     reason: str | None = field(default=None, repr=False)
+    limit_level: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +271,7 @@ class IGManualDemoAdapter:
         size: Decimal,
         stop_distance: Decimal,
         deal_reference: str,
+        limit_distance: Decimal | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> str:
         _require_pilot_instrument(epic, expiry, currency)
@@ -292,6 +294,8 @@ class IGManualDemoAdapter:
             "timeInForce": "FILL_OR_KILL",
             "trailingStop": False,
         }
+        if limit_distance is not None:
+            body["limitDistance"] = _outbound_decimal(limit_distance)
         ack = self._mutation(
             "POST", "/positions/otc", version="2", body=body, before_send=before_send
         )
@@ -572,6 +576,7 @@ def _parse_confirmation(body: dict[str, Any], reference: str) -> DemoConfirmatio
         stop_level=_optional_positive(body.get("stopLevel")),
         affected_deals=tuple(affected),
         reason=_optional_string(body.get("reason")),
+        limit_level=_optional_positive(body.get("limitLevel")),
     )
 
 

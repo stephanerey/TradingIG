@@ -3,7 +3,7 @@ task_id: "2026-12-08_manual-demo"
 status: user_testing
 objective: "Livrer le pilote d’ordres manuels IG DEMO dans la GUI V2."
 scope:
-  allowed: ["BUY, SELL, resserrement du stop et clôture intégrale sur France 40 CFD EUR"]
+  allowed: ["BUY et SELL avec stop et limite facultative, estimations à la saisie, resserrement du stop et clôture intégrale sur France 40 CFD EUR"]
   excluded: ["ordres LIVE", "AUTO", "ordres natifs en attente", "Barrières et Options"]
 requirements: ["SR Method 4.1", "confirmation humaine par opération", "validation hors ligne"]
 decisions: ["decisions.md"]

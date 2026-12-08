@@ -163,6 +163,22 @@ def test_open_uses_exact_demo_v2_payload_and_attested_account(direction):
     }
 
 
+@pytest.mark.parametrize("direction", list(OrderDirection))
+def test_open_attaches_take_profit_as_limit_distance_to_market_order(direction):
+    adapter, http = _adapter(_server_session(), {"dealReference": REFERENCE})
+
+    assert _open(adapter, direction=direction, limit_distance=Decimal("12.75")) == REFERENCE
+
+    _, _, _, body = http.calls[-1]
+    assert body["limitDistance"] == 12.75
+    assert body["direction"] == direction.value
+    assert body["stopDistance"] == 6.25
+    assert body["forceOpen"] is True
+    assert body["orderType"] == "MARKET"
+    assert "limitLevel" not in body
+    assert "level" not in body
+
+
 def test_rejects_live_unexpected_endpoint_and_account_without_http():
     class UnexpectedEndpoint(IGRestAdapter):
         @property
@@ -241,6 +257,10 @@ def test_transport_distinguishes_preflight_and_post_submission_errors():
         {"size": Decimal("NaN")},
         {"stop_distance": Decimal("1.234567890123456789")},
         {"stop_distance": Decimal(0)},
+        {"limit_distance": Decimal("NaN")},
+        {"limit_distance": Decimal("0")},
+        {"limit_distance": Decimal("-6")},
+        {"limit_distance": Decimal("1.234567890123456789")},
     ],
 )
 def test_open_rejects_out_of_scope_or_inexact_values_without_http(changes):
@@ -393,10 +413,31 @@ def test_confirms_exact_reference_and_exposes_position_readback_without_raw_repr
 
     result = adapter.confirmation(REFERENCE)
     assert result.affected_deals == ((DEAL, "FULLY_CLOSED"),)
+    assert result.limit_level is None
     assert adapter.positions() == ()
     assert all(value not in repr(result) for value in (DEAL, REFERENCE, "CLOSE-REF"))
     assert http.calls[0][1] == f"{IG_DEMO_BASE_URL}/confirms/{REFERENCE}"
     with pytest.raises(DemoProtocolError, match="reference"):
+        adapter.confirmation(REFERENCE)
+
+
+def test_confirmation_preserves_exact_take_profit_level_and_rejects_invalid_level():
+    confirmation = {
+        "dealReference": REFERENCE,
+        "dealId": DEAL,
+        "dealStatus": "ACCEPTED",
+        "status": "OPEN",
+        "level": Decimal("8171.25"),
+        "stopLevel": Decimal("8165"),
+        "limitLevel": Decimal("8184.00"),
+        "affectedDeals": [{"dealId": DEAL, "status": "OPENED"}],
+    }
+    adapter, _ = _adapter(confirmation, confirmation | {"limitLevel": 0})
+
+    result = adapter.confirmation(REFERENCE)
+    assert result.limit_level == Decimal("8184.00")
+    assert result.stop_level == Decimal("8165")
+    with pytest.raises(DemoProtocolError, match="non-positive"):
         adapter.confirmation(REFERENCE)
 
 

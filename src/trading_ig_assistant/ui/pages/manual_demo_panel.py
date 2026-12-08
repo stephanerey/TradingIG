@@ -7,17 +7,19 @@ from decimal import Decimal
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.app.qt_manual_demo_controller import (
     ManualDemoConfirmation,
     ManualDemoPositionRow,
 )
+from trading_ig_assistant.services.manual_demo_execution import preview_pilot_cfd_amount
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 
 
 class ManualDemoPanel(QtWidgets.QWidget):
     """Collect explicit user intentions without creating or changing an order."""
 
-    open_prepare_requested = QtCore.pyqtSignal(str, str, str, str)
+    open_prepare_requested = QtCore.pyqtSignal(str, str, str, str, str)
     stop_prepare_requested = QtCore.pyqtSignal(str, str)
     close_prepare_requested = QtCore.pyqtSignal(str)
     confirmation_requested = QtCore.pyqtSignal(str)
@@ -61,33 +63,43 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self.quantity.textChanged.connect(self._sync_controls)
         self.stop_distance = QtWidgets.QLineEdit()
         self.stop_distance.textChanged.connect(self._sync_controls)
+        self.limit_distance = QtWidgets.QLineEdit()
+        self.limit_distance.textChanged.connect(self._sync_controls)
         self._product_label = QtWidgets.QLabel()
         self._direction_label = QtWidgets.QLabel()
         self._quantity_label = QtWidgets.QLabel()
         self._stop_distance_label = QtWidgets.QLabel()
-        for label, field in (
-            (self._product_label, self.product),
-            (self._direction_label, self.direction),
-            (self._quantity_label, self.quantity),
-            (self._stop_distance_label, self.stop_distance),
-        ):
-            label.setBuddy(field)
-        entry.addWidget(self._product_label, 0, 0, 1, 3)
-        entry.addWidget(self.product, 1, 0, 1, 3)
+        self._limit_distance_label = QtWidgets.QLabel()
+        self._knockout_note = QtWidgets.QLabel()
+        self._knockout_note.setWordWrap(True)
+        self._knockout_note.setProperty("role", "secondary")
+        self.stop_estimate = QtWidgets.QLabel()
+        self.limit_estimate = QtWidgets.QLabel()
+        for estimate in (self.stop_estimate, self.limit_estimate):
+            estimate.setWordWrap(True)
+            estimate.setProperty("role", "secondary")
+        self._product_label.setBuddy(self.product)
+        entry.addWidget(self._product_label, 0, 0, 1, 4)
+        entry.addWidget(self.product, 1, 0, 1, 4)
+        entry.addWidget(self._knockout_note, 2, 0, 1, 4)
         for column, (label, field) in enumerate((
             (self._direction_label, self.direction),
             (self._quantity_label, self.quantity),
             (self._stop_distance_label, self.stop_distance),
+            (self._limit_distance_label, self.limit_distance),
         )):
-            entry.addWidget(label, 2, column)
-            entry.addWidget(field, 3, column)
+            label.setBuddy(field)
+            entry.addWidget(label, 3, column)
+            entry.addWidget(field, 4, column)
             entry.setColumnStretch(column, 1)
+        entry.addWidget(self.stop_estimate, 5, 2)
+        entry.addWidget(self.limit_estimate, 5, 3)
         self.arm_openings = QtWidgets.QCheckBox()
         self.arm_openings.toggled.connect(self._toggle_openings)
-        entry.addWidget(self.arm_openings, 4, 0, 1, 2)
+        entry.addWidget(self.arm_openings, 6, 0, 1, 3)
         self.prepare_open = QtWidgets.QPushButton()
         self.prepare_open.clicked.connect(self._prepare_open)
-        entry.addWidget(self.prepare_open, 4, 2)
+        entry.addWidget(self.prepare_open, 6, 3)
         layout.addWidget(self.entry_group)
 
         controls = QtWidgets.QHBoxLayout()
@@ -101,7 +113,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
         controls.addWidget(self.reconcile)
         layout.addLayout(controls)
 
-        self.positions = QtWidgets.QTableWidget(0, 6)
+        self.positions = QtWidgets.QTableWidget(0, 7)
         self.positions.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.positions.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.positions.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
@@ -144,6 +156,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self.direction.setCurrentIndex(-1)
         self.quantity.clear()
         self.stop_distance.clear()
+        self.limit_distance.clear()
         self.stop_level.clear()
         self.set_openings_blocked(True)
         self.set_status_key("manual_demo.ready" if scope else "manual_demo.unavailable")
@@ -174,6 +187,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
                     str(row.size),
                     str(row.entry_level),
                     str(row.stop_level) if row.stop_level is not None else "—",
+                    str(row.limit_level) if row.limit_level is not None else "—",
                     row.currency,
                 )
                 for column, value in enumerate(values):
@@ -225,9 +239,11 @@ class ManualDemoPanel(QtWidgets.QWidget):
             ("size", ticket.size),
             ("quote", ticket.quote_price),
             ("stop_distance", ticket.stop_distance),
+            ("limit_distance", ticket.limit_distance),
             ("previous_stop", ticket.previous_stop_level),
             ("stop_level", ticket.stop_level),
             ("loss", ticket.estimated_loss),
+            ("gain", ticket.estimated_target_gain),
             ("budget", ticket.budget),
         ):
             if value is not None:
@@ -241,6 +257,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
             self.confirmation_cancelled.emit(ticket_id)
             return
         dialog = QtWidgets.QMessageBox(self)
+        dialog.setObjectName("ManualDemoConfirmation")
         dialog.setIcon(QtWidgets.QMessageBox.Question)
         dialog.setWindowTitle(self._language.text("manual_demo.confirm_title"))
         dialog.setTextFormat(QtCore.Qt.PlainText)
@@ -290,6 +307,8 @@ class ManualDemoPanel(QtWidgets.QWidget):
             "direction": self._direction_label,
             "quantity": self._quantity_label,
             "stop_distance": self._stop_distance_label,
+            "limit_distance": self._limit_distance_label,
+            "knockout_note": self._knockout_note,
             "arm_openings": self.arm_openings,
             "prepare_open": self.prepare_open,
             "positions": self._positions_label,
@@ -309,9 +328,12 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self.direction.setItemText(0, text("manual_demo.buy"))
         self.direction.setItemText(1, text("manual_demo.sell"))
         self.direction.setPlaceholderText(text("manual_demo.direction_prompt"))
+        self.limit_distance.setPlaceholderText(text("manual_demo.limit_placeholder"))
+        for estimate in (self.stop_estimate, self.limit_estimate):
+            estimate.setToolTip(text("manual_demo.estimate_tooltip"))
         self.positions.setHorizontalHeaderLabels([
             text(f"manual_demo.{column}")
-            for column in ("epic", "direction", "size", "entry_level", "stop", "currency")
+            for column in ("epic", "direction", "size", "entry_level", "stop", "limit", "currency")
         ])
         self.set_positions(self._rows)
         if self._status_key is not None:
@@ -342,15 +364,20 @@ class ManualDemoPanel(QtWidgets.QWidget):
         allowed = self._can_mutate()
         can_open = allowed and not self._openings_blocked
         self.arm_openings.setEnabled(allowed)
-        for field in (self.product, self.direction, self.quantity, self.stop_distance):
+        for field in (
+            self.product, self.direction, self.quantity, self.stop_distance, self.limit_distance
+        ):
             field.setEnabled(can_open)
+        limit = self.limit_distance.text().strip()
         self.prepare_open.setEnabled(
             can_open
             and bool(self.product.currentData())
             and bool(self.direction.currentData())
             and _positive_input(self.quantity.text()) is not None
             and _positive_input(self.stop_distance.text()) is not None
+            and (not limit or _positive_input(limit) is not None)
         )
+        self._sync_estimates()
         selected = self._selected_position()
         can_manage = allowed and selected is not None and selected.manageable
         can_tighten = can_manage and selected.stop_editable
@@ -361,6 +388,20 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self.prepare_close.setEnabled(can_manage)
         self.refresh.setEnabled(ready)
         self.reconcile.setEnabled(ready and self._reconciliation_required)
+
+    def _sync_estimates(self) -> None:
+        eligible = bool(self._scope) and self.product.currentData() == PILOT_EPIC
+        size = self.quantity.text() if eligible else ""
+        decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
+        for field, estimate, kind, sign in (
+            (self.stop_distance, self.stop_estimate, "stop", -1),
+            (self.limit_distance, self.limit_estimate, "limit", 1),
+        ):
+            amount = preview_pilot_cfd_amount(size, field.text()) if eligible else None
+            value = "—" if amount is None else f"{sign * amount:+.2f} EUR".replace(
+                ".", decimal_point
+            )
+            estimate.setText(self._language.text(f"manual_demo.{kind}_estimate").format(value=value))
 
     def _toggle_openings(self, armed: bool) -> None:
         if not self._can_mutate():
@@ -375,9 +416,11 @@ class ManualDemoPanel(QtWidgets.QWidget):
             return
         size = _positive_input(self.quantity.text())
         stop = _positive_input(self.stop_distance.text())
-        if size is not None and stop is not None:
+        limit = self.limit_distance.text().strip()
+        limit_distance = _positive_input(limit) if limit else ""
+        if size is not None and stop is not None and limit_distance is not None:
             self.open_prepare_requested.emit(
-                self.product.currentData(), self.direction.currentData(), size, stop
+                self.product.currentData(), self.direction.currentData(), size, stop, limit_distance
             )
 
     def _prepare_stop(self) -> None:

@@ -3,6 +3,18 @@ QMainWindow, QWidget#AppShell {
     color: @TEXT_PRIMARY@;
 }
 
+QMessageBox#ManualDemoConfirmation {
+    background: @SURFACE_1@;
+}
+
+QMessageBox#ManualDemoConfirmation QLabel {
+    color: @TEXT_PRIMARY@;
+}
+
+QMessageBox#ManualDemoConfirmation QPushButton:default {
+    border-color: @ACCENT_BLUE@;
+}
+
 QWidget#NavSidebar {
     background: @BACKGROUND_SIDEBAR@;
     border-right: 1px solid @BORDER_DEFAULT@;

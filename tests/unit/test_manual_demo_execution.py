@@ -30,6 +30,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     DemoQuote,
     ManualDemoError,
     ManualDemoExecution,
+    preview_pilot_cfd_amount,
 )
 
 EPIC = "IX.D.CAC.IMF.IP"
@@ -63,6 +64,7 @@ class FakeDemoBroker:
         self.reject_open = False
         self.confirmation_available = True
         self.open_stop_override: Decimal | None = None
+        self.open_fill_level: Decimal | None = None
         self.leave_position_on_close = False
         self.working_orders = False
         self.other_accounts: tuple[Account, ...] = ()
@@ -143,10 +145,11 @@ class FakeDemoBroker:
         stop_distance: Decimal,
         deal_reference: str,
         before_send: Callable[[], None] | None = None,
+        limit_distance: Decimal | None = None,
     ) -> str:
         assert (epic, expiry, currency) == (EPIC, "-", "EUR")
         self._run_before_send(before_send)
-        self._record_write("open", direction.value, size, stop_distance)
+        self._record_write("open", direction.value, size, stop_distance, limit_distance)
         if self.reject_open:
             self.confirmations[deal_reference] = DemoConfirmation(
                 deal_reference=deal_reference,
@@ -161,10 +164,12 @@ class FakeDemoBroker:
                 affected_deals=(),
             )
             return deal_reference
-        if direction is OrderDirection.BUY:
-            entry, stop = OFFER, OFFER - stop_distance
-        else:
-            entry, stop = BID, BID + stop_distance
+        buy = direction is OrderDirection.BUY
+        entry = self.open_fill_level or (OFFER if buy else BID)
+        stop = entry - stop_distance if buy else entry + stop_distance
+        limit = None
+        if limit_distance is not None:
+            limit = entry + limit_distance if buy else entry - limit_distance
         position = DemoPosition(
             deal_id="POSITION-1",
             deal_reference=deal_reference,
@@ -174,7 +179,7 @@ class FakeDemoBroker:
             currency=currency,
             level=entry,
             stop_level=self.open_stop_override or stop,
-            limit_level=None,
+            limit_level=limit,
             controlled_risk=False,
             trailing=False,
             instrument_type="INDICES",
@@ -253,6 +258,7 @@ class FakeDemoBroker:
             level=position.level,
             stop_level=position.stop_level,
             affected_deals=((position.deal_id, affected_status),),
+            limit_level=position.limit_level,
         )
 
 
@@ -320,10 +326,13 @@ def test_demo_open_stop_and_close_lifecycle(
     assert opened.quote_price == entry_level
     assert opened.estimated_loss == Decimal("4")
     assert opened.budget == Decimal("10")
+    assert opened.limit_distance is None
+    assert opened.estimated_target_gain is None
 
     execution.submit(opened, openings_blocked=False)
     (position,) = execution.positions()
     assert position.stop_level == Decimal(existing_stop)
+    assert position.limit_level is None
     assert position.direction == side
     assert position.size == SIZE
 
@@ -336,11 +345,115 @@ def test_demo_open_stop_and_close_lifecycle(
     assert execution.positions() == ()
     assert not execution.reconciliation_required()
     assert broker.writes == [
-        ("open", side, SIZE, Decimal("6")),
+        ("open", side, SIZE, Decimal("6"), None),
         ("stop", position.deal_id, Decimal(tightened_stop)),
         ("close", position.deal_id, closing_side, SIZE),
     ]
     assert len(state.journal.list_events()) >= 6
+
+
+@pytest.mark.parametrize(
+    ("side", "fill", "expected_limit", "tightened_stop"),
+    [("BUY", "8000.75", "8010.85", "7995.5"), ("SELL", "8000.25", "7990.15", "8005.5")],
+)
+def test_limit_is_relative_to_actual_fill_and_preserved_on_stop_update(
+    setup_execution: ExecutionHarness,
+    side: str,
+    fill: str,
+    expected_limit: str,
+    tightened_stop: str,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    broker.open_fill_level = Decimal(fill)
+    ticket = execution.prepare_open(EPIC, side, str(SIZE), "6", "10,1")
+
+    assert ticket.limit_distance == Decimal("10.1")
+    assert ticket.estimated_loss == Decimal("4")
+    assert ticket.estimated_target_gain == Decimal("5.05")
+    assert broker.writes == []
+
+    (position,) = execution.submit(ticket, openings_blocked=False)
+    assert position.level == Decimal(fill)
+    assert position.level != ticket.quote_price
+    assert position.limit_level == Decimal(expected_limit)
+    assert broker.writes == [("open", side, SIZE, Decimal("6"), Decimal("10.1"))]
+
+    edit = execution.prepare_stop(position.deal_id, tightened_stop)
+    (modified,) = execution.submit(edit, openings_blocked=True)
+    assert modified.stop_level == Decimal(tightened_stop)
+    assert modified.limit_level == Decimal(expected_limit)
+
+
+@pytest.mark.parametrize(
+    ("size", "distance", "expected"),
+    [
+        ("0.5", "6", Decimal(3)),
+        ("0,5", "10,1", Decimal("5.05")),
+        ("0.5", "", None),
+        ("0.5", "NaN", None),
+        ("0.5", "0", None),
+        ("0.1", "10", None),
+        ("", "10", None),
+    ],
+)
+def test_pilot_cfd_nominal_amount_uses_size_and_point_value(
+    size: str, distance: str, expected: Decimal | None
+) -> None:
+    assert preview_pilot_cfd_amount(size, distance) == expected
+
+
+@pytest.mark.parametrize("limit", ["NaN", "0", "-10", "3.99", "75.01", "6.001"])
+def test_invalid_limit_distance_never_reaches_broker(
+    setup_execution: ExecutionHarness, limit: str
+) -> None:
+    state = setup_execution
+
+    with pytest.raises(ManualDemoError) as invalid:
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6", limit)
+
+    assert invalid.value.code == "invalid_input"
+    assert state.broker.writes == []
+    assert state.journal.list_events() == ()
+
+
+def test_limit_distance_is_checked_with_quote_after_final_account_attestation(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    broker.instrument = replace(
+        broker.instrument, max_stop=DemoDistance(Decimal("0.1"), "PERCENTAGE")
+    )
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", "8")
+
+    def move_fresh_quote_after_attestation() -> None:
+        state.clock.bid = BID - Decimal("0.5")
+        state.clock.offer = OFFER - Decimal("0.5")
+
+    broker.after_session_attestation = move_fresh_quote_after_attestation
+    with pytest.raises(ManualDemoError) as invalid:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert invalid.value.code == "changed"
+    assert broker.writes == []
+    assert not state.reopen().reconciliation_required()
+    assert state.journal.list_events()[-1].event_type == "ig_demo_cancelled"
+
+
+def test_short_limit_distance_cannot_imply_a_nonpositive_price(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.broker.instrument = replace(
+        state.broker.instrument, max_stop=DemoDistance(Decimal("10000"), "POINTS")
+    )
+
+    with pytest.raises(ManualDemoError) as invalid:
+        state.execution.prepare_open(EPIC, "SELL", str(SIZE), "6", str(BID))
+
+    assert invalid.value.code == "invalid_input"
+    assert state.broker.writes == []
 
 
 @pytest.mark.parametrize(
@@ -618,12 +731,25 @@ def test_explicit_rejection_releases_reservation_and_does_not_retry(
     assert [write[0] for write in state.broker.writes] == ["open"]
 
 
+@pytest.mark.parametrize("limit", ["", "10.5"], ids=["legacy-without-limit-key", "with-limit"])
 def test_timed_out_open_is_durable_and_later_reconciles_without_resending(
     setup_execution: ExecutionHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
 ) -> None:
     state = setup_execution
     execution, broker = state.execution, state.broker
-    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    if limit == "":
+        reserve = state.journal.reserve_manual_demo_event
+
+        def reserve_legacy(event: JournalEvent) -> bool:
+            payload = event.payload.copy()
+            payload.pop("limit_distance", None)
+            return reserve(replace(event, payload=payload))
+
+        monkeypatch.setattr(state.journal, "reserve_manual_demo_event", reserve_legacy)
+
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", limit)
     broker.timeout_after_write = True
     broker.confirmation_available = False
 
@@ -631,6 +757,11 @@ def test_timed_out_open_is_durable_and_later_reconciles_without_resending(
         execution.submit(ticket, openings_blocked=False)
     assert timeout.value.code == "uncertain"
     assert execution.reconciliation_required()
+    (start_event,) = state.journal.list_events()
+    if limit:
+        assert start_event.payload["limit_distance"] == limit
+    else:
+        assert "limit_distance" not in start_event.payload
 
     restarted = state.reopen()
     assert restarted.reconciliation_required()
@@ -643,6 +774,70 @@ def test_timed_out_open_is_durable_and_later_reconciles_without_resending(
     assert restarted.reconcile()
     assert not state.reopen().reconciliation_required()
     assert [write[0] for write in broker.writes] == ["open"]
+    (position,) = restarted.positions()
+    assert position.limit_level == (OFFER + Decimal(limit) if limit else None)
+
+
+@pytest.mark.parametrize("source", ["confirmation", "position", "missing_position_limit"])
+def test_open_with_conflicting_limit_stays_unresolved_until_both_views_match(
+    setup_execution: ExecutionHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", "10.5")
+    acknowledge = broker._acknowledge
+    expected_limit = OFFER + Decimal("10.5")
+
+    def conflicting_after_write(reference: str) -> str:
+        confirmation = broker.confirmations[reference]
+        assert confirmation.deal_id is not None
+        if source == "confirmation":
+            broker.confirmations[reference] = replace(
+                confirmation, limit_level=expected_limit + Decimal(1)
+            )
+        else:
+            position = broker.open_positions[confirmation.deal_id]
+            wrong_limit = (
+                None if source == "missing_position_limit" else expected_limit - Decimal(1)
+            )
+            broker.open_positions[confirmation.deal_id] = replace(position, limit_level=wrong_limit)
+        return acknowledge(reference)
+
+    monkeypatch.setattr(broker, "_acknowledge", conflicting_after_write)
+    with pytest.raises(ManualDemoError) as uncertain:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert uncertain.value.code == "uncertain"
+    restarted = state.reopen()
+    assert restarted.reconciliation_required()
+    assert not restarted.reconcile()
+
+    confirmation = broker.confirmations[ticket.ticket_id]
+    broker.confirmations[ticket.ticket_id] = replace(confirmation, limit_level=expected_limit)
+    (position,) = broker.positions()
+    broker.open_positions[position.deal_id] = replace(position, limit_level=expected_limit)
+    assert restarted.reconcile()
+    assert not restarted.reconciliation_required()
+    assert broker.writes == [("open", "BUY", SIZE, Decimal("6"), Decimal("10.5"))]
+
+
+def test_omitted_confirmation_limit_is_proven_by_readback(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    confirmation = broker.confirmation
+    monkeypatch.setattr(
+        broker, "confirmation", lambda reference: replace(confirmation(reference), limit_level=None)
+    )
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", "10.5")
+
+    (position,) = execution.submit(ticket, openings_blocked=False)
+
+    assert position.limit_level == OFFER + Decimal("10.5")
+    assert not state.reopen().reconciliation_required()
 
 
 def test_accepted_open_with_wrong_stop_is_not_marked_resolved(

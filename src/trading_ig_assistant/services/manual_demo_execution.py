@@ -44,6 +44,7 @@ from trading_ig_assistant.persistence.repositories import (
 from trading_ig_assistant.services.risk_engine import RiskEngine
 
 PILOT_INSTRUMENT_TYPE = "INDICES"
+PILOT_EUROS_PER_POINT = Decimal("1")
 SLIPPAGE_POINTS = Decimal("1")
 CONFIRMATION_LIFETIME = timedelta(seconds=60)
 QUOTE_LIFETIME = timedelta(seconds=QUOTE_FRESHNESS_SECONDS)
@@ -86,6 +87,8 @@ class ManualDemoTicket:
     budget: Decimal | None = None
     quote_price: Decimal | None = None
     position: DemoPosition | None = field(default=None, repr=False)
+    limit_distance: Decimal | None = None
+    estimated_target_gain: Decimal | None = None
 
 
 class ManualDemoExecution:
@@ -117,7 +120,7 @@ class ManualDemoExecution:
         return tuple(position for position in self._positions() if is_pilot_position(position))
 
     def prepare_open(
-        self, epic: str, direction: str, size: str, stop_distance: str
+        self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
     ) -> ManualDemoTicket:
         if epic != PILOT_EPIC or direction not in (OrderDirection.BUY, OrderDirection.SELL):
             raise ManualDemoError("invalid_input")
@@ -127,6 +130,7 @@ class ManualDemoExecution:
             OrderDirection(direction),
             _parse_input(size),
             _parse_input(stop_distance),
+            limit_distance=_parse_input(limit_distance) if limit_distance.strip() else None,
         )
 
     def prepare_stop(self, position_id: str, stop_level: str) -> ManualDemoTicket:
@@ -277,6 +281,7 @@ class ManualDemoExecution:
         size: Decimal,
         stop_distance: Decimal,
         *,
+        limit_distance: Decimal | None = None,
         market: DemoMarket | None = None,
     ) -> ManualDemoTicket:
         account = self._account(opening=True)
@@ -322,8 +327,10 @@ class ManualDemoExecution:
         ):
             raise ManualDemoError("market")
         quote = self._live_quote()
-        if not _within_stop_rules(stop_distance, market, quote) or not _on_scale(
-            stop_distance, market.decimal_places
+        if (
+            not _within_distance_rules(stop_distance, market, quote)
+            or not _on_scale(stop_distance, market.decimal_places)
+            or not _valid_limit_distance(limit_distance, direction, market, quote)
         ):
             raise ManualDemoError("invalid_input")
         reference = AccountRef("ig", "demo", self._account_ref)
@@ -346,9 +353,9 @@ class ManualDemoExecution:
                 reference,
                 PILOT_EPIC,
                 RiskAction.OPEN,
-                estimated_stop_loss=stop_distance * size,
-                anticipated_costs=(quote.offer - quote.bid) * size,
-                scenario_slippage=SLIPPAGE_POINTS * size,
+                estimated_stop_loss=_cfd_amount(size, stop_distance),
+                anticipated_costs=_cfd_amount(size, quote.offer - quote.bid),
+                scenario_slippage=_cfd_amount(size, SLIPPAGE_POINTS),
             ),
             snapshot,
         )
@@ -366,6 +373,10 @@ class ManualDemoExecution:
             estimated_loss=decision.estimated_loss_reference,
             budget=decision.budget_reference,
             quote_price=quote.offer if direction == OrderDirection.BUY else quote.bid,
+            limit_distance=limit_distance,
+            estimated_target_gain=_cfd_amount(size, limit_distance)
+            if limit_distance is not None
+            else None,
         )
 
     def _day_start(self, now: datetime) -> datetime:
@@ -417,7 +428,12 @@ class ManualDemoExecution:
         if ticket.action == DemoAction.OPEN:
             assert ticket.stop_distance is not None
             latest = self._opening_ticket(
-                ticket.ticket_id, ticket.direction, ticket.size, ticket.stop_distance, market=market
+                ticket.ticket_id,
+                ticket.direction,
+                ticket.size,
+                ticket.stop_distance,
+                limit_distance=ticket.limit_distance,
+                market=market,
             )
             assert latest.budget is not None and ticket.estimated_loss is not None
             if latest.budget < ticket.estimated_loss:
@@ -440,11 +456,14 @@ class ManualDemoExecution:
                 raise ManualDemoError("ledger")
             quote = self._live_quote()
             price = quote.offer if ticket.direction == OrderDirection.BUY else quote.bid
-            loss = (ticket.stop_distance + quote.offer - quote.bid + SLIPPAGE_POINTS) * ticket.size
+            loss = _cfd_amount(
+                ticket.size, ticket.stop_distance + quote.offer - quote.bid + SLIPPAGE_POINTS
+            )
             if (
                 abs(price - ticket.quote_price) > SLIPPAGE_POINTS
                 or loss > ticket.estimated_loss
-                or not _within_stop_rules(ticket.stop_distance, market, quote)
+                or not _within_distance_rules(ticket.stop_distance, market, quote)
+                or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote)
             ):
                 raise ManualDemoError("changed")
         elif ticket.action == DemoAction.STOP:
@@ -467,6 +486,9 @@ class ManualDemoExecution:
                 "stop_distance": str(ticket.stop_distance)
                 if ticket.stop_distance is not None
                 else None,
+                "limit_distance": str(ticket.limit_distance)
+                if ticket.limit_distance is not None
+                else None,
                 "stop_level": str(ticket.stop_level) if ticket.stop_level is not None else None,
                 "position_fingerprint": _fingerprint(position.deal_id) if position else None,
                 "limit_level": str(position.limit_level)
@@ -485,6 +507,7 @@ class ManualDemoExecution:
                 direction=ticket.direction,
                 size=ticket.size,
                 stop_distance=ticket.stop_distance,
+                limit_distance=ticket.limit_distance,
                 deal_reference=ticket.ticket_id,
                 before_send=before_send,
             )
@@ -606,22 +629,33 @@ def _confirmed_effect(
                 and position.direction == confirmation.direction
                 and not position.controlled_risk
                 and not position.trailing
-                and position.limit_level is None
                 and position.level == confirmation.level
             ):
-                distance = Decimal(expected["stop_distance"])
-                stop = (
-                    position.level - distance
-                    if position.direction == OrderDirection.BUY
-                    else position.level + distance
+                sign = 1 if position.direction == OrderDirection.BUY else -1
+                stop = position.level - sign * Decimal(expected["stop_distance"])
+                limit_distance = expected.get("limit_distance")
+                limit = (
+                    position.level + sign * Decimal(limit_distance)
+                    if limit_distance is not None
+                    else None
                 )
-                return position.stop_level == stop and confirmation.stop_level in (None, stop)
+                return (
+                    position.stop_level == stop
+                    and confirmation.stop_level in (None, stop)
+                    and position.limit_level == limit
+                    and confirmation.limit_level in (None, limit)
+                )
         return False
     target = expected["position_fingerprint"]
     if action == DemoAction.STOP:
         stop = Decimal(expected["stop_level"])
-        limit = expected["limit_level"]
-        if confirmation.status != "AMENDED" or confirmation.stop_level not in (None, stop):
+        limit_text = expected["limit_level"]
+        limit = Decimal(limit_text) if limit_text is not None else None
+        if (
+            confirmation.status != "AMENDED"
+            or confirmation.stop_level not in (None, stop)
+            or confirmation.limit_level not in (None, limit)
+        ):
             return False
         return any(
             _fingerprint(position.deal_id) == target
@@ -629,7 +663,7 @@ def _confirmed_effect(
             and position.stop_level == stop
             and not position.trailing
             and not position.controlled_risk
-            and position.limit_level == (Decimal(limit) if limit is not None else None)
+            and position.limit_level == limit
             and position.direction == expected["direction"]
             and (
                 (position.deal_id, "AMENDED") in confirmation.affected_deals
@@ -660,7 +694,32 @@ def _parse_input(value: str) -> Decimal:
     return parsed
 
 
-def _within_stop_rules(value: Decimal, market: DemoMarket, quote: DemoQuote) -> bool:
+def preview_pilot_cfd_amount(size: str, distance: str) -> Decimal | None:
+    """Estimate one stop or target outcome at the entered distance, before costs."""
+
+    try:
+        quantity = _parse_input(size)
+        points = _parse_input(distance)
+    except ManualDemoError:
+        return None
+    return _cfd_amount(quantity, points) if quantity == PILOT_SIZE else None
+
+
+def _cfd_amount(size: Decimal, points: Decimal) -> Decimal:
+    return size * points * PILOT_EUROS_PER_POINT
+
+
+def _valid_limit_distance(
+    distance: Decimal | None, direction: OrderDirection, market: DemoMarket, quote: DemoQuote
+) -> bool:
+    return distance is None or (
+        _within_distance_rules(distance, market, quote)
+        and _on_scale(distance, market.decimal_places)
+        and (direction == OrderDirection.BUY or distance < min(quote.bid, market.bid or quote.bid))
+    )
+
+
+def _within_distance_rules(value: Decimal, market: DemoMarket, quote: DemoQuote) -> bool:
     minimum = market.min_stop.value
     maximum = market.max_stop.value
     if market.min_stop.unit == "PERCENTAGE":
@@ -692,7 +751,7 @@ def _validate_stop_geometry(
         distance = stop_level - max(quote.offer, market.offer or quote.offer)
     if (
         not tightens
-        or not _within_stop_rules(distance, market, quote)
+        or not _within_distance_rules(distance, market, quote)
         or not _on_scale(stop_level, market.decimal_places)
     ):
         raise ManualDemoError("invalid_input")

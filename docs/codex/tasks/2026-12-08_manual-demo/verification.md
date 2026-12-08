@@ -21,19 +21,31 @@
 Les suites ont utilisé des réponses simulées et des bases temporaires. Aucun
 appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
 
+## Complément limite et montants indicatifs
+
+- La nouvelle campagne donne 912 tests unitaires principaux, plus 28 tests
+  Windows GUI, Lightstreamer et intégration dans le groupe isolé.
+- Les tests ciblés couvrent la mise à jour des montants sans accès réseau, la
+  limite facultative sur BUY et SELL, la conformité au prix exécuté et la
+  limite conservée au resserrement du stop. Une valeur incohérente en relecture
+  bloque les envois. Un journal de la version précédente reste lisible.
+- Le rendu Qt Windows vérifie le ticket à 1280 × 800 avec les montants, la
+  colonne de limite et la confirmation. Les appels au courtier sont simulés.
+
 ## Validation opérateur sur IG DEMO
 
 1. Démarrer la GUI V2 et connecter le compte IG DEMO CFD en EUR pendant une
    séance avec cotation du France 40 au comptant. Ouvrir **Positions et ordres**,
    puis **IG DEMO manuel**. Rafraîchir les positions et vérifier que le compte
    est plat et que le ticket présente le contrat `IX.D.CAC.IMF.IP`.
-2. Autoriser les ouvertures pour la session. Choisir la taille minimale `0,5`
-   et un stop conforme aux règles du marché. Préparer un BUY, relire la note
-   de risque et la confirmation, puis décider de l’envoi. Vérifier la position
-   et son stop affichés après confirmation d’IG.
+2. Autoriser les ouvertures pour la session. Choisir la taille minimale `0,5`,
+   un stop et une limite facultative conformes aux règles du marché. Vérifier
+   que les montants se mettent à jour à la saisie. Préparer un BUY, relire
+   l’estimation de risque et décider de l’envoi. Vérifier les niveaux du stop
+   et de la limite dans la position après confirmation d’IG.
 3. Sélectionner la position. Préparer et confirmer un stop plus protecteur,
-   puis vérifier le niveau actualisé. Préparer et confirmer la clôture
-   intégrale. Vérifier que la position disparaît de la table.
+   puis vérifier le stop actualisé et la limite conservée. Préparer et confirmer
+   la clôture intégrale. Vérifier que la position disparaît de la table.
 4. Répéter avec un SELL et vérifier le sens inverse du resserrement. Si IG
    signale un résultat incertain, utiliser **Relire l’état chez IG**. Le blocage
    persiste tant que le rapprochement exact demeure impossible. La fenêtre

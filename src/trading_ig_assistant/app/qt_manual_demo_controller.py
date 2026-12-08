@@ -42,6 +42,7 @@ class ManualDemoPositionRow:
     currency: str
     manageable: bool = True
     stop_editable: bool = True
+    limit_level: Decimal | str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,8 @@ class ManualDemoConfirmation:
     stop_level: Decimal | None
     estimated_loss: Decimal | None
     budget: Decimal | None
+    limit_distance: Decimal | None = None
+    estimated_target_gain: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -204,8 +207,10 @@ class ManualDemoController(QtCore.QObject):
 
         self._start("reconcile", verify)
 
-    @QtCore.pyqtSlot(str, str, str, str)
-    def prepare_open(self, epic: str, direction: str, size: str, stop_distance: str) -> None:
+    @QtCore.pyqtSlot(str, str, str, str, str)
+    def prepare_open(
+        self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
+    ) -> None:
         if epic != PILOT_EPIC:
             self._set_status("manual_demo.error.market")
             return
@@ -213,7 +218,7 @@ class ManualDemoController(QtCore.QObject):
             self._set_status("manual_demo.error.blocked")
             return
         self._start("prepare", lambda execution: execution.prepare_open(
-            epic, direction, size, stop_distance
+            epic, direction, size, stop_distance, limit_distance=limit_distance
         ))
 
     @QtCore.pyqtSlot(str, str)
@@ -381,6 +386,7 @@ class ManualDemoController(QtCore.QObject):
                 currency=position.currency,
                 manageable=is_pilot_position(position),
                 stop_editable=_stop_editable(position),
+                limit_level=position.limit_level,
             )
             for token, position in self._positions.items()
         )
@@ -440,4 +446,6 @@ def _confirmation(ticket: ManualDemoTicket) -> ManualDemoConfirmation:
         stop_level=ticket.stop_level,
         estimated_loss=ticket.estimated_loss,
         budget=ticket.budget,
+        limit_distance=ticket.limit_distance,
+        estimated_target_gain=ticket.estimated_target_gain,
     )
