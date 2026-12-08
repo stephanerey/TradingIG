@@ -16,6 +16,60 @@ from trading_ig_assistant.services.manual_demo_execution import preview_pilot_cf
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 
 
+class ManualDemoPositionsTable(QtWidgets.QTableWidget):
+    """Display one broker position snapshot and preserve selections by opaque ID."""
+
+    _columns = ("epic", "direction", "size", "entry_level", "stop", "limit", "currency")
+
+    def __init__(self, language: LanguageManager) -> None:
+        super().__init__(0, len(self._columns))
+        self._language = language
+        self.rows: tuple[ManualDemoPositionRow, ...] = ()
+        self.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.setMinimumHeight(90)
+        self.verticalHeader().hide()
+        self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.retranslate_ui()
+
+    def set_positions(self, rows: tuple[ManualDemoPositionRow, ...]) -> None:
+        previous = self.selected_position()
+        selected_id = previous.position_id if previous is not None else None
+        self.rows = rows
+        with QtCore.QSignalBlocker(self):
+            self.clearSelection()
+            self.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                values = (
+                    row.epic,
+                    self._language.text(f"manual_demo.{row.direction.lower()}"),
+                    str(row.size),
+                    str(row.entry_level),
+                    str(row.stop_level) if row.stop_level is not None else "—",
+                    str(row.limit_level) if row.limit_level is not None else "—",
+                    row.currency,
+                )
+                for column, value in enumerate(values):
+                    item = QtWidgets.QTableWidgetItem(value)
+                    if not row.manageable:
+                        item.setToolTip(self._language.text("manual_demo.position_read_only"))
+                    self.setItem(index, column, item)
+                if row.position_id == selected_id:
+                    self.selectRow(index)
+
+    def selected_position(self) -> ManualDemoPositionRow | None:
+        selected = self.selectionModel().selectedRows()
+        return self.rows[selected[0].row()] if selected else None
+
+    def retranslate_ui(self) -> None:
+        self.setHorizontalHeaderLabels([
+            self._language.text(f"manual_demo.{column}") for column in self._columns
+        ])
+        self.set_positions(self.rows)
+
+
 class ManualDemoPanel(QtWidgets.QWidget):
     """Collect explicit user intentions without creating or changing an order."""
 
@@ -38,7 +92,6 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self._reconciliation_required = False
         self._confirmation: QtWidgets.QMessageBox | None = None
         self._confirmation_ticket: tuple[str, int] | None = None
-        self._rows: tuple[ManualDemoPositionRow, ...] = ()
         self._status_key: str | None = None
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -113,14 +166,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
         controls.addWidget(self.reconcile)
         layout.addLayout(controls)
 
-        self.positions = QtWidgets.QTableWidget(0, 7)
-        self.positions.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.positions.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.positions.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.positions.setMinimumHeight(90)
-        self.positions.verticalHeader().hide()
-        self.positions.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        self.positions.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.positions = ManualDemoPositionsTable(language)
         self.positions.itemSelectionChanged.connect(self._position_selected)
         layout.addWidget(self.positions, stretch=1)
 
@@ -174,30 +220,9 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self._sync_controls()
 
     def set_positions(self, rows: tuple[ManualDemoPositionRow, ...]) -> None:
-        previous = self._selected_position()
-        selected_id = previous.position_id if previous is not None else None
-        self._rows = rows
-        with QtCore.QSignalBlocker(self.positions):
-            self.positions.clearSelection()
-            self.positions.setRowCount(len(rows))
-            for index, row in enumerate(rows):
-                values = (
-                    row.epic,
-                    self._language.text(f"manual_demo.{row.direction.lower()}"),
-                    str(row.size),
-                    str(row.entry_level),
-                    str(row.stop_level) if row.stop_level is not None else "—",
-                    str(row.limit_level) if row.limit_level is not None else "—",
-                    row.currency,
-                )
-                for column, value in enumerate(values):
-                    item = QtWidgets.QTableWidgetItem(value)
-                    if not row.manageable:
-                        item.setToolTip(self._language.text("manual_demo.position_read_only"))
-                    self.positions.setItem(index, column, item)
-                if row.position_id == selected_id:
-                    self.positions.selectRow(index)
-        current = self._selected_position()
+        previous = self.positions.selected_position()
+        self.positions.set_positions(rows)
+        current = self.positions.selected_position()
         if current is None or current != previous:
             self.stop_level.clear()
         self._sync_controls()
@@ -335,11 +360,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self.limit_distance.setPlaceholderText(text("manual_demo.limit_placeholder"))
         for estimate in (self.stop_estimate, self.limit_estimate):
             estimate.setToolTip(text("manual_demo.estimate_tooltip"))
-        self.positions.setHorizontalHeaderLabels([
-            text(f"manual_demo.{column}")
-            for column in ("epic", "direction", "size", "entry_level", "stop", "limit", "currency")
-        ])
-        self.set_positions(self._rows)
+        self.positions.retranslate_ui()
         if self._status_key is not None:
             self.set_status_key(self._status_key)
         self._sync_controls()
@@ -348,13 +369,6 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self._epoch += 1
         if self._confirmation is not None:
             self._confirmation.reject()
-
-    def _selected_position(self) -> ManualDemoPositionRow | None:
-        rows = self.positions.selectionModel().selectedRows()
-        if not rows:
-            return None
-        index = rows[0].row()
-        return self._rows[index] if index < len(self._rows) else None
 
     def _position_selected(self) -> None:
         self.stop_level.clear()
@@ -382,7 +396,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
             and (not limit or _positive_input(limit) is not None)
         )
         self._sync_estimates()
-        selected = self._selected_position()
+        selected = self.positions.selected_position()
         can_manage = allowed and selected is not None and selected.manageable
         can_tighten = can_manage and selected.stop_editable
         self.stop_level.setEnabled(can_tighten)
@@ -430,7 +444,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
     def _prepare_stop(self) -> None:
         if not self.prepare_stop.isEnabled():
             return
-        position = self._selected_position()
+        position = self.positions.selected_position()
         stop = _positive_input(self.stop_level.text())
         if position is not None and stop is not None:
             self.stop_prepare_requested.emit(position.position_id, stop)
@@ -438,7 +452,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
     def _prepare_close(self) -> None:
         if not self.prepare_close.isEnabled():
             return
-        position = self._selected_position()
+        position = self.positions.selected_position()
         if position is not None:
             self.close_prepare_requested.emit(position.position_id)
 

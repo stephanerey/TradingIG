@@ -1,5 +1,6 @@
 # Décisions
 
+- **Positions ouvertes** et le volet **IG DEMO manuel** affichent la même lecture courtier et le même compte actif. La première vue lance une lecture à son premier affichage sur le compte DEMO. **Simulation** garde ses positions et ses commandes locales. Un compte changé ou une lecture non attestée ne sont pas affichés comme une position courtier actuelle.
 - Le cours présenté pour un ordre au marché reste indicatif. Une translation du cours conserve la taille et les distances relatives autorisées. Le spread réel peut opposer un veto s’il augmente le risque au-delà de l’estimation confirmée. Le scénario de glissement d’un point, le budget actualisé, la fraîcheur, les distances autorisées et l’attestation de compte s’appliquent toujours.
 - Le résultat d’envoi distingue annulation locale, refus courtier, résultat à réconcilier et confirmation. Le journal append-only conserve un code de motif pour les annulations constatées avant l’écriture.
 - Le pilote réutilise le contrat France 40 au comptant, 1 EUR par point et par unité, à la taille minimale de `0,5`. Une ouverture exige que le compte CFD EUR sélectionné soit plat et sans ordre en attente. Le stop se resserre dans le sens protecteur et la clôture porte sur la taille intégrale.

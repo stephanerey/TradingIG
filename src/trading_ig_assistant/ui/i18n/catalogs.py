@@ -361,8 +361,13 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Aucune donnée n’est simulée."
         ),
         "positions.paper_empty": "Aucune position simulée ouverte dans cette session.",
+        "positions.broker_unchecked": "Rafraîchissez la vue pour vérifier les positions chez IG.",
+        "positions.broker_checked": "Dernière lecture chez IG le {timestamp} (heure locale).",
+        "positions.broker_empty": (
+            "Aucune position ouverte · dernière lecture chez IG le {timestamp} (heure locale)."
+        ),
         "positions.safety_manual_demo": (
-            "Consultez les positions du courtier dans l’onglet IG DEMO manuel. "
+            "Passez et gérez vos ordres dans l’onglet IG DEMO manuel. "
             "IG LIVE est en lecture seule."
         ),
         "manual_demo.tab": "IG DEMO manuel",
@@ -1380,8 +1385,13 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Broker position/order data is not loaded in the V2 runtime. No data is simulated."
         ),
         "positions.paper_empty": "No open simulated position in this session.",
+        "positions.broker_unchecked": "Refresh this view to check positions with IG.",
+        "positions.broker_checked": "Last checked with IG on {timestamp} (local time).",
+        "positions.broker_empty": (
+            "No open positions · last checked with IG on {timestamp} (local time)."
+        ),
         "positions.safety_manual_demo": (
-            "See broker positions in the Manual IG DEMO tab. IG LIVE is read-only."
+            "Place and manage orders in the Manual IG DEMO tab. IG LIVE is read-only."
         ),
         "manual_demo.tab": "Manual IG DEMO",
         "manual_demo.unavailable": "Connect an eligible IG DEMO CFD account.",

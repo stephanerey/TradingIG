@@ -13,6 +13,11 @@ from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, DemoPositio
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
 from trading_ig_assistant.app import qt_manual_demo_controller
 from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.dashboard import (
+    PositionRowVM,
+    empty_dashboard_projection,
+    unavailable_amount,
+)
 from trading_ig_assistant.app.qt_manual_demo_controller import (
     ManualDemoController,
     ManualDemoPositionRow,
@@ -84,6 +89,8 @@ def _verified_position(stop: str, limit: Decimal | None = None) -> DemoPosition:
 class _Execution:
     def __init__(self):
         self.current = ()
+        self.position_reads = 0
+        self.positions_error: ManualDemoError | None = None
         self.submissions = []
         self.pending = False
         self.uncertain = False
@@ -91,6 +98,9 @@ class _Execution:
         self.submit_error: Exception | None = None
 
     def positions(self):
+        self.position_reads += 1
+        if self.positions_error is not None:
+            raise self.positions_error
         return self.current
 
     def reconciliation_required(self):
@@ -217,7 +227,12 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     panel.prepare_open.click()
     _wait_until_idle(controller)
 
+    page = panel.window().findChild(PositionsPage)
     assert panel.positions.rowCount() == 1
+    assert page.open_table.rowCount() == 1
+    assert page.open_table.item(0, 0).text() == PILOT_EPIC
+    assert page.open_table.item(0, 5).text() == "150"
+    assert page.paper_model.rowCount() == 0
     result = panel.window().findChild(QtWidgets.QLabel, "manualDemoSubmission")
     assert result.text() == "IG DEMO confirmed the operation. Positions updated."
     assert execution.submissions[0][0].action == DemoAction.OPEN
@@ -231,7 +246,7 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert "Estimated loss including spread and slippage 7.50 EUR" in seen[0][1]
     assert "Available risk limit 10 EUR" in seen[0][1]
     assert "private-account-id" not in seen[0][1]
-    assert panel._rows[0].position_id != "private-broker-deal"
+    assert panel.positions.rows[0].position_id != "private-broker-deal"
 
     panel.arm_openings.click()
     panel.positions.selectRow(0)
@@ -240,6 +255,7 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     _wait_until_idle(controller)
     assert panel.positions.item(0, 4).text() == "115"
     assert panel.positions.item(0, 5).text() == "150"
+    assert page.open_table.item(0, 4).text() == "115"
     assert "Current stop 110" in seen[1][1]
     assert "New stop 115" in seen[1][1]
     assert account_binding_note not in seen[1][1]
@@ -248,11 +264,87 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     panel.prepare_close.click()
     _wait_until_idle(controller)
     assert panel.positions.rowCount() == 0
+    assert page.open_table.rowCount() == 0
+    assert page.open_panel.status.text().startswith("No open positions")
     assert account_binding_note not in seen[2][1]
     assert [ticket.action for ticket, _ in execution.submissions] == [
         DemoAction.OPEN, DemoAction.STOP, DemoAction.CLOSE
     ]
     assert [blocked for _, blocked in execution.submissions] == [False, True, True]
+
+
+def test_open_positions_reads_the_account_once_on_first_show_and_keeps_simulation_separate(
+    integrated_panel,
+):
+    runtime, execution, controller, panel = integrated_panel
+    page = panel.window().findChild(PositionsPage)
+    execution.current = (_verified_position("110", Decimal("150")),)
+    assert execution.position_reads == 0
+    assert page.open_table.rowCount() == 0
+    assert "Refresh" in page.open_panel.status.text()
+
+    page.tabs.setCurrentWidget(page.open_panel)
+    _wait_until_idle(controller)
+    assert execution.position_reads == 1
+    assert page.open_panel.status.text().startswith("Last checked with IG")
+    assert page.open_table.item(0, 0).text() == PILOT_EPIC
+    assert page.open_table.item(0, 5).text() == "150"
+    assert panel.positions.item(0, 5).text() == "150"
+
+    now = datetime.now(UTC)
+    amount = unavailable_amount(
+        currency="EUR", source="paper", scope="test", received_at_utc=now, reason_code="fixture"
+    )
+    simulated = PositionRowVM(
+        generation_id=1,
+        environment="DEMO",
+        account_id="local-paper-fixture",
+        execution_mode="PAPER",
+        position_id="paper-fixture",
+        product_id="SIMULATED.IP",
+        underlying_id="SIMULATED",
+        direction="BUY",
+        quantity=Decimal("0.5"),
+        entry_price=amount,
+        mark_price=amount,
+        net_pnl=amount,
+        current_stop=None,
+        target=None,
+        knockout=None,
+        status="OPEN",
+        opened_at_utc=now,
+    )
+    page.set_snapshot(replace(empty_dashboard_projection(1, now), open_positions=(simulated,)))
+    assert page.paper_model.rows == (simulated,)
+    assert page.open_table.rowCount() == 1
+    assert page.open_table.item(0, 0).text() == PILOT_EPIC
+
+    page.tabs.setCurrentWidget(page.paper_panel)
+    page.tabs.setCurrentWidget(page.open_panel)
+    _wait_until_idle(controller)
+    assert execution.position_reads == 1
+
+    execution.current = ()
+    page.open_panel.refresh.click()
+    _wait_until_idle(controller)
+    assert execution.position_reads == 2
+    assert page.open_table.rowCount() == 0
+    assert panel.positions.rowCount() == 0
+    assert page.open_panel.status.text().startswith("No open positions")
+
+    execution.positions_error = ManualDemoError("exposure_unavailable")
+    page.open_panel.refresh.click()
+    _wait_until_idle(controller)
+    assert execution.position_reads == 3
+    assert "No open positions" not in page.open_panel.status.text()
+
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
+    controller.sync_context()
+    _wait_until_idle(controller)
+    assert execution.position_reads == 3
+    assert not page.open_panel.refresh.isEnabled()
+    assert page.open_table.rowCount() == 0
+    assert page.paper_model.rows == (simulated,)
 
 
 @pytest.mark.parametrize("unexpected_error", (False, True))

@@ -18,5 +18,5 @@ changed_files:
 verification:
   status: pass
   checks: ["unit tests", "Qt visuel simulé", "intégration", "Ruff", "compileall", "SR pack and policy", "diff check"]
-next_action: "Valider BUY et SELL sur IG DEMO depuis la GUI, puis poursuivre la veille mondiale en observation."
+next_action: "Valider SELL, le resserrement du stop et la clôture sur IG DEMO depuis la GUI, puis poursuivre la veille mondiale en observation."
 stop_reason: "Validation authentifiée réservée à l’opérateur."

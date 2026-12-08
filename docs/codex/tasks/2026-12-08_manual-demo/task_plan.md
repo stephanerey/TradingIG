@@ -58,3 +58,18 @@ empêche d’attribuer avec certitude l’annulation historique.
   l’issue du dernier envoi, y compris après un rafraîchissement des positions.
 - [x] Rejouer les cas BUY et SELL avec transport simulé, puis vérifier les
   contrôles IG DEMO en lecture seule avec interception des écritures.
+
+## Positions ouvertes et rapprochement IG
+
+Routes `diagnosis`, `mutation`, `ui`, `memory` et `verification`. Guides
+`codex-tradingig-supervised-demo-gate` et `aurora-ui-visual-qa`. La position
+confirmée est visible dans le ticket manuel. La vue principale de GUI V2
+présente encore une seconde copie des positions de simulation.
+
+- [x] Rapprocher en lecture seule la position du journal, de l’API IG DEMO et
+  du compte présenté dans My IG.
+- [x] Alimenter **Positions ouvertes** avec l’unique état lu chez le courtier.
+  Garder Simulation comme vue de simulation et le ticket manuel comme vue
+  de saisie et de gestion DEMO.
+- [x] Vérifier actualisation, changement de compte, ouverture confirmée et
+  clôture simulée. Contrôler le rendu.

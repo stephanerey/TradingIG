@@ -14,20 +14,26 @@
   présence d’un second compte CFD EUR dans l’inventaire IG. Le compte du pilote
   se lie à la première ouverture confirmée ou encore à réconcilier. Les
   préparations BUY et SELL ont réussi sur le compte sélectionné avec le flux
-  IG et les paramètres de la capture. L’envoi depuis la GUI reste à valider.
+  IG et les paramètres de la capture.
 - Le clic d’envoi signalé a été annulé avant la requête d’ordre. Après
   correction, le cours indicatif d’un ordre au marché peut bouger si le
   risque confirmé et les règles de distance restent respectés. Le motif d’une
   annulation est enregistré et le résultat du dernier envoi est affiché
   pendant la session. BUY et SELL ont atteint la frontière d’écriture avec
   le transport d’ordre intercepté et les lectures authentifiées sur IG DEMO.
+- Le BUY utilisateur de `0,5` a été confirmé par IG DEMO à 16 h 33, heure de
+  Paris. La relecture a retrouvé la même position sur le compte de l’aperçu
+  My IG, avec entrée `8 341,3`, stop `8 311,3` et limite `8 401,3`. La GUI V2
+  affiche les positions courtier dans **Positions ouvertes** et le volet
+  **IG DEMO manuel** pour la saisie et la gestion. Les positions Paper se
+  consultent dans **Simulation**.
 - Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
   cotation exacte, les règles du contrat, l’exposition et le risque sont
   contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation
   et l’état des positions ne concordent pas. Une reprise demande une relecture.
 - Le code et les scénarios hors ligne sont vérifiés selon SR 4.1. La
   [validation depuis la GUI sur IG DEMO](codex/tasks/2026-12-08_manual-demo/verification.md)
-  reste à effectuer par l’opérateur. LIVE est en lecture seule et AUTO reste
+  reste à compléter pour SELL, le resserrement et la clôture. LIVE est en lecture seule et AUTO reste
   désactivé. Les lots de veille mondiale et de notation d’actualité suivent le
   [plan validé](prd/02_tasks/phases/DEMO_manuel_et_veille_mondiale.md).
 

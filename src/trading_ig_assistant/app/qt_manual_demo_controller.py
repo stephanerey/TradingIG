@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -125,6 +126,7 @@ class ManualDemoController(QtCore.QObject):
     context_changed = QtCore.pyqtSignal(object)
     candidates_changed = QtCore.pyqtSignal(object)
     positions_changed = QtCore.pyqtSignal(object)
+    positions_checked_at_changed = QtCore.pyqtSignal(object)
     busy_changed = QtCore.pyqtSignal(bool)
     openings_blocked_changed = QtCore.pyqtSignal(bool)
     reconciliation_required_changed = QtCore.pyqtSignal(bool)
@@ -143,6 +145,7 @@ class ManualDemoController(QtCore.QObject):
         self._closing = False
         self._catalogue: CatalogueVM | None = None
         self._positions: dict[str, DemoPosition] = {}
+        self._positions_checked_at: datetime | None = None
         self._pending: ManualDemoTicket | None = None
         self._references: dict[str, str] = {}
         self._openings_blocked = True
@@ -158,6 +161,7 @@ class ManualDemoController(QtCore.QObject):
         self.context_changed.emit(self._scope.token if self._scope else None)
         self.candidates_changed.emit(self._candidates())
         self.positions_changed.emit(self._rows())
+        self.positions_checked_at_changed.emit(self._positions_checked_at)
         self.busy_changed.emit(self.busy)
         self.openings_blocked_changed.emit(self._openings_blocked)
         self.reconciliation_required_changed.emit(self._reconciliation_required)
@@ -197,6 +201,7 @@ class ManualDemoController(QtCore.QObject):
             assert connection is not None
             self._scope = _Scope(uuid4().hex, generation_id, connection, account_id)
         self._positions.clear()
+        self._positions_checked_at = None
         self._pending = None
         self._openings_blocked = True
         self._reconciliation_required = True
@@ -217,6 +222,11 @@ class ManualDemoController(QtCore.QObject):
     @QtCore.pyqtSlot()
     def refresh(self) -> None:
         self._start("refresh", lambda execution: execution.positions())
+
+    @QtCore.pyqtSlot()
+    def refresh_if_unchecked(self) -> None:
+        if self._positions_checked_at is None and self._pending is None:
+            self.refresh()
 
     @QtCore.pyqtSlot()
     def reconcile(self) -> None:
@@ -400,9 +410,9 @@ class ManualDemoController(QtCore.QObject):
             self.set_openings_blocked(True)
         self.reconciliation_required_changed.emit(outcome.reconciliation_required)
         if outcome.positions is not None:
-            self._set_positions(outcome.positions)
+            self._set_positions(outcome.positions, checked_at=datetime.now(UTC))
         elif self._reconciliation_required:
-            self._set_positions(())
+            self._set_positions((), checked_at=None)
         status_key = outcome.status_key
         if outcome.submission_status is not None:
             self._set_submission_status(outcome.submission_status)
@@ -428,12 +438,16 @@ class ManualDemoController(QtCore.QObject):
         self._submission_status = status
         self.submission_status_changed.emit(status)
 
-    def _set_positions(self, positions: tuple[DemoPosition, ...]) -> None:
+    def _set_positions(
+        self, positions: tuple[DemoPosition, ...], *, checked_at: datetime | None
+    ) -> None:
         known = {position.deal_id: token for token, position in self._positions.items()}
         self._positions = {
             known.get(position.deal_id) or uuid4().hex: position for position in positions
         }
+        self._positions_checked_at = checked_at
         self.positions_changed.emit(self._rows())
+        self.positions_checked_at_changed.emit(checked_at)
 
     def _rows(self) -> tuple[ManualDemoPositionRow, ...]:
         return tuple(
