@@ -1,0 +1,208 @@
+from datetime import UTC, date, datetime, timedelta
+from threading import Event
+
+from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.market_watch_service import MarketWatchService
+
+NOW = datetime(2026, 12, 8, 15, tzinfo=UTC)
+
+
+def _journal(tmp_path) -> JournalEventRepository:
+    store = SQLiteStore(tmp_path / "market-watch.sqlite")
+    store.initialize()
+    return JournalEventRepository(store)
+
+
+def _snapshot(service: MarketWatchService, *, discovery: bool = False):
+    return service.snapshot(running=True, busy=False, discovery_enabled=discovery)
+
+
+def test_watch_keeps_observed_receipt_and_prefers_official_duplicate(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+
+    def discovery(now):
+        return WatchResult(
+            (
+                WatchItem(
+                    "search",
+                    "Une annonce relayée",
+                    "Découverte",
+                    "https://example.test/announcement?utm_source=x",
+                    ContextCategory.CENTRAL_BANK,
+                    now,
+                    verification="unconfirmed",
+                ),
+            ),
+            credits=1,
+        )
+
+    def official(now):
+        clock[0] += timedelta(seconds=2)
+        return WatchResult(
+            (
+                WatchItem(
+                    "release",
+                    "Communiqué officiel",
+                    "Federal Reserve",
+                    "https://example.test/announcement",
+                    ContextCategory.CENTRAL_BANK,
+                    now,
+                    published_at_utc=NOW - timedelta(minutes=5),
+                ),
+            )
+        )
+
+    service = MarketWatchService(
+        (
+            WatchSource("paid", "Recherche externe", "tavily", 3600, discovery, uses_credits=True),
+            WatchSource("fed-feed", "Federal Reserve", "official", 300, official),
+        ),
+        journal,
+        now=lambda: clock[0],
+    )
+    service.collect(discovery_enabled=True, cancelled=lambda: False)
+    snapshot = _snapshot(service, discovery=True)
+    assert len(snapshot.events) == 1
+    event = snapshot.events[0]
+    assert event.title == "Communiqué officiel"
+    assert event.observed_at_utc == NOW
+    assert event.published_at_utc == NOW - timedelta(minutes=5)
+    assert event.source_url == "https://example.test/announcement"
+    assert event.markets == (CanonicalUnderlyingId.US_TECH_100, CanonicalUnderlyingId.SPOT_GOLD)
+    assert snapshot.sources[0].credits == 1
+    assert snapshot.sources[1].last_success_at_utc == NOW + timedelta(seconds=2)
+    assert not service.due(discovery_enabled=True)
+    assert len(journal.list_events()) == 4
+
+
+def test_watch_reloads_last_attempt_and_measures_gap_after_failure(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+    results = iter((WatchResult(()), WatchResult((), status="unavailable"), WatchResult(())))
+    source = WatchSource("public", "Source", "official", 300, lambda _now: next(results))
+
+    service = MarketWatchService((source,), journal, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    reopened = MarketWatchService((source,), journal, now=lambda: clock[0])
+    reopened.load()
+    assert not reopened.due(discovery_enabled=False)
+    clock[0] += timedelta(minutes=12)
+    reopened.collect(discovery_enabled=False, cancelled=lambda: False)
+    failure = _snapshot(reopened).sources[0]
+    assert failure.status == "unavailable"
+    assert failure.last_success_at_utc == NOW
+    assert failure.gap_seconds == 420
+    clock[0] += timedelta(minutes=5)
+    reopened.collect(discovery_enabled=False, cancelled=lambda: False)
+    recovery = _snapshot(reopened).sources[0]
+    assert recovery.status == "available"
+    assert recovery.last_success_at_utc == clock[0]
+    assert recovery.gap_seconds == 720
+
+
+def test_watch_retains_calendar_revision_without_two_active_dates(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+    dates = iter((NOW + timedelta(days=1), NOW + timedelta(days=2)))
+
+    def calendar(now):
+        return WatchResult(
+            (
+                WatchItem(
+                    "calendar-event",
+                    "Décision",
+                    "BCE",
+                    "https://example.test/calendar",
+                    ContextCategory.CENTRAL_BANK,
+                    now,
+                    scheduled_at_utc=next(dates),
+                ),
+            )
+        )
+
+    service = MarketWatchService(
+        (WatchSource("ecb-calendar", "BCE", "calendar", 3600, calendar),),
+        journal,
+        now=lambda: clock[0],
+    )
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    clock[0] += timedelta(hours=1)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    (event,) = _snapshot(service).events
+    assert event.scheduled_at_utc == NOW + timedelta(days=2)
+    assert event.observed_at_utc == clock[0]
+    assert len(journal.list_events()) == 4
+
+
+def test_watch_restores_date_only_calendar_and_uses_its_local_day(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+    source = WatchSource(
+        "eurostat-calendar",
+        "Eurostat",
+        "calendar",
+        3600,
+        lambda now: WatchResult(
+            (
+                WatchItem(
+                    "date",
+                    "Inflation",
+                    "Eurostat",
+                    "https://example.test/agenda",
+                    ContextCategory.INFLATION,
+                    now,
+                    scheduled_date=date(2026, 12, 8),
+                ),
+            )
+        ),
+    )
+    service = MarketWatchService((source,), journal, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    reopened = MarketWatchService((source,), journal, now=lambda: clock[0])
+    reopened.load()
+    (event,) = _snapshot(reopened).events
+    assert event.scheduled_date == date(2026, 12, 8)
+    assert event.scheduled_at_utc is None
+    assert event.observed_at_utc == NOW
+
+    clock[0] = datetime(2026, 12, 8, 23, tzinfo=UTC)
+    assert _snapshot(reopened).events == ()
+
+
+def test_watch_pause_finishes_current_receipt_without_starting_more_sources(tmp_path):
+    journal = _journal(tmp_path)
+    stopped = Event()
+    calls = []
+
+    def source(name):
+        def poll(_now):
+            calls.append(name)
+            stopped.set()
+            return WatchResult(())
+
+        return poll
+
+    service = MarketWatchService(
+        (
+            WatchSource(
+                "paid", "Recherche externe", "tavily", 3600, source("paid"), uses_credits=True
+            ),
+            WatchSource("first", "Source 1", "official", 300, source("first")),
+            WatchSource("second", "Source 2", "official", 300, source("second")),
+        ),
+        journal,
+        now=lambda: NOW,
+    )
+    service.collect(discovery_enabled=False, cancelled=stopped.is_set)
+    assert calls == ["first"]
+    assert len(journal.list_events()) == 1
+    assert [state.status for state in _snapshot(service).sources] == [
+        "disabled",
+        "available",
+        "idle",
+    ]

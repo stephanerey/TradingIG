@@ -1,0 +1,578 @@
+"""Read official headlines and publication calendars for the observation watch."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from html.parser import HTMLParser
+from urllib.error import HTTPError
+from urllib.parse import urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
+
+from trading_ig_assistant.adapters.official_rss_news import (
+    FetchedDocument,
+    OfficialRssNewsProvider,
+    RssFeedConfig,
+    RssFetcher,
+    ecb_press_news_provider,
+    federal_reserve_monetary_news_provider,
+)
+from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
+
+BLS_CALENDAR_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
+BEA_CALENDAR_URL = "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics"
+EUROSTAT_CALENDAR_URL = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=2"
+EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
+BOE_NEWS_URL = "https://www.bankofengland.co.uk/rss/news"
+BOJ_NEWS_URL = "https://www.boj.or.jp/en/rss/whatsnew.xml"
+COUNCIL_NEWS_URL = "https://www.consilium.europa.eu/en/rss/pressreleases.ashx"
+EIA_NEWS_URL = "https://www.eia.gov/rss/todayinenergy.xml"
+WHITE_HOUSE_ACTIONS_URL = "https://www.whitehouse.gov/presidential-actions/feed/"
+_FED_HOST = "www.federalreserve.gov"
+_FED_CALENDAR = f"https://{_FED_HOST}/newsevents"
+_RSS_INTERVAL = 300
+_CALENDAR_INTERVAL = 3_600
+_TIMEOUT_SECONDS = 5.0
+_MAX_DOCUMENT_BYTES = 500_000
+_MAX_ITEMS = 50
+_USER_AGENT = "TradingIG-context/0.1"
+_EASTERN = "America/New_York"
+_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+
+
+@dataclass(frozen=True)
+class _Calendar:
+    source_id: str
+    name: str
+    feed_url: str
+    reference_url: str
+    region: str = "us"
+    date_only_zone: str | None = None
+
+
+@dataclass(frozen=True)
+class _ExtendedFeed:
+    source_id: str
+    name: str
+    url: str
+    category: ContextCategory
+    tags: tuple[str, ...]
+    use_update_time: bool = False
+    upgrade_item_links: bool = False
+
+
+def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple[WatchSource, ...]:
+    fetch = fetcher or _fetch_document
+    boe = OfficialRssNewsProvider(
+        RssFeedConfig(
+            provider_id="boe-news-rss",
+            feed_url=BOE_NEWS_URL,
+            source_name="Bank of England",
+            category=ContextCategory.CENTRAL_BANK,
+            allowed_hosts=("www.bankofengland.co.uk",),
+            max_payload_bytes=_MAX_DOCUMENT_BYTES,
+        ),
+        fetcher=fetch,
+    )
+    eia = OfficialRssNewsProvider(
+        RssFeedConfig(
+            provider_id="eia-today-in-energy",
+            feed_url=EIA_NEWS_URL,
+            source_name="U.S. Energy Information Administration",
+            category=ContextCategory.ENERGY,
+            allowed_hosts=("www.eia.gov",),
+        ),
+        fetcher=fetch,
+    )
+    white_house_actions = OfficialRssNewsProvider(
+        RssFeedConfig(
+            provider_id="white-house-presidential-actions",
+            feed_url=WHITE_HOUSE_ACTIONS_URL,
+            source_name="The White House — Presidential Actions",
+            category=ContextCategory.OTHER,
+            allowed_hosts=("www.whitehouse.gov",),
+            max_payload_bytes=2_000_000,
+        ),
+        fetcher=fetch,
+    )
+    return (
+        _news_source(
+            federal_reserve_monetary_news_provider(fetcher=fetch), "Federal Reserve Board"
+        ),
+        _news_source(ecb_press_news_provider(fetcher=fetch), "European Central Bank"),
+        _news_source(boe, "Bank of England", tags=("europe", "uk")),
+        _extended_source(
+            _ExtendedFeed(
+                "boj-news-rss",
+                "Bank of Japan",
+                BOJ_NEWS_URL,
+                ContextCategory.CENTRAL_BANK,
+                ("asia", "japan"),
+                upgrade_item_links=True,
+            ),
+            fetch,
+        ),
+        _extended_source(
+            _ExtendedFeed(
+                "council-eu-press-rss",
+                "Council of the European Union",
+                COUNCIL_NEWS_URL,
+                ContextCategory.GEOPOLITICAL,
+                ("europe",),
+                use_update_time=True,
+            ),
+            fetch,
+        ),
+        _news_source(eia, "U.S. Energy Information Administration"),
+        _news_source(white_house_actions, "The White House — Presidential Actions", tags=("us",)),
+        WatchSource(
+            "fed-fomc-calendar",
+            "Federal Reserve — FOMC",
+            "calendar",
+            _CALENDAR_INTERVAL,
+            lambda now: _poll_fomc(fetch, now),
+        ),
+        _ics_source(
+            _Calendar(
+                "bls-release-calendar",
+                "U.S. Bureau of Labor Statistics",
+                BLS_CALENDAR_URL,
+                "https://www.bls.gov/schedule/",
+            ),
+            fetch,
+        ),
+        _ics_source(
+            _Calendar(
+                "bea-release-calendar",
+                "U.S. Bureau of Economic Analysis",
+                BEA_CALENDAR_URL,
+                "https://www.bea.gov/news/schedule",
+            ),
+            fetch,
+        ),
+        _ics_source(
+            _Calendar(
+                "eurostat-release-calendar",
+                "Eurostat — Euro indicators",
+                EUROSTAT_CALENDAR_URL,
+                EUROSTAT_CALENDAR_REFERENCE,
+                region="europe",
+                date_only_zone="Europe/Luxembourg",
+            ),
+            fetch,
+        ),
+    )
+
+
+def _news_source(
+    provider: OfficialRssNewsProvider, name: str, *, tags: tuple[str, ...] = ()
+) -> WatchSource:
+    def poll(now: datetime) -> WatchResult:
+        items = provider.fetch_news(as_of_utc=now)
+        return WatchResult(
+            items=tuple(
+                WatchItem(
+                    item_id=item.item_id,
+                    title=item.headline,
+                    source=item.source,
+                    source_url=item.source_url,
+                    category=item.category,
+                    observed_at_utc=item.observed_at_utc,
+                    published_at_utc=item.published_at_utc,
+                    tags=(*item.tags, *tags),
+                )
+                for item in items
+            )
+        )
+
+    return WatchSource(provider.provider_id, name, "official", _RSS_INTERVAL, poll)
+
+
+def _extended_source(config: _ExtendedFeed, fetch: RssFetcher) -> WatchSource:
+    def poll(now: datetime) -> WatchResult:
+        document = _fetch(fetch, config.url, {"application/rss+xml", "application/xml", "text/xml"})
+        if b"<!DOCTYPE" in document.body.upper():
+            raise ValueError("unexpected RSS document type")
+        channel = ElementTree.fromstring(document.body).find("channel")
+        if channel is None:
+            raise ValueError("RSS channel missing")
+        host = urlsplit(config.url).hostname
+        rows: dict[str, WatchItem] = {}
+        for node in channel.findall("item"):
+            link = node.findtext("link", "").strip()
+            target = urlsplit(link)
+            if config.upgrade_item_links and target.scheme == "http" and target.hostname == host:
+                link = urlunsplit(target._replace(scheme="https"))
+            _require_https_host(link, host)
+            title = _display_title(node.findtext("title", ""))
+            timestamp: datetime | None = None
+            if config.use_update_time:
+                value = node.findtext("{http://www.w3.org/2005/Atom}updated")
+                if value:
+                    timestamp = _aware_utc(datetime.fromisoformat(value))
+            else:
+                value = node.findtext("pubDate")
+                if value:
+                    timestamp = _aware_utc(parsedate_to_datetime(value))
+            if not title or timestamp is None or timestamp > now:
+                raise ValueError("official feed item has no valid title or source timestamp")
+            item_id = _stable_id(config.source_id, node.findtext("guid") or link)
+            rows[item_id] = WatchItem(
+                item_id=item_id,
+                title=title,
+                source=config.name,
+                source_url=link,
+                category=config.category,
+                observed_at_utc=now,
+                published_at_utc=None if config.use_update_time else timestamp,
+                updated_at_utc=timestamp if config.use_update_time else None,
+                tags=config.tags,
+            )
+        ordered = sorted(
+            rows.values(),
+            key=lambda row: row.published_at_utc or row.updated_at_utc or now,
+            reverse=True,
+        )
+        return WatchResult(items=tuple(ordered[:_MAX_ITEMS]))
+
+    return WatchSource(config.source_id, config.name, "official", _RSS_INTERVAL, poll)
+
+
+def _ics_source(config: _Calendar, fetch: RssFetcher) -> WatchSource:
+    def poll(now: datetime) -> WatchResult:
+        document = _fetch(
+            fetch, config.feed_url, {"text/calendar", "text/plain", "application/ics"}
+        )
+        events = _parse_ics(document.body.decode("utf-8-sig"))
+        local_today = (
+            now.astimezone(ZoneInfo(config.date_only_zone)).date()
+            if config.date_only_zone
+            else None
+        )
+        rows: dict[str, WatchItem] = {}
+        for event in events:
+            title = _display_title(re.sub(r"\\([,;\\])", r"\1", event.get("SUMMARY", "")))
+            if event.get("STATUS", "").upper() == "CANCELLED":
+                continue
+            value = event.get("DTSTART", "")
+            if not title or not value or not event.get("UID"):
+                raise ValueError("calendar event has no title, schedule, or UID")
+            scheduled = None
+            scheduled_date = None
+            if local_today is not None:
+                if event.get("DTSTART_VALUE") != "DATE" or not re.fullmatch(r"\d{8}", value):
+                    raise ValueError("calendar event does not use the expected date-only format")
+                scheduled_date = datetime.strptime(value, "%Y%m%d").date()
+                if (
+                    not local_today - timedelta(days=1)
+                    <= scheduled_date
+                    <= local_today + timedelta(days=30)
+                ):
+                    continue
+            else:
+                scheduled = _ics_time(value, event.get("DTSTART_TZID"))
+                if scheduled is None or not _inside_calendar_window(scheduled, now):
+                    continue
+            identity = event["UID"]
+            if scheduled_date is not None:
+                # Eurostat regenerates iCalendar UIDs between requests.
+                identity = f"{value}\0{event.get('X-THEME', '')}\0{title.casefold()}"
+            item_id = _stable_id(config.source_id, identity)
+            rows[item_id] = WatchItem(
+                item_id=item_id,
+                title=title,
+                source=config.name,
+                source_url=config.reference_url,
+                category=_economic_category(title),
+                observed_at_utc=now,
+                scheduled_at_utc=scheduled,
+                scheduled_date=scheduled_date,
+                tags=(config.region, "calendar"),
+            )
+        return WatchResult(items=_ordered_schedule(rows.values(), now))
+
+    return WatchSource(config.source_id, config.name, "calendar", _CALENDAR_INTERVAL, poll)
+
+
+def _parse_ics(text: str) -> tuple[dict[str, str], ...]:
+    lines = re.sub(r"\r?\n[ \t]", "", text).splitlines()
+    if not lines or lines[0].strip() != "BEGIN:VCALENDAR" or lines[-1].strip() != "END:VCALENDAR":
+        raise ValueError("calendar response is not a complete iCalendar document")
+    events: list[dict[str, str]] = []
+    fields: dict[str, str] | None = None
+    for line in lines[1:-1]:
+        properties, _, value = line.partition(":")
+        if properties == "BEGIN" and value == "VEVENT":
+            if fields is not None:
+                raise ValueError("calendar has nested event records")
+            fields = {}
+        elif properties == "END" and value == "VEVENT":
+            if fields is None:
+                raise ValueError("calendar has an unmatched event boundary")
+            events.append(fields)
+            fields = None
+        elif fields is not None:
+            key, _, attributes = properties.partition(";")
+            if key in {"SUMMARY", "UID", "STATUS", "DTSTART", "X-THEME"}:
+                fields[key] = value
+            if key == "DTSTART":
+                for attribute in attributes.split(";"):
+                    parameter, _, content = attribute.partition("=")
+                    if parameter in {"TZID", "VALUE"}:
+                        fields[f"DTSTART_{parameter}"] = content.strip('"')
+    if fields is not None:
+        raise ValueError("calendar contains an unfinished event")
+    return tuple(events)
+
+
+def _ics_time(value: str, tzid: str | None) -> datetime | None:
+    if re.fullmatch(r"\d{8}", value):
+        return None  # Date-only releases carry no attested scheduled time.
+    if value.endswith("Z"):
+        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    if tzid not in {None, _EASTERN, "US/Eastern"}:
+        raise ValueError("unsupported timezone in the U.S. release calendar")
+    return _eastern_datetime(datetime.strptime(value, "%Y%m%dT%H%M%S"))
+
+
+def _poll_fomc(fetch: RssFetcher, now: datetime) -> WatchResult:
+    cursor = (now - timedelta(days=1)).date().replace(day=1)
+    end = (now + timedelta(days=30)).date()
+    rows: dict[str, WatchItem] = {}
+    missing_month = False
+    while cursor <= end:
+        month = _MONTHS[cursor.month - 1]
+        url = f"{_FED_CALENDAR}/{cursor.year}-{month}.htm"
+        try:
+            document = _fetch(fetch, url, {"text/html"})
+        except HTTPError as exc:
+            if exc.code != 404 or cursor <= now.date().replace(day=1):
+                raise
+            missing_month = True
+        else:
+            parser = _FedCalendarParser()
+            parser.feed(document.body.decode("utf-8-sig"))
+            parser.close()
+            if not parser.found_calendar:
+                raise ValueError("Fed response contains no monthly calendar")
+            for title, day, time_text in parser.events:
+                normalized = re.sub(r"[.\s]", "", time_text.upper())
+                if not re.fullmatch(r"\d{1,2}:\d{2}(AM|PM)", normalized):
+                    raise ValueError("Fed event has no exact Eastern time")
+                hour = datetime.strptime(normalized, "%I:%M%p").time()
+                scheduled = _eastern_datetime(datetime.combine(cursor.replace(day=day), hour))
+                if not _inside_calendar_window(scheduled, now):
+                    continue
+                item_id = _stable_id("fed-fomc-calendar", f"{title}\0{scheduled.isoformat()}")
+                rows[item_id] = WatchItem(
+                    item_id=item_id,
+                    title=title,
+                    source="Federal Reserve — FOMC",
+                    source_url=url,
+                    category=ContextCategory.CENTRAL_BANK,
+                    observed_at_utc=now,
+                    scheduled_at_utc=scheduled,
+                    tags=("us", "calendar", "fomc"),
+                )
+        cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+    return WatchResult(
+        items=_ordered_schedule(rows.values(), now),
+        status="partial" if missing_month else "available",
+        detail="calendar_future_month_unpublished" if missing_month else None,
+    )
+
+
+class _FedCalendarParser(HTMLParser):
+    """Read the heading and first paragraph in each Fed calendar column."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found_calendar = False
+        self.events: list[tuple[str, int, str]] = []
+        self._fomc = False
+        self._column: str | None = None
+        self._capture: str | None = None
+        self._parts: list[str] = []
+        self._fields: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        classes = set((dict(attrs).get("class") or "").split())
+        if "cal-nojs__rowTitle" in classes:
+            self.found_calendar = True
+        if tag == "h4":
+            self._capture = "section"
+            self._parts.clear()
+        elif self._fomc and tag == "div":
+            self._column = next(
+                (
+                    role
+                    for css, role in (
+                        ("col-xs-2", "time"),
+                        ("col-xs-7", "title"),
+                        ("col-xs-3", "day"),
+                    )
+                    if css in classes
+                ),
+                self._column,
+            )
+            if "col-xs-2" in classes:
+                self._fields.clear()
+        elif self._fomc and tag == "p" and self._column and self._column not in self._fields:
+            self._capture = self._column
+            self._parts.clear()
+
+    def handle_data(self, data: str) -> None:
+        if self._capture is not None:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        capture = self._capture
+        if capture is None:
+            return
+        if tag == "h4" and capture == "section":
+            self._fomc = _display_title("".join(self._parts)) == "FOMC Meetings"
+            self._column = None
+            self._fields.clear()
+        elif tag == "p" and capture != "section":
+            self._fields[capture] = _display_title("".join(self._parts))
+            if capture == "day":
+                title = self._fields.get("title")
+                if title in {"FOMC Meeting", "FOMC Press Conference", "FOMC Minutes"}:
+                    day = self._fields["day"]
+                    if not re.fullmatch(r"\d{1,2}", day):
+                        raise ValueError("Fed event has no exact calendar day")
+                    self.events.append((title, int(day), self._fields.get("time", "")))
+        else:
+            return
+        self._capture = None
+
+
+def _economic_category(title: str) -> ContextCategory:
+    normalized = title.lower()
+    if any(
+        term in normalized
+        for term in ("consumer price", "producer price", "price index", "inflation")
+    ):
+        return ContextCategory.INFLATION
+    if any(
+        term in normalized for term in ("employment", "earnings", "labor", "labour", "job openings")
+    ):
+        return ContextCategory.EMPLOYMENT
+    if any(
+        term in normalized
+        for term in (
+            "domestic product",
+            "personal income",
+            "trade in goods",
+            "productivity",
+            "industrial production",
+            "retail trade",
+        )
+    ):
+        return ContextCategory.GROWTH
+    return ContextCategory.OTHER
+
+
+def _inside_calendar_window(scheduled: datetime, now: datetime) -> bool:
+    return now - timedelta(days=1) <= scheduled <= now + timedelta(days=30)
+
+
+def _ordered_schedule(items: Iterable[WatchItem], now: datetime) -> tuple[WatchItem, ...]:
+    ordered = sorted(
+        items,
+        key=lambda row: (
+            row.scheduled_date or (row.scheduled_at_utc or now).date(),
+            row.scheduled_at_utc or now,
+            row.item_id,
+        ),
+    )
+    return tuple(ordered[:_MAX_ITEMS])
+
+
+def _eastern_datetime(value: datetime) -> datetime:
+    zone = ZoneInfo(_EASTERN)
+    first = value.replace(tzinfo=zone, fold=0)
+    if first.utcoffset() != value.replace(tzinfo=zone, fold=1).utcoffset():
+        raise ValueError("calendar gives an ambiguous or nonexistent Eastern time")
+    return first.astimezone(UTC)
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("official source time has no timezone")
+    return value.astimezone(UTC)
+
+
+def _stable_id(source: str, identity: str) -> str:
+    return sha256(f"{source}\0{identity}".encode()).hexdigest()
+
+
+def _display_title(text: str) -> str:
+    return " ".join(text.split())[:300]
+
+
+def _fetch(fetch: RssFetcher, url: str, accepted_types: set[str]) -> FetchedDocument:
+    result = fetch(url, _TIMEOUT_SECONDS, _MAX_DOCUMENT_BYTES, _USER_AGENT)
+    _require_https_host(result.final_url, urlsplit(url).hostname)
+    if result.content_type.partition(";")[0].strip().lower() not in accepted_types:
+        raise ValueError("official document returned an unexpected content type")
+    if not result.body or len(result.body) > _MAX_DOCUMENT_BYTES:
+        raise ValueError("official document violates bounded payload size")
+    return result
+
+
+class _SameSourceRedirect(HTTPRedirectHandler):
+    def __init__(self, host: str | None) -> None:
+        super().__init__()
+        self._host = host
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_https_host(newurl, self._host)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_document(url: str, timeout: float, max_bytes: int, agent: str) -> FetchedDocument:
+    host = urlsplit(url).hostname
+    _require_https_host(url, host)
+    opener = build_opener(_SameSourceRedirect(host))
+    request = Request(url, headers={"User-Agent": agent})
+    with opener.open(request, timeout=timeout) as response:
+        body = response.read(max_bytes + 1)
+        final_url = response.geturl()
+        content_type = response.headers.get("Content-Type", "")
+    if len(body) > max_bytes:
+        raise ValueError("official response exceeds bounded payload size")
+    return FetchedDocument(body, final_url, content_type)
+
+
+def _require_https_host(url: str, host: str | None) -> None:
+    parsed = urlsplit(url)
+    if (
+        not host
+        or parsed.scheme != "https"
+        or parsed.hostname != host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port not in (None, 443)
+    ):
+        raise ValueError("official source URL must stay on its HTTPS host")

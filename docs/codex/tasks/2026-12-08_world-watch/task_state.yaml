@@ -1,0 +1,23 @@
+schema_version: 1
+task_id: "2026-12-08_world-watch"
+status: verified
+objective: "Livrer le lot de veille mondiale en observation dans TradingIG."
+scope:
+  allowed: ["flux publics", "découverte ciblée autorisée", "journal local", "collecte et affichage GUI V2"]
+  excluded: ["score de sentiment", "utilisation dans les décisions", "ordres IG"]
+requirements: ["SR Method 4.1", "métadonnées et couverture datées", "cadence bornée", "budget Tavily partagé"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/adapters/official_market_watch.py"
+  - "src/trading_ig_assistant/adapters/market_watch_discovery.py"
+  - "src/trading_ig_assistant/domain/market_watch.py"
+  - "src/trading_ig_assistant/services/market_watch_service.py"
+  - "src/trading_ig_assistant/app/qt_market_watch_controller.py"
+  - "src/trading_ig_assistant/ui/pages/market_watch_panel.py"
+  - "docs/CURRENT_STATE.md"
+verification:
+  status: pass
+  checks: ["tests unitaires", "intégration", "rendu Windows", "lectures réseau publiques", "reprise SQLite", "cohérence SR 4.1"]
+next_action: "Traiter le lot de sentiment avec preuves et comparaison en replay."
+stop_reason: null

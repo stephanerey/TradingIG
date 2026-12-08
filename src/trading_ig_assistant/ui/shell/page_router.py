@@ -20,6 +20,7 @@ from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
+from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
@@ -56,6 +57,7 @@ class PageRouter(QtCore.QObject):
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
         manual_demo_controller: ManualDemoController | None = None,
+        market_watch_controller: MarketWatchController | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
@@ -64,6 +66,7 @@ class PageRouter(QtCore.QObject):
         self._api_credentials_controller = api_credentials_controller
         self._ig_profiles_controller = ig_profiles_controller
         self._manual_demo_controller = manual_demo_controller
+        self._market_watch_controller = market_watch_controller
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -170,6 +173,8 @@ class PageRouter(QtCore.QObject):
                 page = history
             elif key == "macro":
                 macro = MacroPage(self._language)
+                if self._market_watch_controller is not None:
+                    macro.attach_market_watch(self._market_watch_controller)
                 macro.news_refresh_requested.connect(self.macro_news_refresh_requested)
                 macro.ai_analysis_requested.connect(self.macro_ai_analysis_requested)
                 if self._macro_snapshot is not None:

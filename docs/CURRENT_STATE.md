@@ -1,5 +1,21 @@
 # CURRENT_STATE.md — TradingIG
 
+## Veille mondiale en observation — 2026-12-08
+
+- **Macro / IA → Veille mondiale** affiche communiqués, actualités et
+  échéances. Le tableau indique la source, les marchés associés par thème,
+  l’heure annoncée ou publiée, la réception et le délai mesurable.
+- La veille démarre à la demande. Les communiqués publics sont relus toutes
+  les cinq minutes, les calendriers toutes les heures et GDELT toutes les
+  trente minutes lorsqu’il est activé. Les recherches Trump et Musk
+  sont horaires, facultatives et soumises au budget Tavily partagé.
+- Le journal SQLite permet de retrouver les observations et les résultats de
+  collecte à la relance. Les heures d’origine incertaines restent inconnues.
+  Les dates sans heure Eurostat restent affichées à la journée près.
+- Les limites de couverture, les résultats réseau et la campagne locale sont
+  consignés dans la [vérification du lot](codex/tasks/2026-12-08_world-watch/verification.md).
+  Le lot suivant couvre le sentiment avec preuves et la comparaison en replay.
+
 ## Ordres manuels IG DEMO — 2026-12-08
 
 - La GUI V2 présente **Positions et ordres → IG DEMO manuel** pour le compte CFD en EUR.

@@ -1,0 +1,305 @@
+from datetime import UTC, datetime, timedelta
+from urllib.error import HTTPError
+from urllib.request import Request
+
+import pytest
+
+from trading_ig_assistant.adapters.official_market_watch import (
+    BEA_CALENDAR_URL,
+    BLS_CALENDAR_URL,
+    BOE_NEWS_URL,
+    BOJ_NEWS_URL,
+    COUNCIL_NEWS_URL,
+    EUROSTAT_CALENDAR_REFERENCE,
+    EUROSTAT_CALENDAR_URL,
+    WHITE_HOUSE_ACTIONS_URL,
+    _SameSourceRedirect,
+    official_market_watch_sources,
+)
+from trading_ig_assistant.adapters.official_rss_news import FetchedDocument, RssFetcher
+from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.market_watch import WatchSource
+
+NOW = datetime(2026, 12, 8, 17, tzinfo=UTC)
+DECEMBER_FED = "https://www.federalreserve.gov/newsevents/2026-december.htm"
+JANUARY_FED = "https://www.federalreserve.gov/newsevents/2027-january.htm"
+
+
+def _source(source_id: str, fetch: RssFetcher) -> WatchSource:
+    return next(
+        source
+        for source in official_market_watch_sources(fetcher=fetch)
+        if source.source_id == source_id
+    )
+
+
+def _document(expected_url: str, mime: str, body: str, *, byte_limit: int = 500_000) -> RssFetcher:
+    def fetch(url: str, timeout: float, max_bytes: int, agent: str) -> FetchedDocument:
+        assert url == expected_url
+        assert timeout == 5
+        assert max_bytes == byte_limit
+        assert agent.startswith("TradingIG-context/")
+        return FetchedDocument(body.encode(), url, mime)
+
+    return fetch
+
+
+def _rss(item: str) -> str:
+    return f'<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel>{item}</channel></rss>'
+
+
+def _event(
+    uid: str, title: str, time: str, *, attributes: str = "", status: str = "CONFIRMED"
+) -> str:
+    return (
+        f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART{attributes}:{time}\r\n"
+        f"SUMMARY:{title}\r\nSTATUS:{status}\r\nEND:VEVENT\r\n"
+    )
+
+
+def _ics(*events: str) -> str:
+    return f"BEGIN:VCALENDAR\r\n{''.join(events)}END:VCALENDAR\r\n"
+
+
+def _fed_row(time: str, title: str, day: str) -> str:
+    return (
+        f'<div class="row"><div class="col-xs-2"><p>{time}</p></div>'
+        f'<div class="col-xs-7"><p><a>{title}</a></p><p>More details</p></div>'
+        f'<div class="col-xs-3"><p>{day}</p><p>December</p></div></div>'
+    )
+
+
+def test_official_market_watch_registers_public_independent_source_intervals() -> None:
+    sources = official_market_watch_sources()
+
+    assert len({source.source_id for source in sources}) == len(sources) == 11
+    assert sum(source.kind == "official" for source in sources) == 7
+    assert sum(source.kind == "calendar" for source in sources) == 4
+    assert all(not source.uses_credits for source in sources)
+    assert all(source.interval_seconds == 300 for source in sources if source.kind == "official")
+    assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
+
+
+def test_bank_of_england_rss_keeps_exact_time_and_official_link() -> None:
+    link = "https://www.bankofengland.co.uk/news/2026/december/a-statement"
+    body = _rss(
+        f"<item><title>Bank of England statement</title><link>{link}</link>"
+        "<pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate></item>"
+    )
+    source = _source("boe-news-rss", _document(BOE_NEWS_URL, "text/xml", body))
+
+    item = source.poll(NOW).items[0]
+
+    assert item.source_url == link
+    assert item.published_at_utc == datetime(2026, 12, 8, 10, tzinfo=UTC)
+    assert item.category is ContextCategory.CENTRAL_BANK
+    assert {"europe", "uk"}.issubset(item.tags)
+
+
+def test_white_house_actions_rss_keeps_title_publication_and_us_source() -> None:
+    link = "https://www.whitehouse.gov/presidential-actions/2026/12/a-proclamation/"
+    body = _rss(
+        f"<item><title>A proclamation</title><link>{link}</link>"
+        "<pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate>"
+        "<description>Full document body</description></item>"
+    )
+    source = _source(
+        "white-house-presidential-actions",
+        _document(WHITE_HOUSE_ACTIONS_URL, "application/rss+xml", body, byte_limit=2_000_000),
+    )
+
+    item = source.poll(NOW).items[0]
+
+    assert source.interval_seconds == 300
+    assert item.title == "A proclamation"
+    assert item.source_url == link
+    assert item.published_at_utc == datetime(2026, 12, 8, 10, tzinfo=UTC)
+    assert item.verification == "official"
+    assert "us" in item.tags
+
+
+def test_council_revision_keeps_identity_and_only_records_update() -> None:
+    def get_item(update: str):
+        body = _rss(
+            "<item><title>Council statement</title><guid>statement</guid>"
+            "<link>https://www.consilium.europa.eu/en/press/statement/</link>"
+            f"<atom:updated>{update}</atom:updated></item>"
+        )
+        source = _source(
+            "council-eu-press-rss", _document(COUNCIL_NEWS_URL, "application/rss+xml", body)
+        )
+        return source.poll(NOW).items[0]
+
+    first = get_item("2026-12-08T12:15:00+01:00")
+    revised = get_item("2026-12-08T16:30:00+01:00")
+
+    assert first.item_id == revised.item_id
+    assert first.published_at_utc is revised.published_at_utc is None
+    assert first.updated_at_utc == datetime(2026, 12, 8, 11, 15, tzinfo=UTC)
+    assert revised.updated_at_utc == datetime(2026, 12, 8, 15, 30, tzinfo=UTC)
+    assert revised.category is ContextCategory.GEOPOLITICAL
+    assert revised.verification == "official"
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    (
+        ("http://www.boj.or.jp/en/release/", "https://www.boj.or.jp/en/release/"),
+        ("http://untrusted.example/en/release/", None),
+        ("https://www.boj.or.jp@untrusted.example/en/release/", None),
+    ),
+)
+def test_bank_of_japan_only_upgrades_its_own_http_item_links(
+    link: str,
+    expected: str | None,
+) -> None:
+    body = _rss(
+        f"<item><title>Bank of Japan schedule</title><link>{link}</link>"
+        "<pubDate>Tue, 08 Dec 2026 16:00:00 +0900</pubDate></item>"
+    )
+    source = _source("boj-news-rss", _document(BOJ_NEWS_URL, "text/xml", body))
+
+    if expected is None:
+        with pytest.raises(ValueError, match="HTTPS host"):
+            source.poll(NOW)
+        return
+
+    item = source.poll(NOW).items[0]
+    assert item.source_url == expected
+    assert item.published_at_utc == datetime(2026, 12, 8, 7, tzinfo=UTC)
+    assert item.updated_at_utc is None
+    assert item.category is ContextCategory.CENTRAL_BANK
+
+
+def test_bea_calendar_reads_utc_eastern_and_folded_title_and_excludes_other_dates() -> None:
+    title = "Gross Domestic Product\\, Preliminary"
+    schedule = _ics(
+        _event("gdp", title, "20261214T083000", attributes=";TZID=America/New_York"),
+        _event("trade", "Trade in Goods\r\n  and Services", "20261209T133000Z"),
+        _event("day-only", "Publication date", "20261209", attributes=";VALUE=DATE"),
+        _event("outside", "Publication next year", "20270201T133000Z"),
+        _event("cancelled", "Cancelled release", "20261210T133000Z", status="CANCELLED"),
+    )
+    source = _source("bea-release-calendar", _document(BEA_CALENDAR_URL, "text/calendar", schedule))
+
+    result = source.poll(NOW)
+
+    assert result.status == "available"
+    assert result.credits == 0
+    trade, gross_domestic_product = result.items
+    assert trade.title == "Trade in Goods and Services"
+    assert trade.scheduled_at_utc == datetime(2026, 12, 9, 13, 30, tzinfo=UTC)
+    assert gross_domestic_product.title == "Gross Domestic Product, Preliminary"
+    assert gross_domestic_product.scheduled_at_utc == datetime(2026, 12, 14, 13, 30, tzinfo=UTC)
+    assert all(item.category is ContextCategory.GROWTH for item in result.items)
+    assert all(item.published_at_utc is None for item in result.items)
+
+
+def test_bls_calendar_retains_identity_across_eastern_time_revisions() -> None:
+    def get_item(time: str):
+        schedule = _ics(_event("cpi", "Consumer Price Index", time))
+        source = _source(
+            "bls-release-calendar", _document(BLS_CALENDAR_URL, "text/calendar", schedule)
+        )
+        return source.poll(datetime(2026, 6, 1, tzinfo=UTC)).items[0]
+
+    first = get_item("20260610T083000")
+    revised = get_item("20260611T083000")
+
+    assert first.item_id == revised.item_id
+    assert first.scheduled_at_utc == datetime(2026, 6, 10, 12, 30, tzinfo=UTC)
+    assert revised.scheduled_at_utc == datetime(2026, 6, 11, 12, 30, tzinfo=UTC)
+    assert first.category is ContextCategory.INFLATION
+
+
+def test_eurostat_preserves_date_precision_in_luxembourg_calendar_window() -> None:
+    schedule = _ics(
+        _event("yesterday", "Consumer Price Index", "20261208", attributes=";VALUE=DATE"),
+        _event("too-old", "Labour Force", "20261207", attributes=";VALUE=DATE"),
+        _event("last-day", "Gross Domestic Product", "20270108", attributes=";VALUE=DATE"),
+        _event("outside", "Other release", "20270109", attributes=";VALUE=DATE"),
+    ).replace("BEGIN:VEVENT", "BEGIN:VEVENT\r\nDTSTAMP:20261208T230000Z")
+    source = _source(
+        "eurostat-release-calendar",
+        _document(EUROSTAT_CALENDAR_URL, "text/plain", schedule),
+    )
+    now = datetime(2026, 12, 8, 23, 30, tzinfo=UTC)
+
+    previous_day, last_day = source.poll(now).items
+    refreshed_source = _source(
+        "eurostat-release-calendar",
+        _document(
+            EUROSTAT_CALENDAR_URL, "text/plain", schedule.replace("UID:yesterday", "UID:new")
+        ),
+    )
+
+    assert refreshed_source.poll(now).items[0].item_id == previous_day.item_id
+    assert previous_day.scheduled_date.isoformat() == "2026-12-08"
+    assert last_day.scheduled_date.isoformat() == "2027-01-08"
+    assert previous_day.category is ContextCategory.INFLATION
+    assert all(
+        item.source_url == EUROSTAT_CALENDAR_REFERENCE
+        and item.observed_at_utc == now
+        and item.scheduled_at_utc is None
+        and item.updated_at_utc is None
+        and item.published_at_utc is None
+        for item in (previous_day, last_day)
+    )
+
+
+def test_fomc_preserves_exact_source_slots_when_a_future_month_is_unpublished() -> None:
+    calls = []
+    december = (
+        '<h4 class="cal-nojs__rowTitle">FOMC Meetings</h4>'
+        + _fed_row("2:00 p.m.", "FOMC Meeting", "9")
+        + _fed_row("2:30 p.m.", "FOMC Press Conference", "9")
+        + _fed_row("2:00 p.m.", "FOMC Minutes", "30")
+        + '<h4 class="cal-nojs__rowTitle">Other events</h4>'
+        + _fed_row("1:00 p.m.", "FOMC Meeting", "10")
+    )
+
+    def fetch(url: str, *_args) -> FetchedDocument:
+        calls.append(url)
+        if url == JANUARY_FED:
+            raise HTTPError(url, 404, "not found", {}, None)
+        assert url == DECEMBER_FED
+        return FetchedDocument(december.encode(), url, "text/html")
+
+    result = _source("fed-fomc-calendar", fetch).poll(NOW)
+
+    assert calls == [DECEMBER_FED, JANUARY_FED]
+    assert result.status == "partial"
+    assert result.detail == "calendar_future_month_unpublished"
+    decision, conference, minutes = result.items
+    assert decision.title == "FOMC Meeting"
+    assert decision.scheduled_at_utc == datetime(2026, 12, 9, 19, tzinfo=UTC)
+    assert conference.title == "FOMC Press Conference"
+    assert conference.scheduled_at_utc - decision.scheduled_at_utc == timedelta(minutes=30)
+    assert minutes.title == "FOMC Minutes"
+    assert minutes.scheduled_at_utc == datetime(2026, 12, 30, 19, tzinfo=UTC)
+    assert all(item.source_url == DECEMBER_FED for item in result.items)
+
+
+def test_fomc_rejects_an_untimed_event_instead_of_inventing_a_schedule() -> None:
+    body = '<h4 class="cal-nojs__rowTitle">FOMC Meetings</h4>' + _fed_row(
+        "TBD", "FOMC Meeting", "9"
+    )
+    source = _source("fed-fomc-calendar", _document(DECEMBER_FED, "text/html", body))
+
+    with pytest.raises(ValueError, match="no exact Eastern time"):
+        source.poll(NOW)
+
+
+@pytest.mark.parametrize(
+    "target",
+    (
+        "http://www.bls.gov/redirect",
+        "https://untrusted.example/redirect",
+        "https://www.bls.gov:444/",
+    ),
+)
+def test_network_redirect_stays_on_the_exact_https_source_host(target: str) -> None:
+    handler = _SameSourceRedirect("www.bls.gov")
+
+    with pytest.raises(ValueError, match="HTTPS host"):
+        handler.redirect_request(Request(BLS_CALENDAR_URL), None, 302, "", {}, target)

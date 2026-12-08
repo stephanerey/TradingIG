@@ -41,7 +41,9 @@
 - `src/trading_ig_assistant/adapters/ig_manual_demo.py`
 - `src/trading_ig_assistant/adapters/ig_rest.py`
 - `src/trading_ig_assistant/adapters/ig_streaming.py`
+- `src/trading_ig_assistant/adapters/market_watch_discovery.py`
 - `src/trading_ig_assistant/adapters/news_provider.py`
+- `src/trading_ig_assistant/adapters/official_market_watch.py`
 - `src/trading_ig_assistant/adapters/official_rss_news.py`
 - `src/trading_ig_assistant/adapters/openai_market_context.py`
 - `src/trading_ig_assistant/adapters/tavily_extract.py`
@@ -77,6 +79,7 @@
 - `src/trading_ig_assistant/app/qt_macro_context_controller.py`
 - `src/trading_ig_assistant/app/qt_manual_demo_controller.py`
 - `src/trading_ig_assistant/app/qt_market_stream_controller.py`
+- `src/trading_ig_assistant/app/qt_market_watch_controller.py`
 - `src/trading_ig_assistant/app/qt_paper_session_controller.py`
 - `src/trading_ig_assistant/app/qt_runtime_bridge.py`
 - `src/trading_ig_assistant/app/qt_scanner_session_controller.py`
@@ -102,6 +105,7 @@
 - `src/trading_ig_assistant/domain/market_history.py`
 - `src/trading_ig_assistant/domain/market_intelligence.py`
 - `src/trading_ig_assistant/domain/market_navigation.py`
+- `src/trading_ig_assistant/domain/market_watch.py`
 - `src/trading_ig_assistant/domain/markets.py`
 - `src/trading_ig_assistant/domain/paper_proposals.py`
 - `src/trading_ig_assistant/domain/pending_orders.py`
@@ -154,6 +158,7 @@
 - `src/trading_ig_assistant/services/market_intelligence_service.py`
 - `src/trading_ig_assistant/services/market_navigation_catalog_service.py`
 - `src/trading_ig_assistant/services/market_scanner_service.py`
+- `src/trading_ig_assistant/services/market_watch_service.py`
 - `src/trading_ig_assistant/services/multi_market_session_candle_service.py`
 - `src/trading_ig_assistant/services/news_ai_evidence_service.py`
 - `src/trading_ig_assistant/services/news_collection_service.py`
@@ -224,6 +229,7 @@
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
+- `src/trading_ig_assistant/ui/pages/market_watch_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
 - `src/trading_ig_assistant/ui/pages/positions_page.py`
 - `src/trading_ig_assistant/ui/pages/scanner_page.py`

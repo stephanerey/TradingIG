@@ -39,6 +39,15 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/paper_history*.py` : journal Paper append-only expurgé pour l'UI, sans payload interne ni mélange Paper/broker.
 - `app/projections/paper_ticket.py` : contrôle préalable strict d'un produit catalogue exact avant préparation Paper; binding configuré, cotation live fraîche, métadonnées produit et devise attestée sont obligatoires, sans inférence par libellé.
 - `app/projections/macro*.py`, `app/qt_macro_context_controller.py` : collecte RSS Fed/BCE uniquement sur action explicite; appel OpenAI consultatif distinct, borné, lancé seulement après aperçu et consentement à usage unique, sans exécution automatique.
+- `app/qt_market_watch_controller.py`, `ui/pages/market_watch_panel.py` :
+  veille en observation dans Macro / IA, collecte en worker Qt, démarrage et pause,
+  affichage des échéances, de l’attribution et de la couverture par source.
+- `adapters/official_market_watch.py`, `adapters/market_watch_discovery.py` :
+  flux publics RSS et calendriers, découverte GDELT et recherche Tavily ciblée
+  à quota partagé avec le runtime d’intelligence.
+- `services/market_watch_service.py`, `domain/market_watch.py` :
+  observation horodatée, déduplication et reprise du journal SQLite existant,
+  dans un périmètre indépendant des comptes et des calculs de trading.
 - `app/projections/optimization*.py` : diagnostic local gouverné de l'aptitude du dataset; état `INSUFFICIENT_EVIDENCE`, blocages auditables et aucune proposition tant que versions/replay hors échantillon manquent.
 - `app/ui_facade.py` : frontière de lecture consommée par le shell V2.
 - `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct. Le bandeau compte utilise

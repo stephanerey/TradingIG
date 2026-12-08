@@ -102,3 +102,35 @@ Références : [Fed](https://www.federalreserve.gov/newsevents/calendar.htm),
    décisions et conserver la capacité de suspendre toute nouvelle collecte ou
    tout test DEMO. Le passage à l'automatisation relève d'une validation R08
    séparée.
+
+## Lot 2 livré · Sources et cadences
+
+La collecte s’active dans **Macro / IA → Veille mondiale** et s’exécute tant que
+TradingIG est ouvert et que la veille est active. Une actualisation manuelle
+respecte les échéances de lecture et les quotas.
+
+| Source | Données collectées | Cadence |
+| --- | --- | --- |
+| [Fed](https://www.federalreserve.gov/feeds/press_monetary.xml), [BCE](https://www.ecb.europa.eu/rss/press.html), [Banque d’Angleterre](https://www.bankofengland.co.uk/rss/news), [Banque du Japon](https://www.boj.or.jp/en/rss/whatsnew.xml) | Titres de communiqués officiels, lien et heure de publication | 5 min |
+| [Conseil de l’UE](https://www.consilium.europa.eu/en/rss/pressreleases.ashx) | Communiqués européens, notamment sanctions, diplomatie et commerce, avec heure de mise à jour | 5 min |
+| [Maison-Blanche](https://www.whitehouse.gov/presidential-actions/feed/) | Actes présidentiels officiels, notamment décrets, mémorandums et proclamations, avec heure de publication | 5 min |
+| [EIA](https://www.eia.gov/rss/todayinenergy.xml) | Publications *Today in Energy* sur l’offre, la demande et les marchés de l’énergie | 5 min |
+| [FOMC](https://www.federalreserve.gov/newsevents/calendar.htm) | Décisions, conférences de presse et comptes rendus avec horaire publié | 1 h |
+| [BLS](https://www.bls.gov/help/hlpiCAL.htm), [BEA](https://www.bea.gov/news/schedule/icalendar) | Échéances américaines officielles sur l’emploi, les prix et l’activité | 1 h |
+| [Eurostat](https://ec.europa.eu/eurostat/web/main/news/release-calendar) | Dates officielles des indicateurs européens, selon le calendrier Europe/Luxembourg | 1 h |
+| [GDELT DOC](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) | Découverte mondiale et multilingue sur les sanctions, les tarifs douaniers, le transport maritime, le pétrole et les restrictions à l’exportation. Recherche sur les 6 dernières heures si GDELT est activé dans la configuration. | 30 min |
+| [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Recherche ciblée sur Donald Trump via X et Truth Social, et sur Elon Musk via X. Les articles de presse qui nomment la personne peuvent compléter les liens originaux repérés. | 1 h par personne, avec activation dédiée |
+
+Le calendrier collecte les échéances de la veille à 30 jours et affiche celles
+à venir. Chaque événement indique l’heure d’origine disponible, l’heure de
+réception en UTC et le statut d’attribution. L’heure manquante d’une échéance
+Eurostat reste inconnue. La vue distingue la publication, la mise à jour et
+l’échéance. Elle affiche un retard quand les horodatages le permettent.
+
+Le tableau des sources indique l’état, la dernière réussite, la prochaine
+lecture et l’interruption constatée au-delà de la cadence. Seules les
+recherches Tavily consomment des crédits Tavily. Le budget programmé partagé
+est de 704 crédits mensuels, sur un plafond total de 900. Le tableau affiche
+les crédits comptabilisés pour la dernière tentative. Les métadonnées et les
+états de couverture sont récupérés à la relance. La notation et l’utilisation
+des informations dans la décision de trading relèvent du lot 3.

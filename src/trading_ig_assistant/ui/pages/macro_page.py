@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.macro import MacroVM
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.market_watch_panel import MarketWatchController, MarketWatchPanel
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
 
@@ -21,6 +22,7 @@ class MacroPage(QtWidgets.QWidget):
         self._ai_key_present = False
         self._ai_busy = False
         self._ai_error: str | None = None
+        self.market_watch_panel: MarketWatchPanel | None = None
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -219,6 +221,11 @@ class MacroPage(QtWidgets.QWidget):
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
+    def attach_market_watch(self, controller: MarketWatchController) -> None:
+        if self.market_watch_panel is None:
+            self.market_watch_panel = MarketWatchPanel(self._language, controller)
+            self.tabs.addTab(self.market_watch_panel, self._language.text("watch.tab"))
+
     def set_snapshot(self, snapshot: MacroVM) -> None:
         self._snapshot = snapshot
         self._refresh_news()
@@ -254,6 +261,10 @@ class MacroPage(QtWidgets.QWidget):
         self.safety.setText(self._language.text("macro.ai_safety"))
         for index, key in enumerate(PAGE_SPEC_BY_KEY["macro"].tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
+        if self.market_watch_panel is not None:
+            watch_index = self.tabs.indexOf(self.market_watch_panel)
+            self.tabs.setTabText(watch_index, self._language.text("watch.tab"))
+            self.market_watch_panel.retranslate_ui()
         keys = (
             "macro.news_unavailable",
             "macro.calendar_unavailable",

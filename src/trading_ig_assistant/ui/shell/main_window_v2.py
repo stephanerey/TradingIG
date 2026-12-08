@@ -19,6 +19,8 @@ from trading_ig_assistant.adapters.credentials import (
     KeyringCredentialStore,
 )
 from trading_ig_assistant.adapters.gdelt_news import GdeltNewsProvider
+from trading_ig_assistant.adapters.market_watch_discovery import market_watch_discovery_sources
+from trading_ig_assistant.adapters.official_market_watch import official_market_watch_sources
 from trading_ig_assistant.adapters.official_rss_news import (
     ecb_press_news_provider,
     federal_reserve_monetary_news_provider,
@@ -47,6 +49,7 @@ from trading_ig_assistant.app.qt_market_stream_controller import (
     DEFAULT_PRIORITY_REFERENCE_EPICS,
     CatalogueMarketStreamController,
 )
+from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
 from trading_ig_assistant.app.qt_runtime_bridge import RuntimeQtBridge
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
@@ -78,6 +81,7 @@ from trading_ig_assistant.services.market_intelligence_scheduler import (
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
+from trading_ig_assistant.services.market_watch_service import MarketWatchService
 from trading_ig_assistant.services.quote_candle_fallback_service import (
     QuoteCandleFallbackService,
 )
@@ -113,6 +117,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         scanner_session_controller: ScannerSessionController | None = None,
         paper_session_controller: PaperSessionController | None = None,
         macro_context_controller: MacroContextController | None = None,
+        market_watch_controller: MarketWatchController | None = None,
         manual_demo_controller: ManualDemoController | None = None,
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
@@ -130,6 +135,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._scanner_session_controller = scanner_session_controller
         self._paper_session_controller = paper_session_controller
         self._macro_context_controller = macro_context_controller
+        self._market_watch_controller = market_watch_controller
+        if market_watch_controller is not None:
+            market_watch_controller.ready_to_close.connect(self.close)
         self._manual_demo_controller = manual_demo_controller
         self._api_credentials_controller = api_credentials_controller
         self._ig_profiles_controller = ig_profiles_controller
@@ -443,6 +451,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._api_credentials_controller,
             self._ig_profiles_controller,
             self._manual_demo_controller,
+            self._market_watch_controller,
         )
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
@@ -716,6 +725,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._market_watch_controller is not None and not self._market_watch_controller.close():
+            self.statusBar().showMessage(self.language.text("connection.closing"), 0)
+            event.ignore()
+            return
         if self._manual_demo_controller is not None and not self._manual_demo_controller.close():
             self.statusBar().showMessage(self.language.text("connection.closing"), 0)
             event.ignore()
@@ -848,6 +861,30 @@ def run_gui_v2() -> int:
     tavily_api_key = (
         api_credentials.get_api_key("tavily") if tavily_enabled else None
     )
+    quota_manager = ResearchQuotaManager(
+        JsonResearchQuotaStore(default_research_quota_path(config_path))
+    )
+
+    def watch_tavily_provider() -> TavilyNewsProvider | None:
+        key = enabled_api_key("tavily")
+        return TavilyNewsProvider(TavilyNewsConfig(api_key=key)) if key else None
+
+    def watch_gdelt_provider() -> GdeltNewsProvider | None:
+        return GdeltNewsProvider() if config.api_providers["gdelt"].enabled else None
+
+    market_watch_controller = MarketWatchController(
+        MarketWatchService(
+            (
+                *official_market_watch_sources(),
+                *market_watch_discovery_sources(
+                    tavily_provider_reader=watch_tavily_provider,
+                    quota_manager=quota_manager,
+                    gdelt_provider_reader=watch_gdelt_provider,
+                ),
+            ),
+            JournalEventRepository(candle_store),
+        )
+    )
     intelligence_runtime = MarketIntelligenceRuntime(
         official_providers=official_news_providers,
         gdelt_provider=(
@@ -863,9 +900,7 @@ def run_gui_v2() -> int:
             if tavily_api_key is not None
             else None
         ),
-        quota_manager=ResearchQuotaManager(
-            JsonResearchQuotaStore(default_research_quota_path(config_path))
-        ),
+        quota_manager=quota_manager,
         freshness_policy=IntelligenceFreshnessPolicy(
             breaking_news=timedelta(
                 hours=config.market_intelligence.breaking_news_hours
@@ -901,6 +936,7 @@ def run_gui_v2() -> int:
         scanner_session_controller=scanner_session_controller,
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
+        market_watch_controller=market_watch_controller,
         manual_demo_controller=manual_demo_controller,
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,
