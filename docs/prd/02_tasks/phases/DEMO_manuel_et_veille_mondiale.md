@@ -134,3 +134,24 @@ est de 704 crédits mensuels, sur un plafond total de 900. Le tableau affiche
 les crédits comptabilisés pour la dernière tentative. Les métadonnées et les
 états de couverture sont récupérés à la relance. La notation et l’utilisation
 des informations dans la décision de trading relèvent du lot 3.
+
+## Lot 3 · Note par marché et comparaison de décisions
+
+**Macro / IA → Note par marché** présente les cinq références du Scanner.
+La note technique existante y côtoie un biais d’actualité expérimental, les
+contributions signées et leurs sources, la confiance et le risque calendrier.
+Le menu permet de comparer les horizons de 6 h et de 24 h. Le bouton
+**Exemple expliqué** détaille le calcul sur un cas fictif.
+
+Les premières règles directionnelles couvrent l’offre de pétrole brut attestée
+par l’EIA et l’effet hypothétique d’une variation explicite des taux de la Fed
+sur l’or. Les métadonnées sociales et les titres sans fait qualifié restent
+consultables. Une décision ou conférence FOMC datée ouvre une fenêtre de
+temporisation pour US Tech 100 et l’or. Une date seule appelle à la vigilance.
+
+Le moteur R11 compare déjà les décisions de trois variantes sur les mêmes
+bougies et avec les seules observations connues au moment de chaque décision.
+Le scénario FOMC et ses résultats sont décrits dans la
+[vérification du lot](../../../codex/tasks/2026-12-08_market-sentiment/verification.md).
+La comparaison des résultats financiers à coûts identiques et la validation
+hors échantillon restent à établir sur des données locales suffisantes.

@@ -1,0 +1,317 @@
+"""Explainable research hypotheses from attributable watch metadata."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from urllib.parse import SplitResult, urlsplit
+from zoneinfo import ZoneInfo
+
+from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
+from trading_ig_assistant.domain.market_sentiment import (
+    SENTIMENT_POLICY_VERSION,
+    MarketSentiment,
+    SentimentEvidence,
+    SentimentHorizon,
+)
+from trading_ig_assistant.domain.market_watch import WatchItem
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.market_intelligence_service import (
+    canonicalize_source_url,
+    normalize_headline,
+)
+
+__all__ = ["SENTIMENT_POLICY_VERSION", "score_market_sentiment"]
+
+FED_HOLD_BEFORE = timedelta(minutes=30)
+FED_HOLD_AFTER = timedelta(minutes=15)
+_HORIZONS = {
+    SentimentHorizon.INTRADAY: timedelta(hours=6),
+    SentimentHorizon.DAY: timedelta(hours=24),
+}
+_FED_HOST = "www.federalreserve.gov"
+_EIA_HOST = "www.eia.gov"
+_CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
+_HEDGED_CLAIM = re.compile(
+    r"\b(?:if|may|might|could|would|can|will|expected|expects|forecasts?|plans?|seeks?|"
+    r"likely|reportedly|no|not|never|denies|denied|allegedly)\b"
+)
+
+
+@dataclass(frozen=True)
+class _HeadlineRule:
+    market: CanonicalUnderlyingId
+    category: ContextCategory
+    host: str
+    path_prefix: str
+    pattern: re.Pattern[str]
+    reason: str
+    family: str
+    points: int
+
+
+_RULES = (
+    _HeadlineRule(
+        CanonicalUnderlyingId.US_CRUDE,
+        ContextCategory.ENERGY,
+        _EIA_HOST,
+        "/todayinenergy/",
+        re.compile(
+            r"^(?:u s )?(?:crude oil|oil) (?:production|supply) "
+            r"(?:(?:has been|was|is|has) )?"
+            r"(?:halted|shut down|fell|declined|cut|fallen|decreased)\b"
+        ),
+        "oil_supply_drop",
+        "crude_supply",
+        50,
+    ),
+    _HeadlineRule(
+        CanonicalUnderlyingId.US_CRUDE,
+        ContextCategory.ENERGY,
+        _EIA_HOST,
+        "/todayinenergy/",
+        re.compile(
+            r"^(?:u s )?(?:crude oil|oil) (?:production|supply) "
+            r"(?:(?:has been|was|is|has) )?(?:resumed|rose|risen|increased|rebounded)\b"
+        ),
+        "oil_supply_rise",
+        "crude_supply",
+        -50,
+    ),
+    _HeadlineRule(
+        CanonicalUnderlyingId.SPOT_GOLD,
+        ContextCategory.CENTRAL_BANK,
+        _FED_HOST,
+        "/newsevents/pressreleases/monetary",
+        re.compile(
+            r"^(?:the )?federal reserve (?:lowers|lowered|cuts|cut|reduces|reduced) "
+            r"(?:the )?target range for (?:the )?federal funds rate\b"
+        ),
+        "fed_rate_cut",
+        "fed_rates",
+        35,
+    ),
+    _HeadlineRule(
+        CanonicalUnderlyingId.SPOT_GOLD,
+        ContextCategory.CENTRAL_BANK,
+        _FED_HOST,
+        "/newsevents/pressreleases/monetary",
+        re.compile(
+            r"^(?:the )?federal reserve (?:raises|raised|hikes|hiked|increases|increased) "
+            r"(?:the )?target range for (?:the )?federal funds rate\b"
+        ),
+        "fed_rate_hike",
+        "fed_rates",
+        -35,
+    ),
+)
+_FED_DECISIONS = {"fomc meeting", "fomc press conference", "fomc rate decision"}
+_OTHER_CALENDARS = {"www.bea.gov", "www.bls.gov", "ec.europa.eu"}
+
+
+@dataclass(frozen=True)
+class _CalendarTiming:
+    risk: EventRisk
+    timing: str
+    until_utc: datetime | None = None
+    item: WatchItem | None = None
+
+
+def score_market_sentiment(
+    market: CanonicalUnderlyingId,
+    items: tuple[WatchItem, ...],
+    *,
+    as_of_utc: datetime,
+    horizon: SentimentHorizon = SentimentHorizon.INTRADAY,
+    calendar_covered: bool = False,
+) -> MarketSentiment:
+    """Return the versioned methodology, eligible evidence and known timing at a clock instant."""
+
+    if as_of_utc.tzinfo is None or as_of_utc.utcoffset() != UTC.utcoffset(as_of_utc):
+        raise ValueError("market sentiment evaluation must use UTC")
+    duration = _HORIZONS[horizon]
+    relevant = tuple(
+        item for item in items if market in item.markets and item.observed_at_utc <= as_of_utc
+    )
+    timing = _calendar_timing(relevant, as_of_utc, calendar_covered=calendar_covered)
+    evidence = _directional_evidence(market, relevant, as_of_utc, duration)
+    points = tuple(row.contribution for row in evidence if row.contribution is not None)
+    contradictory = any(point < 0 for point in points) and any(point > 0 for point in points)
+    score = max(-100, min(100, sum(points))) if points else None
+    bias = DirectionalBias.UNKNOWN
+    if score is not None:
+        bias = (
+            DirectionalBias.BULLISH
+            if score > 0
+            else DirectionalBias.BEARISH
+            if score < 0
+            else DirectionalBias.NEUTRAL
+        )
+    confidence = "unknown"
+    impact = "unknown"
+    if points:
+        largest = max(map(abs, points))
+        confidence = "low" if contradictory or largest < 10 else "medium"
+        impact = "high" if largest >= 40 else "medium" if largest >= 10 else "low"
+    return MarketSentiment(
+        market=market,
+        as_of_utc=as_of_utc,
+        horizon=horizon,
+        score=score,
+        bias=bias,
+        confidence=confidence,
+        impact=impact,
+        event_risk=timing.risk,
+        timing=timing.timing,
+        hold_until_utc=timing.until_utc,
+        next_event=timing.item,
+        contradictory=contradictory,
+        evidence=evidence,
+        calendar_covered=calendar_covered,
+    )
+
+
+def _directional_evidence(
+    market: CanonicalUnderlyingId,
+    relevant: tuple[WatchItem, ...],
+    now: datetime,
+    duration: timedelta,
+) -> tuple[SentimentEvidence, ...]:
+    evidence: list[SentimentEvidence] = []
+    accepted: set[tuple[str, bool]] = set()
+    seen_links: set[str] = set()
+    seen_titles: set[str] = set()
+    candidates = sorted(
+        (
+            item
+            for item in relevant
+            if item.scheduled_at_utc is None and item.scheduled_date is None
+        ),
+        key=lambda item: (
+            item.observed_at_utc,
+            item.published_at_utc or item.observed_at_utc,
+            item.item_id,
+        ),
+        reverse=True,
+    )
+    for item in candidates:
+        expires = (item.published_at_utc or item.observed_at_utc) + duration
+        if expires <= now:
+            continue
+        if item.verification != "official" or item.source_url is None:
+            evidence.append(SentimentEvidence(item, None, "unverified_source", expires))
+            continue
+        if item.published_at_utc is None:
+            evidence.append(SentimentEvidence(item, None, "unknown_publication_time", expires))
+            continue
+
+        headline = normalize_headline(item.title)
+        link = canonicalize_source_url(item.source_url)
+        if link in seen_links:
+            evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
+            continue
+        seen_links.add(link)
+        rule = _headline_rule(market, item, headline)
+        if rule is None:
+            evidence.append(SentimentEvidence(item, None, "unsupported_claim", expires))
+            continue
+        if headline in seen_titles:
+            evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
+            continue
+        seen_titles.add(headline)
+        group = (rule.family, rule.points > 0)
+        if group in accepted:
+            evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
+            continue
+        accepted.add(group)
+        weight = (expires - now) / duration
+        magnitude = max(1, round(abs(rule.points) * weight))
+        points = magnitude if rule.points > 0 else -magnitude
+        evidence.append(SentimentEvidence(item, points, rule.reason, expires))
+    return tuple(sorted(evidence, key=lambda row: row.contribution is None))
+
+
+def _headline_rule(
+    market: CanonicalUnderlyingId, item: WatchItem, headline: str
+) -> _HeadlineRule | None:
+    if "?" in item.title or "？" in item.title or _HEDGED_CLAIM.search(headline):
+        return None
+    source = _official_reference(item)
+    if source is None:
+        return None
+    return next(
+        (
+            rule
+            for rule in _RULES
+            if rule.market is market
+            and rule.category is item.category
+            and rule.host == source.hostname
+            and source.path.startswith(rule.path_prefix)
+            and rule.pattern.search(headline)
+        ),
+        None,
+    )
+
+
+def _official_reference(item: WatchItem) -> SplitResult | None:
+    if item.verification != "official" or item.source_url is None:
+        return None
+    source = urlsplit(item.source_url)
+    try:
+        return source if source.port in (None, 443) else None
+    except ValueError:
+        return None
+
+
+def _calendar_timing(
+    items: tuple[WatchItem, ...], now: datetime, *, calendar_covered: bool
+) -> _CalendarTiming:
+    today = now.astimezone(_CALENDAR_ZONE).date()
+    exact: list[tuple[datetime, bool, WatchItem]] = []
+    dates: list[WatchItem] = []
+    for item in items:
+        source = _official_reference(item)
+        if source is None:
+            continue
+        major = (
+            source.hostname == _FED_HOST
+            and source.path.startswith("/newsevents/")
+            and "fomc" in item.tags
+            and item.category is ContextCategory.CENTRAL_BANK
+            and normalize_headline(item.title) in _FED_DECISIONS
+        )
+        if not major and source.hostname not in _OTHER_CALENDARS:
+            continue
+        if item.scheduled_at_utc is not None:
+            exact.append((item.scheduled_at_utc, major, item))
+        elif item.scheduled_date is not None and item.scheduled_date >= today:
+            dates.append(item)
+
+    holds = [
+        (scheduled, item)
+        for scheduled, major, item in exact
+        if major and scheduled - FED_HOLD_BEFORE <= now < scheduled + FED_HOLD_AFTER
+    ]
+    if holds:
+        latest, _ = max(holds, key=lambda pair: pair[0])
+        _, selected = min(holds, key=lambda pair: (abs(pair[0] - now), pair[0], pair[1].item_id))
+        return _CalendarTiming(EventRisk.HIGH, "hold", latest + FED_HOLD_AFTER, selected)
+
+    upcoming = [row for row in exact if row[0] >= now]
+    nearest = min(upcoming, key=lambda row: (row[0], row[2].item_id), default=None)
+    next_day = min(dates, key=lambda item: (item.scheduled_date, item.item_id), default=None)
+    if next_day is not None and (
+        nearest is None or next_day.scheduled_date < nearest[0].astimezone(_CALENDAR_ZONE).date()
+    ):
+        return _CalendarTiming(EventRisk.UNKNOWN, "date_only", item=next_day)
+    if nearest is not None:
+        return _CalendarTiming(
+            EventRisk.MEDIUM if nearest[1] else EventRisk.UNKNOWN, "upcoming", item=nearest[2]
+        )
+    return (
+        _CalendarTiming(EventRisk.LOW, "clear")
+        if calendar_covered
+        else _CalendarTiming(EventRisk.UNKNOWN, "unknown")
+    )

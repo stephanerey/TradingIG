@@ -175,6 +175,8 @@ class PageRouter(QtCore.QObject):
                 macro = MacroPage(self._language)
                 if self._market_watch_controller is not None:
                     macro.attach_market_watch(self._market_watch_controller)
+                    if self._scanner_snapshot is not None:
+                        macro.set_scanner_snapshot(self._scanner_snapshot)
                 macro.news_refresh_requested.connect(self.macro_news_refresh_requested)
                 macro.ai_analysis_requested.connect(self.macro_ai_analysis_requested)
                 if self._macro_snapshot is not None:
@@ -244,6 +246,9 @@ class PageRouter(QtCore.QObject):
         watchlist = self._pages.get("watchlist")
         if isinstance(watchlist, WatchlistPage):
             watchlist.set_scanner_snapshot(snapshot)
+        macro = self._pages.get("macro")
+        if isinstance(macro, MacroPage):
+            macro.set_scanner_snapshot(snapshot)
 
     def apply_chart_update(self, value: object) -> None:
         from trading_ig_assistant.domain.market_data import ChartCandleUpdate

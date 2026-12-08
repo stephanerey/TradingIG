@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from threading import RLock
@@ -14,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     WatchItem,
@@ -26,17 +29,61 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 _SCOPE = "market-watch:public"
 _NEWS_RECEIPTS = "market-watch:metadata"
 _CALENDAR_RECEIPTS = "market-watch:calendar"
 _RECEIPTS = (_NEWS_RECEIPTS, _CALENDAR_RECEIPTS)
 _CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
+_FED_CALENDAR_ZONE = ZoneInfo("America/New_York")
 _RECORD = "market_watch_metadata"
 _POLL = "market_watch_poll"
 _MEMORY_LIMIT = 600
 _VIEW_LIMIT = 140
 _COVERAGE_GAP = "coverage_gap_seconds"
+_REPLAY_LIMIT = 20_000
+_CALENDAR_LOOKBACK = timedelta(days=32)
+_CALENDAR_SOURCE = {
+    CanonicalUnderlyingId.US_TECH_100: "fed-fomc-calendar",
+    CanonicalUnderlyingId.SPOT_GOLD: "fed-fomc-calendar",
+    CanonicalUnderlyingId.FRANCE_40: "eurostat-release-calendar",
+    CanonicalUnderlyingId.GERMANY_40: "eurostat-release-calendar",
+}
+
+
+@dataclass(frozen=True)
+class MarketWatchReplayHistory:
+    """Receipt-bounded context prepared once for an offline comparison."""
+
+    starts_at_utc: datetime
+    ends_at_utc: datetime
+    _calendar: tuple[JournalEvent, ...]
+    _news: tuple[JournalEvent, ...]
+    _polls: tuple[JournalEvent, ...]
+    _calendar_sources: tuple[WatchSource, ...]
+
+    def score(self, market: CanonicalUnderlyingId, as_of_utc: datetime) -> MarketSentiment:
+        if not self.starts_at_utc <= as_of_utc <= self.ends_at_utc:
+            raise ValueError("Decision is outside the prepared watch history.")
+        calendar_end = bisect_right(self._calendar, as_of_utc, key=_received_at)
+        news_start = bisect_right(self._news, as_of_utc - timedelta(hours=24), key=_received_at)
+        news_end = bisect_right(self._news, as_of_utc, key=_received_at)
+        polls = self._polls[: bisect_right(self._polls, as_of_utc, key=_received_at)]
+        coverage = {poll.instrument_id: poll for poll in polls}
+        receipts = (*self._calendar[:calendar_end], *self._news[news_start:news_end])
+        calendar, news = _recent_items(receipts, as_of_utc, for_scoring=True)
+        return score_market_sentiment(
+            market,
+            (*calendar, *news),
+            as_of_utc=as_of_utc,
+            calendar_covered=_calendar_covered(
+                market,
+                coverage,
+                self._calendar_sources,
+                as_of_utc,
+            ),
+        )
 
 
 class MarketWatchService:
@@ -119,8 +166,69 @@ class MarketWatchService:
             sources = tuple(
                 self._source_state(source, now, discovery_enabled) for source in self._sources
             )
+            coverage = dict(self._last_attempts)
+        calendar, news = _recent_items(history, now)
+        active_calendar, scoring_news = _recent_items(history, now, for_scoring=True)
+        scoring_items = (*active_calendar, *scoring_news)
+        sentiments = tuple(
+            score_market_sentiment(
+                market,
+                scoring_items,
+                as_of_utc=now,
+                horizon=horizon,
+                calendar_covered=_calendar_covered(market, coverage, self._sources, now),
+            )
+            for market in CanonicalUnderlyingId
+            for horizon in SentimentHorizon
+        )
+        events = tuple((*calendar[: _VIEW_LIMIT // 2], *news[: _VIEW_LIMIT // 2]))
         return MarketWatchSnapshot(
-            running, busy, discovery_enabled, _recent_items(history, now), sources, error
+            running, busy, discovery_enabled, events, sources, error, sentiments
+        )
+
+    def prepare_replay_history(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime
+    ) -> MarketWatchReplayHistory:
+        """Freeze only the journal evidence from the replay's UTC window."""
+
+        if ends_at_utc - starts_at_utc > timedelta(days=31):
+            raise ValueError("Market watch replay history spans at most 31 days.")
+        calendar_sources = tuple(
+            source for source in self._sources if source.source_id in _CALENDAR_SOURCE.values()
+        )
+        calendar = self._journal.events_for_instruments_between(
+            account_ref=_SCOPE,
+            instrument_ids=(_CALENDAR_RECEIPTS,),
+            event_type=_RECORD,
+            starts_at_utc=starts_at_utc - _CALENDAR_LOOKBACK,
+            ends_at_utc=ends_at_utc,
+            limit=_REPLAY_LIMIT + 1,
+        )
+        news = self._journal.events_for_instruments_between(
+            account_ref=_SCOPE,
+            instrument_ids=(_NEWS_RECEIPTS,),
+            event_type=_RECORD,
+            starts_at_utc=starts_at_utc - timedelta(days=1),
+            ends_at_utc=ends_at_utc,
+            limit=_REPLAY_LIMIT + 1,
+        )
+        polls = self._journal.events_for_instruments_between(
+            account_ref=_SCOPE,
+            instrument_ids=tuple(source.source_id for source in calendar_sources),
+            event_type=_POLL,
+            starts_at_utc=starts_at_utc - timedelta(days=1),
+            ends_at_utc=ends_at_utc,
+            limit=_REPLAY_LIMIT + 1,
+        )
+        if len(calendar) + len(news) + len(polls) > _REPLAY_LIMIT:
+            raise ValueError("Market watch replay history exceeds its receipt budget.")
+        return MarketWatchReplayHistory(
+            starts_at_utc,
+            ends_at_utc,
+            tuple(sorted(calendar, key=_received_at)),
+            tuple(sorted(news, key=_received_at)),
+            tuple(sorted(polls, key=_received_at)),
+            calendar_sources,
         )
 
     def _due_sources(self, now: datetime, discovery_enabled: bool) -> tuple[WatchSource, ...]:
@@ -137,6 +245,14 @@ class MarketWatchService:
     def _record(self, source: WatchSource, result: WatchResult, received_at: datetime) -> None:
         with self._lock:
             previous = self._last_attempts.get(source.source_id)
+            revisions: dict[str, JournalEvent] = {}
+            if source.kind in {"calendar", "official"}:
+                stream = _CALENDAR_RECEIPTS if source.kind == "calendar" else _NEWS_RECEIPTS
+                revisions = {
+                    _watch_group(event): event
+                    for event in self._history[stream]
+                    if event.payload["verification"] == "official"
+                }
         last_success = _read_datetime(previous.payload.get("last_success")) if previous else None
         gap = _gap(received_at, last_success, source.interval_seconds)
         if result.status == "available":
@@ -147,6 +263,14 @@ class MarketWatchService:
             for item in result.items
             if (event := _metadata_event(item, source.source_id, received_at)) is not None
         }
+        for identity, event in tuple(rows.items()):
+            previous_version = revisions.get(_watch_group(event))
+            if previous_version is not None and previous_version.payload != event.payload:
+                revision = replace(event, event_id=f"{identity}:{received_at.isoformat()}")
+                del rows[identity]
+                rows[revision.event_id] = revision
+            elif previous_version is not None:
+                del rows[identity]
         poll = JournalEvent(
             event_id=f"market-watch:poll:{uuid4().hex}",
             timestamp_utc=received_at,
@@ -207,6 +331,24 @@ class MarketWatchService:
         )
 
 
+def _received_at(event: JournalEvent) -> datetime:
+    return event.timestamp_utc
+
+
+def _calendar_covered(
+    market: CanonicalUnderlyingId,
+    coverage: dict[str | None, JournalEvent],
+    sources: tuple[WatchSource, ...],
+    now: datetime,
+) -> bool:
+    source_id = _CALENDAR_SOURCE.get(market)
+    last = coverage.get(source_id)
+    if last is None or last.payload["status"] != "available":
+        return False
+    source = next(source for source in sources if source.source_id == source_id)
+    return 0 <= (now - last.timestamp_utc).total_seconds() <= 2 * source.interval_seconds
+
+
 def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> JournalEvent | None:
     if item.observed_at_utc > received_at:
         return None
@@ -244,27 +386,41 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
     )
 
 
-def _recent_items(history: tuple[JournalEvent, ...], now: datetime) -> tuple[WatchItem, ...]:
+def _watch_group(event: JournalEvent) -> str:
+    fields = event.payload
+    if "fomc" not in fields["tags"] or not (scheduled := _read_datetime(fields["scheduled_at"])):
+        return event.correlation_id
+    local_date = scheduled.astimezone(_FED_CALENDAR_ZONE).date()
+    # The Fed publishes repeated event titles rather than a unique occurrence ID.
+    group = f"fomc:{local_date}:{fields['title'].casefold()}"
+    return sha256(group.encode()).hexdigest()
+
+
+def _recent_items(
+    history: tuple[JournalEvent, ...], now: datetime, *, for_scoring: bool = False
+) -> tuple[list[WatchItem], list[WatchItem]]:
     selected: dict[str, JournalEvent] = {}
     first_receipts: dict[str, datetime] = {}
     authority = {"unconfirmed": 0, "original_link": 1, "official": 2}
     for event in history:
-        key = event.correlation_id
+        if event.timestamp_utc > now:
+            continue
+        key = _watch_group(event)
         previous = selected.get(key)
         first_receipts[key] = min(first_receipts.get(key, event.timestamp_utc), event.timestamp_utc)
         if previous is None or (
             authority[event.payload["verification"]],
             event.timestamp_utc,
-            event.event_id,
-        ) > (
+        ) >= (
             authority[previous.payload["verification"]],
             previous.timestamp_utc,
-            previous.event_id,
         ):
             selected[key] = event
 
     calendar, news = [], []
     today = now.astimezone(_CALENDAR_ZONE).date()
+    min_scheduled = now - timedelta(hours=1) if for_scoring else now
+    max_news_age = timedelta(days=1 if for_scoring else 7)
     for key, event in selected.items():
         fields = event.payload
         scheduled = _read_datetime(fields["scheduled_at"])
@@ -272,13 +428,13 @@ def _recent_items(history: tuple[JournalEvent, ...], now: datetime) -> tuple[Wat
         is_calendar = scheduled is not None or day is not None
         published = _read_datetime(fields["published_at"])
         updated = _read_datetime(fields["updated_at"])
-        if (scheduled is not None and scheduled < now) or (day is not None and day < today):
-            continue
-        if not is_calendar and (published or updated or event.timestamp_utc) < now - timedelta(
-            days=7
+        if (scheduled is not None and scheduled < min_scheduled) or (
+            day is not None and day < today
         ):
             continue
-        observed = event.timestamp_utc if is_calendar else first_receipts[key]
+        if not is_calendar and (published or updated or event.timestamp_utc) < now - max_news_age:
+            continue
+        observed = event.timestamp_utc if is_calendar or for_scoring else first_receipts[key]
         if (published is not None and published > observed) or (
             updated is not None and updated > observed
         ):
@@ -305,7 +461,7 @@ def _recent_items(history: tuple[JournalEvent, ...], now: datetime) -> tuple[Wat
         key=lambda item: item.published_at_utc or item.updated_at_utc or item.observed_at_utc,
         reverse=True,
     )
-    return tuple((*calendar[: _VIEW_LIMIT // 2], *news[: _VIEW_LIMIT // 2]))
+    return calendar, news
 
 
 def _calendar_order(item: WatchItem) -> tuple[date, bool, datetime | None]:

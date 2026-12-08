@@ -23,6 +23,11 @@ _TIMEFRAME_DURATIONS = {
     "1DAY": timedelta(days=1),
 }
 
+# Qualified SQLite datasets express the same resolutions as a number of seconds.
+_TIMEFRAME_DURATIONS.update(
+    {f"{int(duration.total_seconds())}S": duration for duration in _TIMEFRAME_DURATIONS.values()}
+)
+
 
 def timeframe_duration(timeframe: str) -> timedelta:
     normalized = timeframe.upper().replace(" ", "")

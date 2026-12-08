@@ -5,10 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+
+if TYPE_CHECKING:
+    from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 
 
 @dataclass(frozen=True)
@@ -121,3 +125,4 @@ class MarketWatchSnapshot:
     events: tuple[WatchItem, ...]
     sources: tuple[WatchSourceState, ...]
     error: str | None = None
+    sentiments: tuple[MarketSentiment, ...] = ()

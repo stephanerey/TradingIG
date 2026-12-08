@@ -105,6 +105,7 @@
 - `src/trading_ig_assistant/domain/market_history.py`
 - `src/trading_ig_assistant/domain/market_intelligence.py`
 - `src/trading_ig_assistant/domain/market_navigation.py`
+- `src/trading_ig_assistant/domain/market_sentiment.py`
 - `src/trading_ig_assistant/domain/market_watch.py`
 - `src/trading_ig_assistant/domain/markets.py`
 - `src/trading_ig_assistant/domain/paper_proposals.py`
@@ -158,6 +159,8 @@
 - `src/trading_ig_assistant/services/market_intelligence_service.py`
 - `src/trading_ig_assistant/services/market_navigation_catalog_service.py`
 - `src/trading_ig_assistant/services/market_scanner_service.py`
+- `src/trading_ig_assistant/services/market_sentiment_replay_service.py`
+- `src/trading_ig_assistant/services/market_sentiment_service.py`
 - `src/trading_ig_assistant/services/market_watch_service.py`
 - `src/trading_ig_assistant/services/multi_market_session_candle_service.py`
 - `src/trading_ig_assistant/services/news_ai_evidence_service.py`
@@ -229,6 +232,7 @@
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
+- `src/trading_ig_assistant/ui/pages/market_sentiment_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_watch_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
 - `src/trading_ig_assistant/ui/pages/positions_page.py`

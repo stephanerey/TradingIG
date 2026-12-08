@@ -1,5 +1,18 @@
 # CURRENT_STATE.md — TradingIG
 
+## Note d’actualité par marché — 2026-12-08
+
+- **Macro / IA → Note par marché** expose la note technique du Scanner,
+  le biais d’actualité et ses preuves par horizon, la confiance et la
+  temporisation FOMC. **Exemple expliqué** montre le calcul sur un cas fictif.
+- Les règles expérimentales signées couvrent l’offre de brut attestée par
+  l’EIA et les variations explicites des taux de la Fed pour l’or. Une
+  preuve insuffisante garde le score inconnu.
+- Le replay compare trois variantes sur les mêmes décisions techniques. Les
+  révisions sont relues à leur heure de réception. La
+  [vérification du lot](codex/tasks/2026-12-08_market-sentiment/verification.md)
+  distingue les décisions sur fixture des résultats financiers à mesurer.
+
 ## Veille mondiale en observation — 2026-12-08
 
 - **Macro / IA → Veille mondiale** affiche communiqués, actualités et
@@ -14,7 +27,6 @@
   Les dates sans heure Eurostat restent affichées à la journée près.
 - Les limites de couverture, les résultats réseau et la campagne locale sont
   consignés dans la [vérification du lot](codex/tasks/2026-12-08_world-watch/verification.md).
-  Le lot suivant couvre le sentiment avec preuves et la comparaison en replay.
 
 ## Ordres manuels IG DEMO — 2026-12-08
 

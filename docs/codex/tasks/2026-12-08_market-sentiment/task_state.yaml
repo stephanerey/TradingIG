@@ -1,0 +1,20 @@
+schema_version: 1
+task_id: "2026-12-08_market-sentiment"
+status: verified
+objective: "Rendre explicable la note d’actualité par marché et vérifier la comparaison point-in-time."
+scope:
+  allowed: ["notation expérimentale", "risque calendrier", "affichage GUI V2", "comparaison hors ligne des décisions"]
+  excluded: ["ordre IG", "changement du RiskEngine", "nouvel appel IA", "conclusion financière"]
+requirements: ["SR Method 4.1", "traçabilité des preuves", "aucune donnée future"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/services/market_sentiment_service.py"
+  - "src/trading_ig_assistant/services/market_watch_service.py"
+  - "src/trading_ig_assistant/services/market_sentiment_replay_service.py"
+  - "src/trading_ig_assistant/ui/pages/market_sentiment_panel.py"
+verification:
+  status: pass
+  checks: ["nature des preuves", "journal SQLite", "point-in-time", "GUI Windows", "régression"]
+next_action: "Attester les résultats en simulation sur une période commune et un échantillon hors réglage."
+stop_reason: null

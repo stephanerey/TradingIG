@@ -6,7 +6,9 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.macro import MacroVM
+from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.market_sentiment_panel import MarketSentimentPanel
 from trading_ig_assistant.ui.pages.market_watch_panel import MarketWatchController, MarketWatchPanel
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
@@ -23,6 +25,8 @@ class MacroPage(QtWidgets.QWidget):
         self._ai_busy = False
         self._ai_error: str | None = None
         self.market_watch_panel: MarketWatchPanel | None = None
+        self.sentiment_panel: MarketSentimentPanel | None = None
+        self._scanner_snapshot: ScannerVM | None = None
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -223,8 +227,18 @@ class MacroPage(QtWidgets.QWidget):
 
     def attach_market_watch(self, controller: MarketWatchController) -> None:
         if self.market_watch_panel is None:
+            self.sentiment_panel = MarketSentimentPanel(self._language)
+            if self._scanner_snapshot is not None:
+                self.sentiment_panel.set_scanner_snapshot(self._scanner_snapshot)
+            controller.snapshot_changed.connect(self.sentiment_panel.set_watch_snapshot)
             self.market_watch_panel = MarketWatchPanel(self._language, controller)
             self.tabs.addTab(self.market_watch_panel, self._language.text("watch.tab"))
+            self.tabs.addTab(self.sentiment_panel, self._language.text("sentiment.tab"))
+
+    def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
+        self._scanner_snapshot = snapshot
+        if self.sentiment_panel is not None:
+            self.sentiment_panel.set_scanner_snapshot(snapshot)
 
     def set_snapshot(self, snapshot: MacroVM) -> None:
         self._snapshot = snapshot
@@ -265,6 +279,10 @@ class MacroPage(QtWidgets.QWidget):
             watch_index = self.tabs.indexOf(self.market_watch_panel)
             self.tabs.setTabText(watch_index, self._language.text("watch.tab"))
             self.market_watch_panel.retranslate_ui()
+        if self.sentiment_panel is not None:
+            sentiment_index = self.tabs.indexOf(self.sentiment_panel)
+            self.tabs.setTabText(sentiment_index, self._language.text("sentiment.tab"))
+            self.sentiment_panel.retranslate_ui()
         keys = (
             "macro.news_unavailable",
             "macro.calendar_unavailable",

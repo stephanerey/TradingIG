@@ -206,3 +206,96 @@ def test_watch_pause_finishes_current_receipt_without_starting_more_sources(tmp_
         "available",
         "idle",
     ]
+
+
+def test_replay_models_same_day_fomc_revisions_and_post_event_hold(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+    release = NOW + timedelta(minutes=20)
+    dates = iter((release, release + timedelta(hours=1), release))
+
+    def calendar(now):
+        scheduled = next(dates)
+        return WatchResult(
+            (
+                WatchItem(
+                    f"calendar-occurrence-{scheduled.isoformat()}",
+                    "FOMC Meeting",
+                    "Federal Reserve",
+                    "https://www.federalreserve.gov/newsevents/2026-december.htm",
+                    ContextCategory.CENTRAL_BANK,
+                    now,
+                    scheduled_at_utc=scheduled,
+                    tags=("us", "calendar", "fomc"),
+                ),
+            )
+        )
+
+    source = WatchSource("fed-fomc-calendar", "Federal Reserve", "calendar", 60, calendar)
+    service = MarketWatchService((source,), journal, now=lambda: clock[0])
+    for offset in (0, 5, 10):
+        clock[0] = NOW + timedelta(minutes=offset)
+        service.collect(discovery_enabled=False, cancelled=lambda: False)
+    assert len(_snapshot(service).events) == 1
+    assert len(journal.list_events()) == 6
+
+    reopened = MarketWatchService((source,), journal, now=lambda: clock[0])
+    history = reopened.prepare_replay_history(
+        starts_at_utc=NOW - timedelta(minutes=1), ends_at_utc=release + timedelta(minutes=15)
+    )
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    assert history.score(gold, NOW - timedelta(microseconds=1)).timing == "unknown"
+    expected_hold_end = release + timedelta(minutes=15)
+    assert history.score(gold, NOW).hold_until_utc == expected_hold_end
+    middle = history.score(gold, NOW + timedelta(minutes=5))
+    assert middle.timing == "upcoming"
+    assert middle.next_event.scheduled_at_utc == release + timedelta(hours=1)
+    assert history.score(gold, NOW + timedelta(minutes=10)).hold_until_utc == expected_hold_end
+
+    clock[0] = release + timedelta(minutes=5)
+    reopened.load()
+    live = _snapshot(reopened)
+    assert live.events == ()
+    score = next(row for row in live.sentiments if row.market is gold)
+    assert score.hold_until_utc == expected_hold_end
+    assert score == history.score(gold, clock[0])
+    assert history.score(gold, expected_hold_end).timing != "hold"
+
+
+def test_replay_uses_microsecond_receipt_and_does_not_skip_authoritative_revision(tmp_path):
+    journal = _journal(tmp_path)
+    published = NOW - timedelta(hours=1)
+    received = NOW + timedelta(microseconds=1)
+    clock = [received]
+    confirmed = "Federal Reserve cuts target range for the federal funds rate"
+    versions = iter((confirmed, "Federal Reserve issues FOMC statement", confirmed))
+
+    def news(now):
+        return WatchResult(
+            (
+                WatchItem(
+                    "statement",
+                    next(versions),
+                    "Federal Reserve",
+                    "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261208a.htm",
+                    ContextCategory.CENTRAL_BANK,
+                    now,
+                    published_at_utc=published,
+                ),
+            )
+        )
+
+    source = WatchSource("fed-feed", "Federal Reserve", "official", 60, news)
+    service = MarketWatchService((source,), journal, now=lambda: clock[0])
+    for offset in (0, 1, 2):
+        clock[0] = received + timedelta(minutes=offset)
+        service.collect(discovery_enabled=False, cancelled=lambda: False)
+    assert len(journal.list_events()) == 6
+    replay = service.prepare_replay_history(starts_at_utc=NOW, ends_at_utc=clock[0])
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    assert replay.score(gold, NOW).score is None
+    assert replay.score(gold, received).score == 29
+    assert replay.score(gold, received + timedelta(minutes=1)).score is None
+    restored = replay.score(gold, clock[0])
+    assert restored.score == 29
+    assert restored.evidence[0].item.observed_at_utc == clock[0]

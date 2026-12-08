@@ -48,6 +48,13 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `services/market_watch_service.py`, `domain/market_watch.py` :
   observation horodatée, déduplication et reprise du journal SQLite existant,
   dans un périmètre indépendant des comptes et des calculs de trading.
+- `domain/market_sentiment.py`, `services/market_sentiment_service.py` et
+  `ui/pages/market_sentiment_panel.py` : analyse expérimentale par marché et
+  horizon, contributions explicites, risque calendrier et note technique lue
+  dans le Scanner.
+- `services/market_sentiment_replay_service.py` : comparaison de trois variantes
+  sur les mêmes bougies avec réceptions de veille à la date de chaque décision,
+  partition de test verrouillée disponible et résultats consultatifs.
 - `app/projections/optimization*.py` : diagnostic local gouverné de l'aptitude du dataset; état `INSUFFICIENT_EVIDENCE`, blocages auditables et aucune proposition tant que versions/replay hors échantillon manquent.
 - `app/ui_facade.py` : frontière de lecture consommée par le shell V2.
 - `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct. Le bandeau compte utilise

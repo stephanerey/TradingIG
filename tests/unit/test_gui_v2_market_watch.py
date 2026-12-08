@@ -103,7 +103,10 @@ def test_world_watch_tab_distinguishes_publication_receipt_and_scheduled_times()
     page.attach_market_watch(controller)
     panel = page.market_watch_panel
     assert panel is not None
-    assert page.tabs.count() == 5
+    assert page.tabs.count() == 6
+    assert page.tabs.tabText(5) == "Note par marché"
+    assert page.sentiment_panel is not None
+    assert page.sentiment_panel.timing.text() == "Couverture du calendrier insuffisante."
     assert page.tabs.tabText(4) == "Veille mondiale"
     assert panel.events_table.rowCount() == 5
     assert panel.events_table.item(0, 2).text() == "US Tech 100, France 40 +1"
@@ -167,6 +170,7 @@ def test_world_watch_shows_coverage_and_can_pause_during_collection() -> None:
     language.set_locale("en_US")
     page.retranslate_ui()
     assert page.tabs.tabText(4) == "World watch"
+    assert page.tabs.tabText(5) == "Market assessment"
     assert panel.sources_table.item(2, 1).text() == "Quota reached"
 
     page.close()

@@ -1136,6 +1136,48 @@ class JournalEventRepository:
         return tuple(_event_from_row(row) for row in rows)
 
 
+    def events_for_instruments_between(
+        self,
+        *,
+        account_ref: str,
+        instrument_ids: tuple[str, ...],
+        event_type: str,
+        starts_at_utc: datetime,
+        ends_at_utc: datetime,
+        limit: int,
+    ) -> tuple[JournalEvent, ...]:
+        """Read a bounded inclusive UTC interval from an explicit journal scope."""
+
+        _require_utc(starts_at_utc, "Journal range start")
+        _require_utc(ends_at_utc, "Journal range end")
+        if ends_at_utc < starts_at_utc or limit <= 0:
+            raise ValueError("Invalid journal time range or limit.")
+        if not instrument_ids:
+            return ()
+        placeholders = ",".join("?" for _instrument_id in instrument_ids)
+        start = starts_at_utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        end = ends_at_utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        with self._store.connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT event_id, timestamp_utc, event_type, correlation_id,
+                       account_ref, instrument_id, payload_json, pnl_amount,
+                       pnl_currency, pnl_status
+                FROM journal_events
+                WHERE account_ref = ?
+                  AND instrument_id IN ({placeholders})
+                  AND event_type = ?
+                  AND (CASE length(timestamp_utc)
+                       WHEN 20 THEN substr(timestamp_utc, 1, 19) || '.000000Z'
+                       ELSE timestamp_utc END) BETWEEN ? AND ?
+                ORDER BY sequence
+                LIMIT ?
+                """,
+                (account_ref, *instrument_ids, event_type, start, end, limit),
+            ).fetchall()
+        return tuple(_event_from_row(row) for row in rows)
+
+
 def _event_from_row(row: sqlite3.Row) -> JournalEvent:
     timestamp = datetime.fromisoformat(str(row["timestamp_utc"]).replace("Z", "+00:00"))
     amount = row["pnl_amount"]

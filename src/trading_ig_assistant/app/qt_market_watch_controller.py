@@ -52,9 +52,11 @@ class MarketWatchController(QtCore.QObject):
         self._error: str | None = None
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(10_000)
-        self._timer.timeout.connect(self._take_due_sources)
+        self._timer.timeout.connect(self._tick)
 
     def publish_current(self) -> None:
+        if not self._closing:
+            self._timer.start()
         if not self._loaded and self._worker is None and self._error is None and not self._closing:
             self._start_worker(collect=False)
         else:
@@ -68,10 +70,8 @@ class MarketWatchController(QtCore.QObject):
         if running:
             self._timer.start()
             self._take_due_sources()
-        else:
-            self._timer.stop()
-            if self._worker is not None:
-                self._worker.cancelled.set()
+        elif self._worker is not None:
+            self._worker.cancelled.set()
         self._publish()
 
     @QtCore.pyqtSlot(bool)
@@ -98,13 +98,20 @@ class MarketWatchController(QtCore.QObject):
         return True
 
     @QtCore.pyqtSlot()
-    def _take_due_sources(self) -> None:
+    def _tick(self) -> None:
+        if self._running and self._take_due_sources():
+            return
+        self._publish()
+
+    def _take_due_sources(self) -> bool:
         if (
             self._worker is None
             and not self._closing
             and self._service.due(discovery_enabled=self._discovery_enabled)
         ):
             self._start_worker(collect=True)
+            return True
+        return False
 
     def _start_worker(self, *, collect: bool) -> None:
         worker = _MarketWatchWorker(
