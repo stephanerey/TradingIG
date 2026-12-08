@@ -24,6 +24,8 @@
   Positions, Historique/Strategy Lab, Diagnostics et Paramètres ouverts ; aucun
   ordre, aucune connexion IG et aucun appel IA déclenchés.
 - SQLite runtime locale neuve : `PRAGMA quick_check = ok`, `user_version = 7`.
+- Commit R11-01A `1d5adcdc138eb9ac434918eace1642374b643bbe` publié sur
+  `origin/docs/gui-v2-prd` ; le HEAD distant a été relu et correspond exactement.
 
 ## Limites restantes
 

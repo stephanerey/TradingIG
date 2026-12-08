@@ -29,4 +29,5 @@ changed_files:
   - docs/codex/CODEBASE_MAP.md
   - docs/codex/CODEBASE_MAP.generated.md
 final_verification: docs/codex/tasks/2026-12-08_r11-strategy-lab/verification.md
+publication_commit: 1d5adcdc138eb9ac434918eace1642374b643bbe
 next_action: implement_r11_01b_deterministic_strategy_runner

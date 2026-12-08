@@ -7,4 +7,4 @@
 - [x] Exécuter la baseline R11-00.
 - [x] Produire la matrice de couverture R11.
 - [x] Implémenter et tester le premier lot borné R11-01.
-- [ ] Mettre à jour l'état projet, vérifier, committer et publier.
+- [x] Mettre à jour l'état projet, vérifier, committer et publier R11-01A.
