@@ -221,10 +221,12 @@ class ManualDemoPanel(QtWidgets.QWidget):
     def set_status(self, text: str) -> None:
         self._status_key = None
         self.status.setText(text)
+        self.status.setVisible(bool(text))
 
     def set_status_key(self, key: str) -> None:
         self._status_key = key
-        self.status.setText(self._language.text(key))
+        self.status.setText(self._language.text(key) if key else "")
+        self.status.setVisible(bool(key))
 
     def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
         text = self._language.text

@@ -15,6 +15,12 @@
   se lie à la première ouverture confirmée ou encore à réconcilier. Les
   préparations BUY et SELL ont réussi sur le compte sélectionné avec le flux
   IG et les paramètres de la capture. L’envoi depuis la GUI reste à valider.
+- Le clic d’envoi signalé a été annulé avant la requête d’ordre. Après
+  correction, le cours indicatif d’un ordre au marché peut bouger si le
+  risque confirmé et les règles de distance restent respectés. Le motif d’une
+  annulation est enregistré et le résultat du dernier envoi est affiché
+  pendant la session. BUY et SELL ont atteint la frontière d’écriture avec
+  le transport d’ordre intercepté et les lectures authentifiées sur IG DEMO.
 - Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
   cotation exacte, les règles du contrat, l’exposition et le risque sont
   contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation

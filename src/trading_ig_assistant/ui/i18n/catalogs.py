@@ -362,7 +362,8 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "positions.paper_empty": "Aucune position simulée ouverte dans cette session.",
         "positions.safety_manual_demo": (
-            "Simulation Paper locale et compte IG DEMO séparés. IG LIVE reste en lecture seule."
+            "Consultez les positions du courtier dans l’onglet IG DEMO manuel. "
+            "IG LIVE est en lecture seule."
         ),
         "manual_demo.tab": "IG DEMO manuel",
         "manual_demo.unavailable": "Connectez un compte CFD IG DEMO admissible.",
@@ -427,6 +428,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.submitted": "Opération confirmée par IG DEMO. Positions actualisées.",
         "manual_demo.refreshed": "Positions du compte IG DEMO actualisées.",
         "manual_demo.reconciled": "Vérification terminée. Positions du compte IG DEMO actualisées.",
+        "manual_demo.submission.not_sent": "Ordre non envoyé. {reason}",
         "manual_demo.error.context_changed": (
             "Le contexte IG DEMO a changé. Vérifiez le compte actif."
         ),
@@ -434,8 +436,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.pending": (
             "Opération en attente de vérification. Relisez l’état chez IG."
         ),
-        "manual_demo.error.uncertain": "Résultat IG incertain. Relisez l’état chez IG.",
-        "manual_demo.error.rejected": "IG DEMO a rejeté l’opération.",
+        "manual_demo.error.uncertain": (
+            "Résultat IG incertain. Utilisez « Relire l’état chez IG » "
+            "avant toute nouvelle tentative."
+        ),
+        "manual_demo.error.rejected": "Ordre refusé par IG DEMO.",
         "manual_demo.error.invalid_input": (
             "Les paramètres saisis ne respectent pas les règles du pilote."
         ),
@@ -461,6 +466,15 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.risk": "Les limites de risque du pilote bloquent cette opération.",
         "manual_demo.error.changed": "Les conditions ont changé. Préparez à nouveau l’opération.",
+        "manual_demo.error.spread_changed": (
+            "Le spread a augmenté depuis la préparation. Préparez à nouveau l’opération."
+        ),
+        "manual_demo.error.dealing_rules_changed": (
+            "Le stop ou la limite ne respecte plus les règles de distance d’IG. Vérifiez le ticket."
+        ),
+        "manual_demo.error.session_attestation": (
+            "IG n’a pas confirmé le compte actif juste avant l’envoi. Vérifiez la connexion DEMO."
+        ),
         "manual_demo.error.blocked": "Les ouvertures sont bloquées pour cette session DEMO.",
         "manual_demo.error.expired": "Le récapitulatif a expiré. Préparez à nouveau l’opération.",
         "manual_demo.error.position": (
@@ -1367,7 +1381,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "positions.paper_empty": "No open simulated position in this session.",
         "positions.safety_manual_demo": (
-            "Local Paper simulation and IG DEMO are separate. IG LIVE remains read-only."
+            "See broker positions in the Manual IG DEMO tab. IG LIVE is read-only."
         ),
         "manual_demo.tab": "Manual IG DEMO",
         "manual_demo.unavailable": "Connect an eligible IG DEMO CFD account.",
@@ -1430,13 +1444,16 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.submitted": "IG DEMO confirmed the operation. Positions updated.",
         "manual_demo.refreshed": "IG DEMO account positions refreshed.",
         "manual_demo.reconciled": "Verification complete. IG DEMO account positions refreshed.",
+        "manual_demo.submission.not_sent": "Order not sent. {reason}",
         "manual_demo.error.context_changed": (
             "The IG DEMO context changed. Check the active account."
         ),
         "manual_demo.error.busy": "An IG DEMO operation is in progress.",
         "manual_demo.error.pending": "Verification is pending. Check the status with IG.",
-        "manual_demo.error.uncertain": "The IG result is uncertain. Check the status with IG.",
-        "manual_demo.error.rejected": "IG DEMO rejected the operation.",
+        "manual_demo.error.uncertain": (
+            "The IG result is uncertain. Use ‘Check status with IG’ before trying again."
+        ),
+        "manual_demo.error.rejected": "Order rejected by IG DEMO.",
         "manual_demo.error.invalid_input": "The submitted parameters do not meet the pilot rules.",
         "manual_demo.error.account": "IG did not confirm an active EUR DEMO CFD account.",
         "manual_demo.error.market": "IG market conditions do not allow this operation.",
@@ -1458,6 +1475,16 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.risk": "The pilot risk limits block this operation.",
         "manual_demo.error.changed": "Conditions changed. Prepare the operation again.",
+        "manual_demo.error.spread_changed": (
+            "The spread widened after preparation. Prepare the operation again."
+        ),
+        "manual_demo.error.dealing_rules_changed": (
+            "The stop or limit no longer meets IG’s distance rules. Check the ticket."
+        ),
+        "manual_demo.error.session_attestation": (
+            "IG did not confirm the active account just before submission. "
+            "Check the DEMO connection."
+        ),
         "manual_demo.error.blocked": "Opening orders are blocked for this DEMO session.",
         "manual_demo.error.expired": "The confirmation expired. Prepare the operation again.",
         "manual_demo.error.position": (

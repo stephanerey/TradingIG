@@ -5,7 +5,10 @@ from __future__ import annotations
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
-from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
+from trading_ig_assistant.app.qt_manual_demo_controller import (
+    ManualDemoController,
+    ManualDemoSubmissionStatus,
+)
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
 from trading_ig_assistant.ui.pages.manual_demo_panel import ManualDemoPanel
@@ -36,6 +39,13 @@ class PositionsPage(QtWidgets.QWidget):
         self.safety.setWordWrap(True)
         self.safety.setProperty("role", "muted")
         layout.addWidget(self.safety)
+        self._submission_status: ManualDemoSubmissionStatus | None = None
+        self.manual_demo_submission = QtWidgets.QLabel()
+        self.manual_demo_submission.setObjectName("manualDemoSubmission")
+        self.manual_demo_submission.setTextFormat(QtCore.Qt.PlainText)
+        self.manual_demo_submission.setWordWrap(True)
+        self.manual_demo_submission.hide()
+        layout.addWidget(self.manual_demo_submission)
         self.tabs = QtWidgets.QTabWidget()
         (
             self.open_panel,
@@ -80,9 +90,25 @@ class PositionsPage(QtWidgets.QWidget):
         controller.openings_blocked_changed.connect(panel.set_openings_blocked)
         controller.reconciliation_required_changed.connect(panel.set_reconciliation_required)
         controller.status_changed.connect(panel.set_status_key)
+        controller.submission_status_changed.connect(self._set_submission_status)
         controller.confirmation_ready.connect(panel.show_ticket)
         controller.publish_current()
         return panel
+
+    def _set_submission_status(self, status: ManualDemoSubmissionStatus | None) -> None:
+        self._submission_status = status
+        self._render_submission_status()
+
+    def _render_submission_status(self) -> None:
+        status = self._submission_status
+        if status is None:
+            self.manual_demo_submission.hide()
+            return
+        text = self._language.text(status.status_key)
+        if status.reason_key:
+            text = text.format(reason=self._language.text(status.reason_key))
+        self.manual_demo_submission.setText(text)
+        self.manual_demo_submission.show()
 
     def _add_paper_persistence_controls(self) -> None:
         controls = QtWidgets.QWidget()
@@ -155,6 +181,7 @@ class PositionsPage(QtWidgets.QWidget):
             else "positions.safety_manual_demo"
         )
         self.safety.setText(self._language.text(safety_key))
+        self._render_submission_status()
         spec = PAGE_SPEC_BY_KEY["positions"]
         for index, key in enumerate(spec.tab_keys):
             self.tabs.setTabText(index, self._language.text(key))

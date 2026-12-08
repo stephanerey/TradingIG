@@ -18,6 +18,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoDistance,
     DemoMarket,
     DemoPosition,
+    DemoPreflightError,
     DemoProtocolError,
     IGManualDemoAdapter,
 )
@@ -30,6 +31,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     DemoQuote,
     ManualDemoError,
     ManualDemoExecution,
+    ManualDemoNotSentError,
     preview_pilot_cfd_amount,
 )
 
@@ -394,6 +396,65 @@ def test_limit_is_relative_to_actual_fill_and_preserved_on_stop_update(
 
 
 @pytest.mark.parametrize(
+    ("side", "shift", "filled", "stop", "limit"),
+    [("BUY", 5, "8011", "8005", "8021"), ("SELL", -5, "7990", "7996", "7980")],
+)
+def test_market_opening_honors_confirmed_distances_as_quote_moves_with_same_spread(
+    setup_execution: ExecutionHarness, side: str, shift: int, filled: str, stop: str, limit: str
+) -> None:
+    state = setup_execution
+    execution, broker, clock = state.execution, state.broker, state.clock
+    ticket = execution.prepare_open(EPIC, side, str(SIZE), "6", "10")
+    clock.bid += shift
+    clock.offer += shift
+
+    def move_fresh_quote_after_attestation() -> None:
+        clock.bid += shift
+        clock.offer += shift
+        broker.open_fill_level = clock.offer if side == "BUY" else clock.bid
+
+    broker.after_session_attestation = move_fresh_quote_after_attestation
+    (position,) = execution.submit(ticket, openings_blocked=False)
+
+    assert broker.writes == [("open", side, SIZE, Decimal("6"), Decimal("10"))]
+    assert position.level == Decimal(filled)
+    assert position.stop_level == Decimal(stop)
+    assert position.limit_level == Decimal(limit)
+    assert state.journal.list_events()[-1].event_type == "ig_demo_confirmed"
+
+
+def test_spread_widening_at_final_attestation_requires_new_confirmation(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    ticket = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", "10")
+
+    def widen_spread() -> None:
+        state.clock.offer = OFFER + Decimal("2")
+
+    broker.after_session_attestation = widen_spread
+    with pytest.raises(ManualDemoNotSentError) as refused:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert refused.value.code == "spread_changed"
+    assert broker.writes == []
+    assert not state.reopen().reconciliation_required()
+    terminal = state.journal.list_events()[-1]
+    assert terminal.event_type == "ig_demo_cancelled"
+    assert terminal.payload["reason"] == "spread_changed"
+
+    broker.after_session_attestation = None
+    renewed = execution.prepare_open(EPIC, "BUY", str(SIZE), "6", "10")
+    assert renewed.ticket_id != ticket.ticket_id
+    assert renewed.estimated_loss == Decimal("5")
+    assert ticket.estimated_loss == Decimal("4")
+    (position,) = execution.submit(renewed, openings_blocked=False)
+    assert position.direction is OrderDirection.BUY
+    assert broker.writes == [("open", "BUY", SIZE, Decimal("6"), Decimal("10"))]
+
+
+@pytest.mark.parametrize(
     ("size", "distance", "expected"),
     [
         ("0.5", "6", Decimal(3)),
@@ -440,13 +501,15 @@ def test_limit_distance_is_checked_with_quote_after_final_account_attestation(
         state.clock.offer = OFFER - Decimal("0.5")
 
     broker.after_session_attestation = move_fresh_quote_after_attestation
-    with pytest.raises(ManualDemoError) as invalid:
+    with pytest.raises(ManualDemoNotSentError) as invalid:
         execution.submit(ticket, openings_blocked=False)
 
-    assert invalid.value.code == "changed"
+    assert invalid.value.code == "dealing_rules_changed"
     assert broker.writes == []
     assert not state.reopen().reconciliation_required()
-    assert state.journal.list_events()[-1].event_type == "ig_demo_cancelled"
+    terminal = state.journal.list_events()[-1]
+    assert terminal.event_type == "ig_demo_cancelled"
+    assert terminal.payload["reason"] == "dealing_rules_changed"
 
 
 def test_short_limit_distance_cannot_imply_a_nonpositive_price(
@@ -568,6 +631,27 @@ def test_account_changed_after_preparation_blocks_submission(
         state.execution.submit(ticket, openings_blocked=False)
 
     assert state.broker.writes == []
+
+
+def test_final_session_attestation_failure_is_journaled_without_broker_write(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    def fail_session_attestation() -> None:
+        raise DemoPreflightError("synthetic attestation failure")
+
+    state.broker.after_session_attestation = fail_session_attestation
+    with pytest.raises(ManualDemoNotSentError) as refused:
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert refused.value.code == "session_attestation"
+    assert state.broker.writes == []
+    assert not state.reopen().reconciliation_required()
+    terminal = state.journal.list_events()[-1]
+    assert terminal.event_type == "ig_demo_cancelled"
+    assert terminal.payload["reason"] == "session_attestation"
 
 
 def test_working_order_blocks_opening_with_specific_reason(

@@ -24,6 +24,7 @@ from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoError,
     ManualDemoExecution,
+    ManualDemoNotSentError,
     ManualDemoTicket,
     is_pilot_position,
 )
@@ -64,6 +65,12 @@ class ManualDemoConfirmation:
 
 
 @dataclass(frozen=True)
+class ManualDemoSubmissionStatus:
+    status_key: str
+    reason_key: str | None = None
+
+
+@dataclass(frozen=True)
 class _Scope:
     token: str
     generation_id: int
@@ -77,12 +84,14 @@ class _Outcome:
     reconciliation_required: bool = True
     positions: tuple[DemoPosition, ...] | None = None
     ticket: ManualDemoTicket | None = None
+    submission_status: ManualDemoSubmissionStatus | None = None
 
 
 _ERROR_CODES = frozenset({
     "context_changed", "busy", "pending", "uncertain", "rejected", "invalid_input",
     "account", "market", "quote", "open_position", "working_order", "account_scope",
     "exposure_unavailable", "ledger", "risk", "changed",
+    "spread_changed", "dealing_rules_changed", "session_attestation",
     "blocked", "expired", "position", "unavailable",
 })
 _ExecutionOperation = Callable[
@@ -92,19 +101,24 @@ _ExecutionOperation = Callable[
 
 class _DemoWorker(QtCore.QThread):
     def __init__(
-        self, scope: _Scope, perform: Callable[[], _Outcome], parent: QtCore.QObject
+        self, scope: _Scope, perform: Callable[[], _Outcome], parent: QtCore.QObject,
+        *, action: str,
     ) -> None:
         super().__init__(parent)
         self.scope = scope
         self.perform = perform
         self.outcome = _Outcome("manual_demo.error.unavailable")
+        if action == "submit":
+            self.outcome = _Outcome(
+                "", submission_status=ManualDemoSubmissionStatus("manual_demo.error.uncertain")
+            )
 
     def run(self) -> None:
         try:
             self.outcome = self.perform()
         except Exception:
             # Keep raw connector and persistence errors out of UI feedback and logs.
-            self.outcome = _Outcome("manual_demo.error.unavailable")
+            return
 
 
 class ManualDemoController(QtCore.QObject):
@@ -115,6 +129,7 @@ class ManualDemoController(QtCore.QObject):
     openings_blocked_changed = QtCore.pyqtSignal(bool)
     reconciliation_required_changed = QtCore.pyqtSignal(bool)
     status_changed = QtCore.pyqtSignal(str)
+    submission_status_changed = QtCore.pyqtSignal(object)
     confirmation_ready = QtCore.pyqtSignal(object)
     ready_to_close = QtCore.pyqtSignal()
 
@@ -133,6 +148,7 @@ class ManualDemoController(QtCore.QObject):
         self._openings_blocked = True
         self._reconciliation_required = True
         self._status_key = "manual_demo.unavailable"
+        self._submission_status: ManualDemoSubmissionStatus | None = None
 
     @property
     def busy(self) -> bool:
@@ -146,6 +162,7 @@ class ManualDemoController(QtCore.QObject):
         self.openings_blocked_changed.emit(self._openings_blocked)
         self.reconciliation_required_changed.emit(self._reconciliation_required)
         self.status_changed.emit(self._status_key)
+        self.submission_status_changed.emit(self._submission_status)
 
     def set_catalogue(self, snapshot: CatalogueVM) -> None:
         self._catalogue = snapshot
@@ -184,6 +201,7 @@ class ManualDemoController(QtCore.QObject):
         self._openings_blocked = True
         self._reconciliation_required = True
         self._status_key = "manual_demo.ready" if self._scope else "manual_demo.unavailable"
+        self._submission_status = None
         self.publish_current()
 
     @QtCore.pyqtSlot(bool)
@@ -281,10 +299,13 @@ class ManualDemoController(QtCore.QObject):
             self._set_status("manual_demo.error.pending")
             return
         self._pending = None
+        if action == "submit":
+            self._set_submission_status(None)
         worker = _DemoWorker(
             scope,
             lambda: self._execute(scope, action, operation),
             self,
+            action=action,
         )
         self._worker = worker
         worker.finished.connect(self._finish)
@@ -301,7 +322,7 @@ class ManualDemoController(QtCore.QObject):
         try:
             with self._runtime.manual_demo_session(scope.connection, scope.account_id) as broker:
                 if self._runtime.generation_id != scope.generation_id:
-                    return _Outcome("manual_demo.error.context_changed")
+                    return self._context_changed(action)
                 execution = ManualDemoExecution(
                     broker,
                     scope.account_id,
@@ -318,7 +339,15 @@ class ManualDemoController(QtCore.QObject):
                         or code in ("pending", "uncertain")
                         or execution.reconciliation_required()
                     )
-                    return _Outcome(f"manual_demo.error.{code}", required)
+                    status_key = f"manual_demo.error.{code}"
+                    if action == "submit":
+                        submission = ManualDemoSubmissionStatus(status_key)
+                        if isinstance(exc, ManualDemoNotSentError):
+                            submission = ManualDemoSubmissionStatus(
+                                "manual_demo.submission.not_sent", status_key
+                            )
+                        return _Outcome("", required, submission_status=submission)
+                    return _Outcome(status_key, required)
                 required = execution.reconciliation_required()
                 if action == "prepare":
                     if not isinstance(result, ManualDemoTicket):
@@ -331,9 +360,25 @@ class ManualDemoController(QtCore.QObject):
                     "reconcile": "manual_demo.reconciled",
                     "submit": "manual_demo.submitted",
                 }[action]
+                if action == "submit":
+                    return _Outcome(
+                        "", required, positions=result,
+                        submission_status=ManualDemoSubmissionStatus(status),
+                    )
                 return _Outcome(status, required, positions=result)
         except DemoScopeError:
-            return _Outcome("manual_demo.error.context_changed")
+            return self._context_changed(action)
+
+    @staticmethod
+    def _context_changed(action: str) -> _Outcome:
+        status = "manual_demo.error.context_changed"
+        if action == "submit":
+            return _Outcome(
+                "", submission_status=ManualDemoSubmissionStatus(
+                    "manual_demo.submission.not_sent", status
+                )
+            )
+        return _Outcome(status)
 
     @QtCore.pyqtSlot()
     def _finish(self) -> None:
@@ -358,7 +403,18 @@ class ManualDemoController(QtCore.QObject):
             self._set_positions(outcome.positions)
         elif self._reconciliation_required:
             self._set_positions(())
-        self._set_status(outcome.status_key)
+        status_key = outcome.status_key
+        if outcome.submission_status is not None:
+            self._set_submission_status(outcome.submission_status)
+        elif self._submission_status is not None and self._submission_status.status_key in (
+            "manual_demo.error.pending", "manual_demo.error.uncertain"
+        ):
+            if status_key == "manual_demo.reconciled":
+                self._set_submission_status(ManualDemoSubmissionStatus(status_key))
+                status_key = ""
+            elif status_key == "manual_demo.error.pending":
+                status_key = ""
+        self._set_status(status_key)
         self.busy_changed.emit(False)
         if outcome.ticket is not None and not outcome.reconciliation_required:
             self._pending = outcome.ticket
@@ -367,6 +423,10 @@ class ManualDemoController(QtCore.QObject):
     def _set_status(self, key: str) -> None:
         self._status_key = key
         self.status_changed.emit(key)
+
+    def _set_submission_status(self, status: ManualDemoSubmissionStatus | None) -> None:
+        self._submission_status = status
+        self.submission_status_changed.emit(status)
 
     def _set_positions(self, positions: tuple[DemoPosition, ...]) -> None:
         known = {position.deal_id: token for token, position in self._positions.items()}

@@ -58,6 +58,10 @@ class ManualDemoError(RuntimeError):
         self.code = code
 
 
+class ManualDemoNotSentError(ManualDemoError):
+    """The current submission was stopped before the broker write."""
+
+
 class DemoAction(StrEnum):
     OPEN = "open"
     STOP = "stop"
@@ -149,27 +153,33 @@ class ManualDemoExecution:
         self, ticket: ManualDemoTicket, *, openings_blocked: bool
     ) -> tuple[DemoPosition, ...]:
         if not isinstance(ticket.action, DemoAction):
-            raise ManualDemoError("invalid_input")
+            raise ManualDemoNotSentError("invalid_input")
         if ticket.account_ref != self._account_ref or ticket.epic != PILOT_EPIC:
-            raise ManualDemoError("context_changed")
+            raise ManualDemoNotSentError("context_changed")
         if ticket.action == DemoAction.OPEN and openings_blocked:
-            raise ManualDemoError("blocked")
-        self._require_valid_age(ticket)
-        self._require_clear()
+            raise ManualDemoNotSentError("blocked")
+        try:
+            self._require_valid_age(ticket)
+            self._require_clear()
+        except ManualDemoError as exc:
+            raise ManualDemoNotSentError(exc.code) from exc
         started = self._start_event(ticket)
         if not self._journal.reserve_manual_demo_event(started):
-            if ticket.action == DemoAction.OPEN:
-                self._require_opening_account()
-            raise ManualDemoError("pending")
+            if (
+                ticket.action == DemoAction.OPEN
+                and not self._journal.manual_demo_opening_account_allowed(self._account_ref)
+            ):
+                raise ManualDemoNotSentError("account_scope")
+            raise ManualDemoNotSentError("pending")
         try:
             market = self._revalidate(ticket)
             acknowledged = self._send(ticket, lambda: self._check_before_send(ticket, market))
         except DemoPreflightError as exc:
-            self._finish(started, "cancelled")
-            raise ManualDemoError("context_changed") from exc
-        except ManualDemoError:
-            self._finish(started, "cancelled")
-            raise
+            self._finish(started, "cancelled", reason="session_attestation")
+            raise ManualDemoNotSentError("session_attestation") from exc
+        except ManualDemoError as exc:
+            self._finish(started, "cancelled", reason=exc.code)
+            raise ManualDemoNotSentError(exc.code) from exc
         except _READ_ERRORS as exc:
             raise ManualDemoError("uncertain") from exc
         if ticket.action == DemoAction.OPEN and acknowledged != ticket.ticket_id:
@@ -449,22 +459,22 @@ class ManualDemoExecution:
     def _check_before_send(self, ticket: ManualDemoTicket, market: DemoMarket) -> None:
         self._require_valid_age(ticket)
         if ticket.action == DemoAction.OPEN:
-            assert ticket.stop_distance is not None and ticket.quote_price is not None
+            assert ticket.stop_distance is not None
             assert ticket.estimated_loss is not None
             if self._day_start(ticket.created_at_utc) != self._day_start(self._now()):
                 raise ManualDemoError("ledger")
             quote = self._live_quote()
-            price = quote.offer if ticket.direction == OrderDirection.BUY else quote.bid
+            # A market order has relative protections. A move in both sides of the
+            # quote changes the indicative entry, while the spread affects risk.
             loss = _cfd_amount(
                 ticket.size, ticket.stop_distance + quote.offer - quote.bid + SLIPPAGE_POINTS
             )
-            if (
-                abs(price - ticket.quote_price) > SLIPPAGE_POINTS
-                or loss > ticket.estimated_loss
-                or not _within_distance_rules(ticket.stop_distance, market, quote)
-                or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote)
-            ):
-                raise ManualDemoError("changed")
+            if loss > ticket.estimated_loss:
+                raise ManualDemoError("spread_changed")
+            if not _within_distance_rules(
+                ticket.stop_distance, market, quote
+            ) or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote):
+                raise ManualDemoError("dealing_rules_changed")
         elif ticket.action == DemoAction.STOP:
             assert ticket.position is not None
             _validate_stop_geometry(ticket.position, ticket.stop_level, market, self._live_quote())
@@ -575,7 +585,10 @@ class ManualDemoExecution:
                 continue
         return "uncertain", ()
 
-    def _finish(self, event: JournalEvent, outcome: str) -> None:
+    def _finish(self, event: JournalEvent, outcome: str, *, reason: str | None = None) -> None:
+        payload = {"action": event.payload["action"], "result": outcome}
+        if reason is not None:
+            payload["reason"] = reason
         try:
             self._journal.append(
                 JournalEvent(
@@ -585,7 +598,7 @@ class ManualDemoExecution:
                     event.correlation_id,
                     self._account_ref,
                     PILOT_EPIC,
-                    payload={"action": event.payload["action"], "result": outcome},
+                    payload=payload,
                 )
             )
         except DuplicateJournalEventError:

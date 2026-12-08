@@ -43,3 +43,18 @@ Le contrôle de coexistence masquait la cause sous un message d’exposition.
   ordre en attente, périmètre du compte et lecture insuffisante.
 - [x] Vérifier les gardes avec transport simulé et reproduire en lecture seule
   la préparation sur le compte DEMO observé, sans soumettre d’ordre.
+
+## Annulation avant l’envoi après confirmation
+
+Routes `diagnosis`, `mutation`, `ui`, `memory` et `verification`. Guides
+`codex-tradingig-supervised-demo-gate` et `aurora-ui-visual-qa`. Le journal
+montre une tentative annulée avant l’envoi. L’absence de motif enregistré
+empêche d’attribuer avec certitude l’annulation historique.
+
+- [x] Distinguer une variation du cours indicatif d’une hausse du risque
+  d’un ordre au marché avec distances relatives. Conserver les vérifications
+  de compte, de fraîcheur, de risque maximal confirmé et de géométrie.
+- [x] Journaliser le motif assaini d’une annulation et afficher clairement
+  l’issue du dernier envoi, y compris après un rafraîchissement des positions.
+- [x] Rejouer les cas BUY et SELL avec transport simulé, puis vérifier les
+  contrôles IG DEMO en lecture seule avec interception des écritures.

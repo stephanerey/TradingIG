@@ -1,5 +1,7 @@
 # Décisions
 
+- Le cours présenté pour un ordre au marché reste indicatif. Une translation du cours conserve la taille et les distances relatives autorisées. Le spread réel peut opposer un veto s’il augmente le risque au-delà de l’estimation confirmée. Le scénario de glissement d’un point, le budget actualisé, la fraîcheur, les distances autorisées et l’attestation de compte s’appliquent toujours.
+- Le résultat d’envoi distingue annulation locale, refus courtier, résultat à réconcilier et confirmation. Le journal append-only conserve un code de motif pour les annulations constatées avant l’écriture.
 - Le pilote réutilise le contrat France 40 au comptant, 1 EUR par point et par unité, à la taille minimale de `0,5`. Une ouverture exige que le compte CFD EUR sélectionné soit plat et sans ordre en attente. Le stop se resserre dans le sens protecteur et la clôture porte sur la taille intégrale.
 - La coexistence d’autres comptes CFD EUR dans l’inventaire n’empêche pas de préparer l’ouverture sur le compte sélectionné. Une ouverture confirmée ou encore à réconcilier lie durablement le pilote à ce compte. La réservation SQLite est atomique entre instances et exploite les événements existants. Un premier rejet explicite ou une annulation avant envoi libère la sélection. Les positions hors pilote apparaissent en lecture seule.
 - Un tick PRICE exact et horodaté peut être utilisé quand IG n’envoie pas le drapeau de délai si le snapshot marché confirme un délai nul. Un drapeau explicite de délai, un format non reconnu ou une cotation périmée interdit l’envoi.

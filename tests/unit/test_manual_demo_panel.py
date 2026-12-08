@@ -23,6 +23,7 @@ from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.services.manual_demo_execution import (
     DemoAction,
     ManualDemoError,
+    ManualDemoNotSentError,
     ManualDemoTicket,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -87,6 +88,7 @@ class _Execution:
         self.pending = False
         self.uncertain = False
         self.open_error = None
+        self.submit_error: Exception | None = None
 
     def positions(self):
         return self.current
@@ -129,6 +131,10 @@ class _Execution:
 
     def submit(self, ticket, *, openings_blocked):
         self.submissions.append((ticket, openings_blocked))
+        if self.submit_error is not None:
+            if not isinstance(self.submit_error, ManualDemoError):
+                self.pending = True
+            raise self.submit_error
         if self.uncertain:
             self.pending = True
             raise ManualDemoError("uncertain")
@@ -212,6 +218,8 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     _wait_until_idle(controller)
 
     assert panel.positions.rowCount() == 1
+    result = panel.window().findChild(QtWidgets.QLabel, "manualDemoSubmission")
+    assert result.text() == "IG DEMO confirmed the operation. Positions updated."
     assert execution.submissions[0][0].action == DemoAction.OPEN
     assert execution.submissions[0][0].limit_distance == Decimal("25")
     account_binding_note = "Opening orders in this pilot will use this DEMO account."
@@ -247,19 +255,28 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert [blocked for _, blocked in execution.submissions] == [False, True, True]
 
 
-def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(integrated_panel):
+@pytest.mark.parametrize("unexpected_error", (False, True))
+def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(
+    integrated_panel, unexpected_error,
+):
     runtime, execution, _, _ = integrated_panel
     _, controller, panel = _confirm_next(integrated_panel, QtWidgets.QMessageBox.Yes)
     panel.refresh.click()
     _wait_until_idle(controller)
+    result = panel.window().findChild(QtWidgets.QLabel, "manualDemoSubmission")
     panel.arm_openings.click()
     panel.product.setCurrentIndex(1)
     panel.direction.setCurrentIndex(1)
     panel.quantity.setText("0.5")
     panel.stop_distance.setText("15")
-    execution.uncertain = True
+    if unexpected_error:
+        execution.submit_error = RuntimeError("Private connector details")
+    else:
+        execution.uncertain = True
     panel.prepare_open.click()
     _wait_until_idle(controller)
+    assert "The IG result is uncertain." in result.text()
+    assert "Private connector details" not in result.text()
     assert execution.submissions[0][0].direction == OrderDirection.SELL
     assert execution.submissions[0][0].limit_distance is None
     assert panel.reconcile.isEnabled()
@@ -269,12 +286,15 @@ def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(i
     panel.refresh.click()
     _wait_until_idle(controller)
     assert not panel.arm_openings.isEnabled()
+    assert "The IG result is uncertain." in result.text()
     panel.reconcile.click()
     _wait_until_idle(controller)
     assert panel.arm_openings.isEnabled()
+    assert "Verification complete." in result.text()
 
     runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
     controller.sync_context()
+    assert not result.isVisible()
     assert not panel.refresh.isEnabled()
     assert not panel.reconcile.isEnabled()
     assert not panel.arm_openings.isEnabled()
@@ -282,6 +302,53 @@ def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(i
     controller.refresh()
     controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
     assert not controller.busy
+    assert len(execution.submissions) == 1
+
+
+@pytest.mark.parametrize(("error", "english", "french"), (
+    (
+        ManualDemoNotSentError("spread_changed"),
+        "Order not sent. The spread widened",
+        "Ordre non envoyé. Le spread a augmenté",
+    ),
+    (
+        ManualDemoNotSentError("session_attestation"),
+        "Order not sent. IG did not confirm the active account",
+        "Ordre non envoyé. IG n’a pas confirmé le compte actif",
+    ),
+    (
+        ManualDemoError("rejected"),
+        "Order rejected by IG DEMO.",
+        "Ordre refusé par IG DEMO.",
+    ),
+))
+def test_submission_result_remains_visible_after_refresh_and_tab_change(
+    integrated_panel, error, english, french,
+):
+    _, execution, _, _ = integrated_panel
+    _, controller, panel = _confirm_next(integrated_panel, QtWidgets.QMessageBox.Yes)
+    page = panel.window().findChild(PositionsPage)
+    result = page.manual_demo_submission
+    assert not result.isVisible()
+    execution.submit_error = error
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    panel.arm_openings.click()
+    controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+    _wait_until_idle(controller)
+
+    assert result.isVisible()
+    assert result.text().startswith(english)
+    assert not panel.status.isVisible()
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    assert panel.status.text() == "IG DEMO account positions refreshed."
+    assert result.text().startswith(english)
+    page.tabs.setCurrentIndex(0)
+    assert result.isVisible()
+    panel._language.set_locale("fr_FR")
+    page.retranslate_ui()
+    assert result.text().startswith(french)
     assert len(execution.submissions) == 1
 
 

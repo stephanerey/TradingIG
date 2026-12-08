@@ -48,6 +48,24 @@ appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
 - Rendu Qt Windows contrôlé sur les messages et la confirmation. Ruff,
   compilation de `src`, cohérence du pack, audit SR et contrôle du diff passent.
 
+## Contrôle après confirmation
+
+- Le journal de 16 h 22, heure de Paris, indique une annulation locale
+  avant la requête d’ordre. La lecture ultérieure d’IG DEMO confirme zéro
+  position et zéro ordre en attente sur le compte sélectionné.
+- Deux simulations contrôlées ont utilisé les lectures authentifiées du
+  compte et la cotation PRICE, avec un cours indicatif décalé dans le ticket.
+  BUY et SELL ont passé l’attestation de session et le contrôle de risque
+  malgré un écart supérieur à un point. Le transport a intercepté toutes les
+  écritures avant l’appel réseau. Aucun ordre n’a été envoyé.
+- Les tests vérifient le maintien des distances du stop et de la limite,
+  le rejet d’une hausse du risque au-delà de l’estimation confirmée, la
+  revalidation, les motifs de refus et l’état du dernier envoi après une
+  actualisation des positions.
+- 920 tests unitaires généraux, 19 tests Qt du volet DEMO, puis 28 tests
+  Windows GUI, Lightstreamer et intégration dans le groupe isolé. Ruff,
+  compilation de `src`, contrôle du diff et audits SR passent.
+
 ## Validation opérateur sur IG DEMO
 
 1. Démarrer la GUI V2 et connecter le compte IG DEMO CFD en EUR pendant une
@@ -58,7 +76,8 @@ appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
    un stop et une limite facultative conformes aux règles du marché. Vérifier
    que les montants se mettent à jour à la saisie. Préparer un BUY, relire
    l’estimation de risque et décider de l’envoi. Vérifier les niveaux du stop
-   et de la limite dans la position après confirmation d’IG.
+   et de la limite dans la table **Positions du courtier · IG DEMO** après
+   confirmation. Si le contrôle annule l’envoi, lire le motif au-dessus des onglets.
 3. Sélectionner la position. Préparer et confirmer un stop plus protecteur,
    puis vérifier le stop actualisé et la limite conservée. Préparer et confirmer
    la clôture intégrale. Vérifier que la position disparaît de la table.

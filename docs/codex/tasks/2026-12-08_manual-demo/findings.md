@@ -1,5 +1,7 @@
 # Constats
 
+- Le journal du clic de confirmation contenait un début de tentative suivi d’une annulation avant envoi et aucun résultat courtier. Le motif n’était pas enregistré. Les prix de la minute sont compatibles avec un dépassement de l’ancien seuil d’un point. Ce n’est pas une preuve du motif exact de cette tentative.
+- Les lectures authentifiées ont attesté le compte et l’EUR à la dernière étape. Un cours indicatif décalé de plus d’un point a été rejoué pour BUY et SELL. Les deux parcours ont passé les contrôles jusqu’à la frontière d’écriture, où toute mutation avait été interceptée.
 - Le 8 décembre 2026, une session IG DEMO temporaire et strictement en lecture seule a confirmé deux comptes CFD EUR éligibles, zéro position et zéro ordre en attente sur le compte sélectionné. Le refus générique venait du nombre de comptes dans l’inventaire. Aucune opération n’avait atteint la réservation locale au moment du diagnostic.
 - L’observation PRICE du même contrat a montré des mises à jour bid/ask fraîches sans drapeau de délai exploitable, tandis que le snapshot marché donnait zéro minute de délai. Les préparations BUY et SELL ont ensuite réussi en combinant la fraîcheur PRICE et le statut du marché.
 - Le pilote R07 a établi sur IG DEMO un cycle BUY, resserrement du stop et clôture. Il fournit la base pour l’instrument et la méthode de clôture. Comme il ne couvre pas SELL ni le ticket GUI, ces scénarios restent à valider sur IG après les simulations.
