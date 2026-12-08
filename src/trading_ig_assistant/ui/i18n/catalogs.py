@@ -407,6 +407,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.stop": "Resserrer le stop de la position",
         "manual_demo.confirm.close": "Clôturer intégralement la position au marché",
         "manual_demo.confirm.account": "Compte IG DEMO {account}",
+        "manual_demo.confirm.pilot_account": (
+            "Les ouvertures de ce pilote seront liées à ce compte DEMO."
+        ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantité {value}",
         "manual_demo.confirm.quote": "Cours indicatif {value}",
@@ -422,8 +425,8 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.prepared": "Opération préparée. Vérifiez le récapitulatif.",
         "manual_demo.cancelled": "Opération annulée.",
         "manual_demo.submitted": "Opération confirmée par IG DEMO. Positions actualisées.",
-        "manual_demo.refreshed": "Positions du pilote actualisées.",
-        "manual_demo.reconciled": "Vérification terminée. Positions du pilote actualisées.",
+        "manual_demo.refreshed": "Positions du compte IG DEMO actualisées.",
+        "manual_demo.reconciled": "Vérification terminée. Positions du compte IG DEMO actualisées.",
         "manual_demo.error.context_changed": (
             "Le contexte IG DEMO a changé. Vérifiez le compte actif."
         ),
@@ -441,7 +444,18 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Les conditions du marché IG ne permettent pas cette opération."
         ),
         "manual_demo.error.quote": "Un cours IG en temps réel suffisamment récent est requis.",
-        "manual_demo.error.exposure": "Une position ou un ordre existe déjà sur ce compte IG DEMO.",
+        "manual_demo.error.open_position": (
+            "IG signale une position ouverte sur le compte DEMO sélectionné."
+        ),
+        "manual_demo.error.working_order": (
+            "IG signale un ordre en attente sur le compte DEMO sélectionné."
+        ),
+        "manual_demo.error.account_scope": (
+            "Le compte sélectionné est hors du périmètre d’ouverture de ce pilote CFD DEMO."
+        ),
+        "manual_demo.error.exposure_unavailable": (
+            "Impossible de vérifier les positions et ordres en attente du compte IG DEMO."
+        ),
         "manual_demo.error.ledger": (
             "L’historique IG ne permet pas de vérifier la limite de perte du jour."
         ),
@@ -1396,6 +1410,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.stop": "Tighten the position’s stop",
         "manual_demo.confirm.close": "Close the entire position at market",
         "manual_demo.confirm.account": "IG DEMO account {account}",
+        "manual_demo.confirm.pilot_account": (
+            "Opening orders in this pilot will use this DEMO account."
+        ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantity {value}",
         "manual_demo.confirm.quote": "Indicative price {value}",
@@ -1411,8 +1428,8 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.prepared": "Operation prepared. Review the details.",
         "manual_demo.cancelled": "Operation cancelled.",
         "manual_demo.submitted": "IG DEMO confirmed the operation. Positions updated.",
-        "manual_demo.refreshed": "Pilot positions refreshed.",
-        "manual_demo.reconciled": "Verification completed. Pilot positions refreshed.",
+        "manual_demo.refreshed": "IG DEMO account positions refreshed.",
+        "manual_demo.reconciled": "Verification complete. IG DEMO account positions refreshed.",
         "manual_demo.error.context_changed": (
             "The IG DEMO context changed. Check the active account."
         ),
@@ -1424,7 +1441,18 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.account": "IG did not confirm an active EUR DEMO CFD account.",
         "manual_demo.error.market": "IG market conditions do not allow this operation.",
         "manual_demo.error.quote": "A sufficiently recent live IG quote is required.",
-        "manual_demo.error.exposure": "A position or order already exists on this IG DEMO account.",
+        "manual_demo.error.open_position": (
+            "IG reports an open position on the selected DEMO account."
+        ),
+        "manual_demo.error.working_order": (
+            "IG reports a working order on the selected DEMO account."
+        ),
+        "manual_demo.error.account_scope": (
+            "The selected account is outside the scope for opening orders in this DEMO CFD pilot."
+        ),
+        "manual_demo.error.exposure_unavailable": (
+            "Could not verify the positions and working orders on the IG DEMO account."
+        ),
         "manual_demo.error.ledger": (
             "IG history did not allow verification of the daily loss limit."
         ),

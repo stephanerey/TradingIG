@@ -29,3 +29,17 @@ Barrière et exige sa propre qualification, comme prévu au plan validé.
 - [x] Afficher en cours de saisie la perte au stop et le gain à la limite en EUR. Réutiliser la valeur du point qualifiée et afficher séparément le risque retenu à la confirmation.
 - [x] Vérifier BUY, SELL, limite absente, limite invalide, stop modifié et reprise.
 - [x] Contrôler le rendu Qt et enregistrer les résultats.
+
+## Correction du faux blocage multi-compte
+
+Routes `diagnosis`, `mutation`, `architecture`, `ui`, `memory` et `verification`.
+Guides `codex-tradingig-supervised-demo-gate` et `aurora-ui-visual-qa`.
+Le compte DEMO sélectionné est plat. IG expose deux comptes CFD EUR activés.
+Le contrôle de coexistence masquait la cause sous un message d’exposition.
+
+- [x] Autoriser le compte sélectionné à préparer le pilote. Réserver atomiquement
+  un seul compte pour les ouvertures dans le journal existant.
+- [x] Montrer les positions hors pilote en lecture seule et distinguer position,
+  ordre en attente, périmètre du compte et lecture insuffisante.
+- [x] Vérifier les gardes avec transport simulé et reproduire en lecture seule
+  la préparation sur le compte DEMO observé, sans soumettre d’ordre.

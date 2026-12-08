@@ -216,8 +216,14 @@ class TradingRuntime:
         if quote.epic != PILOT_EPIC:
             return
         evidence = None
+        # IG can omit DELAY on exact PRICE ticks. The execution preflight separately
+        # requires a zero-delay market snapshot and a fresh broker timestamp.
+        delay_is_acceptable = all(
+            value is None or str(value).strip().lower() in {"", "0", "false"}
+            for value in (quote.raw.get("DELAY"), quote.raw.get("MARKET_DELAY"))
+        )
         if (
-            not quote.snapshot and quote.delayed is False
+            not quote.snapshot and delay_is_acceptable
             and quote.raw.get("CURRENCY0") in (None, "", PILOT_CURRENCY)
             and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
             and quote.bid is not None and quote.offer is not None

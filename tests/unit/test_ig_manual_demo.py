@@ -455,17 +455,31 @@ def test_confirmation_preserves_unknown_effect_reason_for_reconciliation():
 
 @pytest.mark.parametrize(
     "body",
-    [{"positions": []}, {"workingOrders": None}, {"workingOrders": [], "working-orders": []}],
+    [
+        {"positions": []},
+        {"workingOrders": None},
+        {"workingOrders": [], "working-orders": []},
+        {"workingOrders": [{}]},
+        {"workingOrders": [{"workingOrderData": {}}]},
+        {"workingOrders": [{"workingOrderData": {"dealId": ""}}]},
+        {
+            "workingOrders": [
+                {"workingOrderData": {"dealId": DEAL}},
+                {"workingOrderData": {"dealId": DEAL}},
+            ]
+        },
+    ],
 )
-def test_malformed_working_orders_are_never_read_as_empty(body):
+def test_malformed_working_orders_do_not_attest_exposure(body):
     adapter, _ = _adapter(body)
 
     with pytest.raises(DemoProtocolError):
         adapter.has_working_orders()
 
 
-def test_working_orders_exact_read_endpoint():
-    adapter, http = _adapter({"workingOrders": []}, {"workingOrders": [{"workingOrderData": {}}]})
+@pytest.mark.parametrize("key", ["workingOrders", "working-orders"])
+def test_working_orders_exact_read_endpoint(key):
+    adapter, http = _adapter({key: []}, {key: [{"workingOrderData": {"dealId": DEAL}}]})
 
     assert not adapter.has_working_orders()
     assert adapter.has_working_orders()

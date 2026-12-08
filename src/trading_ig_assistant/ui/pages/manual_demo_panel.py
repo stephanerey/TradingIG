@@ -231,10 +231,12 @@ class ManualDemoPanel(QtWidgets.QWidget):
         lines = [
             text(f"manual_demo.confirm.{ticket.action}"),
             text("manual_demo.confirm.account").format(account=ticket.account_ref),
-            text("manual_demo.confirm.market").format(
-                epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
-            ),
         ]
+        if ticket.action == "open":
+            lines.append(text("manual_demo.confirm.pilot_account"))
+        lines.append(text("manual_demo.confirm.market").format(
+            epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
+        ))
         for field, value in (
             ("size", ticket.size),
             ("quote", ticket.quote_price),

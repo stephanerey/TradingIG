@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -85,6 +86,7 @@ class _Execution:
         self.submissions = []
         self.pending = False
         self.uncertain = False
+        self.open_error = None
 
     def positions(self):
         return self.current
@@ -97,6 +99,8 @@ class _Execution:
         return True
 
     def prepare_open(self, epic, side, size, distance, *, limit_distance=""):
+        if self.open_error:
+            raise ManualDemoError(self.open_error)
         limit = Decimal(limit_distance) if limit_distance else None
         return ManualDemoTicket(
             "opaque-open", DemoAction.OPEN, "demo-ref", epic, OrderDirection(side),
@@ -210,6 +214,8 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert panel.positions.rowCount() == 1
     assert execution.submissions[0][0].action == DemoAction.OPEN
     assert execution.submissions[0][0].limit_distance == Decimal("25")
+    account_binding_note = "Opening orders in this pilot will use this DEMO account."
+    assert account_binding_note in seen[0][1]
     assert "Take-profit limit distance 25 points" in seen[0][1]
     assert "Indicative gross gain at the limit 12.5 EUR" in seen[0][1]
     assert panel.positions.horizontalHeaderItem(5).text() == "Limit"
@@ -228,11 +234,13 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert panel.positions.item(0, 5).text() == "150"
     assert "Current stop 110" in seen[1][1]
     assert "New stop 115" in seen[1][1]
+    assert account_binding_note not in seen[1][1]
     assert "private-broker-deal" not in seen[1][1]
 
     panel.prepare_close.click()
     _wait_until_idle(controller)
     assert panel.positions.rowCount() == 0
+    assert account_binding_note not in seen[2][1]
     assert [ticket.action for ticket, _ in execution.submissions] == [
         DemoAction.OPEN, DemoAction.STOP, DemoAction.CLOSE
     ]
@@ -275,6 +283,46 @@ def test_uncertain_operation_locks_mutations_and_switch_to_live_disables_panel(i
     controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
     assert not controller.busy
     assert len(execution.submissions) == 1
+
+
+@pytest.mark.parametrize(("code", "english", "french"), (
+    ("open_position", "IG reports an open position", "IG signale une position ouverte"),
+    ("working_order", "IG reports a working order", "IG signale un ordre en attente"),
+    ("account_scope", "The selected account is outside the scope", "Le compte sélectionné"),
+    ("exposure_unavailable", "Could not verify the positions", "Impossible de vérifier"),
+))
+def test_opening_reports_the_specific_blocking_check(integrated_panel, code, english, french):
+    _, execution, controller, panel = integrated_panel
+    execution.open_error = code
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    panel.arm_openings.click()
+    controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+    _wait_until_idle(controller)
+
+    assert panel.status.text().startswith(english)
+    panel._language.set_locale("fr_FR")
+    controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+    _wait_until_idle(controller)
+    assert panel.status.text().startswith(french)
+    assert not panel.reconcile.isEnabled()
+    assert execution.submissions == []
+
+
+def test_refresh_shows_non_pilot_positions_in_read_only(integrated_panel):
+    _, execution, controller, panel = integrated_panel
+    execution.current = (replace(_verified_position("110"), epic="OTHER.DEMO.MARKET.IP"),)
+    panel.refresh.click()
+    _wait_until_idle(controller)
+
+    assert panel.status.text() == "IG DEMO account positions refreshed."
+    assert panel.positions.rowCount() == 1
+    epic = panel.positions.item(0, 0)
+    assert epic.text() == "OTHER.DEMO.MARKET.IP"
+    assert "read-only" in epic.toolTip()
+    panel.positions.selectRow(0)
+    assert not panel.prepare_stop.isEnabled()
+    assert not panel.prepare_close.isEnabled()
 
 
 @pytest.fixture(scope="module")

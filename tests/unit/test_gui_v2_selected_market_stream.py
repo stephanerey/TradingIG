@@ -198,7 +198,10 @@ def test_manual_demo_price_scope_is_independent_of_catalogue(environment: IGEnvi
     adapters[0].sink.on_quote(replace(price, raw={"DELAY": "1"}))
     app.processEvents()
     assert runtime.read_manual_demo_quote(generation) is None
-    adapters[0].sink.on_quote(price)
+    adapters[0].sink.on_quote(replace(price, raw={"DELAY": "unknown"}))
+    app.processEvents()
+    assert runtime.read_manual_demo_quote(generation) is None
+    adapters[0].sink.on_quote(replace(price, raw={"CURRENCY0": "EUR"}))
     app.processEvents()
     assert runtime.read_manual_demo_quote(generation) is not None
     controller.stop()

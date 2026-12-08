@@ -1020,6 +1020,12 @@ class JournalEventRepository:
             row = self._pending_manual_demo_row(connection, account_ref)
         return _event_from_row(row) if row is not None else None
 
+    def manual_demo_opening_account_allowed(self, account_ref: str) -> bool:
+        """The first confirmed or unresolved opening binds the pilot to its DEMO account."""
+
+        with self._store.connection() as connection:
+            return self._manual_demo_opening_account_allowed(connection, account_ref)
+
     def reserve_manual_demo_event(self, event: JournalEvent) -> bool:
         """Record one in-flight mutation before contacting IG, even across processes."""
 
@@ -1028,6 +1034,11 @@ class JournalEventRepository:
         with self._store.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if self._pending_manual_demo_row(connection, event.account_ref) is not None:
+                return False
+            if (
+                event.payload.get("action") == "open"
+                and not self._manual_demo_opening_account_allowed(connection, event.account_ref)
+            ):
                 return False
             cursor = connection.execute(
                 """
@@ -1040,6 +1051,26 @@ class JournalEventRepository:
                 _journal_event_values(event),
             )
             return cursor.rowcount == 1
+
+    @staticmethod
+    def _manual_demo_opening_account_allowed(
+        connection: sqlite3.Connection, account_ref: str
+    ) -> bool:
+        return connection.execute(
+            """
+            SELECT 1 FROM journal_events AS started
+            WHERE started.event_type = 'ig_demo_started' AND started.account_ref <> ?
+              AND json_extract(started.payload_json, '$.action') = 'open'
+              AND NOT EXISTS (
+                SELECT 1 FROM journal_events AS terminal
+                WHERE terminal.event_id = started.correlation_id || ':terminal'
+                  AND terminal.account_ref = started.account_ref
+                  AND terminal.event_type IN ('ig_demo_cancelled', 'ig_demo_rejected')
+              )
+            LIMIT 1
+            """,
+            (account_ref,),
+        ).fetchone() is None
 
     @staticmethod
     def _pending_manual_demo_row(

@@ -117,7 +117,10 @@ class ManualDemoExecution:
 
     def positions(self) -> tuple[DemoPosition, ...]:
         self._account()
-        return tuple(position for position in self._positions() if is_pilot_position(position))
+        try:
+            return self._broker.positions()
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("exposure_unavailable") from exc
 
     def prepare_open(
         self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
@@ -125,6 +128,7 @@ class ManualDemoExecution:
         if epic != PILOT_EPIC or direction not in (OrderDirection.BUY, OrderDirection.SELL):
             raise ManualDemoError("invalid_input")
         self._require_clear()
+        self._require_opening_account()
         return self._opening_ticket(
             f"TIGD{uuid4().hex[:24]}",
             OrderDirection(direction),
@@ -154,6 +158,8 @@ class ManualDemoExecution:
         self._require_clear()
         started = self._start_event(ticket)
         if not self._journal.reserve_manual_demo_event(started):
+            if ticket.action == DemoAction.OPEN:
+                self._require_opening_account()
             raise ManualDemoError("pending")
         try:
             market = self._revalidate(ticket)
@@ -172,7 +178,7 @@ class ManualDemoExecution:
         outcome, positions = self._resolve(started, acknowledged)
         if outcome != "confirmed":
             raise ManualDemoError(outcome)
-        return tuple(position for position in positions if is_pilot_position(position))
+        return positions
 
     def reconcile(self) -> bool:
         self._account()
@@ -196,17 +202,15 @@ class ManualDemoExecution:
         if self.reconciliation_required():
             raise ManualDemoError("pending")
 
+    def _require_opening_account(self) -> None:
+        if not self._journal.manual_demo_opening_account_allowed(self._account_ref):
+            raise ManualDemoError("account_scope")
+
     def _require_valid_age(self, ticket: ManualDemoTicket) -> None:
         if not timedelta() <= self._now() - ticket.created_at_utc <= CONFIRMATION_LIFETIME:
             raise ManualDemoError("expired")
 
-    def _positions(self) -> tuple[DemoPosition, ...]:
-        try:
-            return self._broker.positions()
-        except _READ_ERRORS as exc:
-            raise ManualDemoError("unavailable") from exc
-
-    def _account(self, *, opening: bool = False) -> Account:
+    def _account(self) -> Account:
         try:
             accounts = self._broker.accounts()
             matches = tuple(
@@ -223,14 +227,6 @@ class ManualDemoExecution:
             or account.raw.get("status") != "ENABLED"
         ):
             raise ManualDemoError("account")
-        if opening and any(
-            other.account_id != self._account_id
-            and other.account_type == "CFD"
-            and other.currency == PILOT_CURRENCY
-            and other.raw.get("status") == "ENABLED"
-            for other in accounts
-        ):
-            raise ManualDemoError("exposure")
         return account
 
     def _market(self, action: DemoAction) -> DemoMarket:
@@ -284,13 +280,17 @@ class ManualDemoExecution:
         limit_distance: Decimal | None = None,
         market: DemoMarket | None = None,
     ) -> ManualDemoTicket:
-        account = self._account(opening=True)
-        if self._positions():
-            raise ManualDemoError("exposure")
+        account = self._account()
+        try:
+            positions = self._broker.positions()
+            if positions:
+                raise ManualDemoError("open_position")
+            if self._broker.has_working_orders():
+                raise ManualDemoError("working_order")
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("exposure_unavailable") from exc
         day_start = self._day_start(self._now())
         try:
-            if self._broker.has_working_orders():
-                raise ManualDemoError("exposure")
             ledger = self._broker.daily_ledger(
                 starts_at_utc=day_start, ends_at_utc=self._now(), currency=PILOT_CURRENCY
             )
@@ -394,8 +394,7 @@ class ManualDemoExecution:
         *,
         market: DemoMarket | None = None,
     ) -> ManualDemoTicket:
-        self._account()
-        position = next((p for p in self._positions() if p.deal_id == deal_id), None)
+        position = next((p for p in self.positions() if p.deal_id == deal_id), None)
         if position is None or not is_pilot_position(position):
             raise ManualDemoError("position")
         if market is None:

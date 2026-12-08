@@ -178,7 +178,14 @@ class IGManualDemoAdapter:
         keys = [key for key in ("workingOrders", "working-orders") if key in body]
         if len(keys) != 1:
             raise DemoProtocolError("IG working orders collection is missing or ambiguous.")
-        return bool(_objects(body[keys[0]]))
+        rows = _objects(body[keys[0]])
+        deal_ids = {
+            _identifier(_object(row.get("workingOrderData")).get("dealId"), _IDENTIFIER)
+            for row in rows
+        }
+        if len(deal_ids) != len(rows):
+            raise DemoProtocolError("IG returned duplicate working orders.")
+        return bool(deal_ids)
 
     def daily_ledger(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str

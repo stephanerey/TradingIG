@@ -275,13 +275,21 @@ class ExecutionHarness:
             self.broker, JournalEventRepository(SQLiteStore(self.database)), self.clock
         )
 
+    def second_account(self) -> tuple[FakeDemoBroker, ManualDemoExecution]:
+        journal = JournalEventRepository(SQLiteStore(self.database))
+        broker = FakeDemoBroker(journal.list_events)
+        broker.account = replace(broker.account, account_id="CFD-SECOND")
+        broker.other_accounts = (self.broker.account,)
+        self.broker.other_accounts = (broker.account,)
+        return broker, bind_execution(broker, journal, self.clock)
+
 
 def bind_execution(
     broker: FakeDemoBroker, journal: JournalEventRepository, clock: Clock
 ) -> ManualDemoExecution:
     return ManualDemoExecution(
         cast(IGManualDemoAdapter, broker),
-        ACCOUNT,
+        broker.account.account_id,
         journal,
         clock.quote,
         now=lambda: clock.now,
@@ -489,6 +497,16 @@ def test_stale_market_observation_cannot_be_made_fresh_by_receipt_time(
     assert state.broker.writes == []
 
 
+def test_fresh_stream_quote_cannot_override_reported_market_delay(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    state.broker.instrument = replace(state.broker.instrument, delay_minutes=15)
+
+    with pytest.raises(ManualDemoError, match=r"manual_demo.error.market"):
+        state.execution.prepare_open(EPIC, "BUY", "0.5", "6")
+
+
 def test_submission_rechecks_stale_quote_and_cannot_reuse_old_preparation(
     setup_execution: ExecutionHarness,
 ) -> None:
@@ -552,13 +570,68 @@ def test_account_changed_after_preparation_blocks_submission(
     assert state.broker.writes == []
 
 
-def test_open_requires_complete_exposure_evidence(setup_execution: ExecutionHarness) -> None:
+def test_working_order_blocks_opening_with_specific_reason(
+    setup_execution: ExecutionHarness,
+) -> None:
     state = setup_execution
     state.broker.working_orders = True
 
-    with pytest.raises(ManualDemoError):
+    with pytest.raises(ManualDemoError) as blocked:
         state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
 
+    assert blocked.value.code == "working_order"
+    assert state.broker.writes == []
+
+
+@pytest.mark.parametrize("read", ["positions", "has_working_orders"])
+def test_unreadable_exposure_has_distinct_reason(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    state = setup_execution
+
+    def unreadable() -> None:
+        raise DemoProtocolError("simulated exposure read failure")
+
+    monkeypatch.setattr(state.broker, read, unreadable)
+    with pytest.raises(ManualDemoError) as unable:
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert unable.value.code == "exposure_unavailable"
+    assert state.broker.writes == []
+
+
+def test_nonpilot_position_visible_but_blocks_opening_and_cannot_be_managed(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    position = DemoPosition(
+        deal_id="OUTSIDE-PILOT",
+        deal_reference="OUTSIDE-REF",
+        epic="IX.D.DAX.IMF.IP",
+        direction=OrderDirection.BUY,
+        size=SIZE,
+        currency="EUR",
+        level=OFFER,
+        stop_level=BID - Decimal(6),
+        limit_level=None,
+        controlled_risk=False,
+        trailing=False,
+        instrument_type="INDICES",
+        contract_size=Decimal(1),
+        market_status="TRADEABLE",
+    )
+    state.broker.open_positions[position.deal_id] = position
+
+    assert state.execution.positions() == (position,)
+    with pytest.raises(ManualDemoError) as opening:
+        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    with pytest.raises(ManualDemoError) as stop:
+        state.execution.prepare_stop(position.deal_id, "7995")
+    with pytest.raises(ManualDemoError) as close:
+        state.execution.prepare_close(position.deal_id)
+
+    assert opening.value.code == "open_position"
+    assert stop.value.code == close.value.code == "position"
     assert state.broker.writes == []
 
 
@@ -572,14 +645,65 @@ def test_stockbroking_account_cannot_open_pilot_cfd(setup_execution: ExecutionHa
     assert state.broker.writes == []
 
 
-def test_second_enabled_eur_cfd_account_blocks_opening(setup_execution: ExecutionHarness) -> None:
+def test_eligible_sibling_does_not_block_selected_flat_account(
+    setup_execution: ExecutionHarness,
+) -> None:
     state = setup_execution
-    state.broker.other_accounts = (replace(state.broker.account, account_id="CFD-SECOND"),)
+    other_broker, _ = state.second_account()
 
-    with pytest.raises(ManualDemoError):
-        state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    (position,) = state.execution.submit(ticket, openings_blocked=False)
 
-    assert state.broker.writes == []
+    assert position.deal_reference == ticket.ticket_id
+    assert state.broker.writes == [("open", "BUY", SIZE, Decimal(6), None)]
+    assert other_broker.writes == []
+
+
+@pytest.mark.parametrize("acknowledged", [True, False], ids=["closed", "unresolved"])
+def test_pilot_opening_keeps_other_account_blocked_after_restart(
+    setup_execution: ExecutionHarness, acknowledged: bool
+) -> None:
+    state = setup_execution
+    state.broker.timeout_after_write = not acknowledged
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    if acknowledged:
+        (position,) = state.execution.submit(ticket, openings_blocked=False)
+        close = state.execution.prepare_close(position.deal_id)
+        assert state.execution.submit(close, openings_blocked=False) == ()
+        next_ticket = state.reopen().prepare_open(EPIC, "BUY", str(SIZE), "6")
+        assert next_ticket.account_ref == ticket.account_ref
+    else:
+        with pytest.raises(ManualDemoError) as unresolved:
+            state.execution.submit(ticket, openings_blocked=False)
+        assert unresolved.value.code == "uncertain"
+
+    other_broker, other_execution = state.second_account()
+    assert other_execution.positions() == ()
+    with pytest.raises(ManualDemoError) as blocked:
+        other_execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    assert blocked.value.code == "account_scope"
+    assert other_broker.writes == []
+
+
+@pytest.mark.parametrize("failure", ["working_order", "rejected"])
+def test_unexecuted_first_opening_leaves_other_account_eligible(
+    setup_execution: ExecutionHarness, failure: str
+) -> None:
+    state = setup_execution
+    other_broker, other_execution = state.second_account()
+    ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    state.broker.working_orders = failure == "working_order"
+    state.broker.reject_open = failure == "rejected"
+
+    with pytest.raises(ManualDemoError) as initial_failure:
+        state.execution.submit(ticket, openings_blocked=False)
+
+    assert initial_failure.value.code == failure
+    before_open = other_execution.prepare_open(EPIC, "SELL", str(SIZE), "6")
+    (position,) = other_execution.submit(before_open, openings_blocked=False)
+    assert position.direction is OrderDirection.SELL
+    assert other_broker.writes == [("open", "SELL", SIZE, Decimal(6), None)]
 
 
 @pytest.mark.parametrize(
@@ -710,9 +834,42 @@ def test_concurrent_prepared_openings_cannot_create_two_positions(
                 outcomes.append(exc.code)
 
     assert len(outcomes) == 1
-    assert outcomes[0] in {"changed", "exposure", "pending"}
+    assert outcomes[0] in {"open_position", "pending"}
     assert [write[0] for write in state.broker.writes] == ["open"]
     assert len(state.execution.positions()) == 1
+
+
+def test_concurrent_openings_on_two_accounts_reserve_one_pilot_account(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = setup_execution
+    other_broker, other_execution = state.second_account()
+    first = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    rival = other_execution.prepare_open(EPIC, "SELL", str(SIZE), "6")
+    ready_to_reserve = Barrier(2)
+    reserve = JournalEventRepository.reserve_manual_demo_event
+
+    def reserve_concurrently(repository: JournalEventRepository, event: JournalEvent) -> bool:
+        ready_to_reserve.wait(timeout=5)
+        return reserve(repository, event)
+
+    monkeypatch.setattr(JournalEventRepository, "reserve_manual_demo_event", reserve_concurrently)
+
+    outcomes = []
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        attempts = (
+            workers.submit(state.execution.submit, first, openings_blocked=False),
+            workers.submit(other_execution.submit, rival, openings_blocked=False),
+        )
+        for attempt in attempts:
+            try:
+                attempt.result(timeout=10)
+            except ManualDemoError as exc:
+                outcomes.append(exc.code)
+
+    assert outcomes == ["account_scope"]
+    assert len(state.broker.writes) + len(other_broker.writes) == 1
+    assert len(state.execution.positions()) + len(other_execution.positions()) == 1
 
 
 def test_explicit_rejection_releases_reservation_and_does_not_retry(

@@ -1,5 +1,6 @@
 # Progression
 
+- Correction du faux blocage multi-compte et des messages de contrôle d’exposition. Les préparations BUY et SELL ont réussi sur le compte IG DEMO sélectionné en lecture seule.
 - Isolation du transport de mutation DEMO et attestation de la session active.
 - Tickets BUY, SELL, resserrement du stop et clôture intégrale dans Positions.
 - Contrôles de cotation, exposition et risque, confirmation et relecture broker.

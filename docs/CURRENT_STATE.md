@@ -10,6 +10,11 @@
   la limite, en EUR avant coûts. La limite facultative accompagne le stop à
   l’ouverture. Son niveau est vérifié puis affiché dans les positions, et un
   resserrement du stop le préserve. Le KO relève du produit Barrière.
+- Le compte DEMO sélectionné a été confirmé plat en lecture seule malgré la
+  présence d’un second compte CFD EUR dans l’inventaire IG. Le compte du pilote
+  se lie à la première ouverture confirmée ou encore à réconcilier. Les
+  préparations BUY et SELL ont réussi sur le compte sélectionné avec le flux
+  IG et les paramètres de la capture. L’envoi depuis la GUI reste à valider.
 - Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
   cotation exacte, les règles du contrat, l’exposition et le risque sont
   contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation

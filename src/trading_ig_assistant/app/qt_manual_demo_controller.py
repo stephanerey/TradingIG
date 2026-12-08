@@ -81,7 +81,8 @@ class _Outcome:
 
 _ERROR_CODES = frozenset({
     "context_changed", "busy", "pending", "uncertain", "rejected", "invalid_input",
-    "account", "market", "quote", "exposure", "ledger", "risk", "changed",
+    "account", "market", "quote", "open_position", "working_order", "account_scope",
+    "exposure_unavailable", "ledger", "risk", "changed",
     "blocked", "expired", "position", "unavailable",
 })
 _ExecutionOperation = Callable[

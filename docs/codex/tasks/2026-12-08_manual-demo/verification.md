@@ -32,6 +32,22 @@ appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
 - Le rendu Qt Windows vérifie le ticket à 1280 × 800 avec les montants, la
   colonne de limite et la confirmation. Les appels au courtier sont simulés.
 
+## Correction du faux blocage multi-compte
+
+- IG DEMO a déclaré deux comptes CFD EUR éligibles. La lecture du compte
+  sélectionné donnait zéro position et zéro ordre en attente. Le journal de
+  l’application ne contenait aucune tentative d’envoi DEMO.
+- Une session temporaire en lecture seule a validé le flux PRICE exact et la
+  préparation de deux tickets, BUY et SELL, avec la taille `0,5`, le stop à
+  30 points et la limite à 60 points. La session a été fermée. Aucun ordre
+  n’a été envoyé et aucun compte n’a été lié au journal par ce contrôle.
+- 931 tests unitaires principaux, plus 28 tests Windows GUI, Lightstreamer et
+  intégration. Ils couvrent l’ouverture avec un second compte éligible, la
+  réservation concurrente, les messages d’exposition, une cotation sans
+  drapeau de délai et le refus lorsque le marché est déclaré différé.
+- Rendu Qt Windows contrôlé sur les messages et la confirmation. Ruff,
+  compilation de `src`, cohérence du pack, audit SR et contrôle du diff passent.
+
 ## Validation opérateur sur IG DEMO
 
 1. Démarrer la GUI V2 et connecter le compte IG DEMO CFD en EUR pendant une
