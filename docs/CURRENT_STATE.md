@@ -27,13 +27,17 @@
   affiche les positions courtier dans **Positions ouvertes** et le volet
   **IG DEMO manuel** pour la saisie et la gestion. Les positions Paper se
   consultent dans **Simulation**.
+- La clôture opérateur du même BUY a été confirmée par IG DEMO le 8 décembre à
+  16 h 45 au cours `8 334,3`. **Historique des ordres** affiche les activités
+  de positions des 30 derniers jours sur le compte DEMO sélectionné. Une lecture
+  authentifiée a retrouvé l’ouverture et cette clôture.
 - Le ticket expire après 60 secondes. Avant l’envoi, la session active, la
   cotation exacte, les règles du contrat, l’exposition et le risque sont
   contrôlés. Le journal SQLite bloque un second envoi tant que la confirmation
   et l’état des positions ne concordent pas. Une reprise demande une relecture.
 - Le code et les scénarios hors ligne sont vérifiés selon SR 4.1. La
   [validation depuis la GUI sur IG DEMO](codex/tasks/2026-12-08_manual-demo/verification.md)
-  reste à compléter pour SELL, le resserrement et la clôture. LIVE est en lecture seule et AUTO reste
+  reste à compléter pour l’ouverture SELL et le resserrement. LIVE est en lecture seule et AUTO reste
   désactivé. Les lots de veille mondiale et de notation d’actualité suivent le
   [plan validé](prd/02_tasks/phases/DEMO_manuel_et_veille_mondiale.md).
 

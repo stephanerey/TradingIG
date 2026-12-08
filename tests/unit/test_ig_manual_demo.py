@@ -545,6 +545,35 @@ def test_bounded_daily_ledger_keeps_exact_money_and_flags_overnight_and_cash():
     }
 
 
+def test_daily_ledger_accepts_attested_french_demo_trade():
+    closed_trade = _transaction(transactionType="ORDRE", currency="E", profitAndLoss="E-3.50")
+    adapter, _ = _adapter(_transaction_body(closed_trade))
+
+    assert _ledger(adapter) == DemoDayLedger(Decimal("-3.50"), False, False, 1)
+
+
+def test_french_trade_spelling_does_not_authorize_another_currency_or_cash_movement():
+    adapter, _ = _adapter(
+        _transaction_body(_transaction(transactionType="ORDRE", currency="USD")),
+        _transaction_body(
+            _transaction(transactionType="ORDRE", currency="E", cashTransaction=True)
+        ),
+        _transaction_body(
+            _transaction(transactionType="DEAL", currency="E", profitAndLoss="E-3.50")
+        ),
+        _transaction_body(
+            _transaction(transactionType="ORDRE", currency="E", profitAndLoss="£3.50")
+        ),
+    )
+
+    assert _ledger(adapter) == DemoDayLedger(Decimal(0), False, True, 1)
+    assert _ledger(adapter) == DemoDayLedger(Decimal(0), False, True, 1)
+    with pytest.raises(DemoProtocolError, match="currency differs"):
+        _ledger(adapter)
+    with pytest.raises(DemoProtocolError, match="currency marker"):
+        _ledger(adapter)
+
+
 @pytest.mark.parametrize(
     "row",
     [
@@ -612,6 +641,72 @@ def test_recent_activity_returns_sanitized_bounded_recovery_evidence():
         adapter.recent_activity(starts_at_utc=start, ends_at_utc=NOW)
     with pytest.raises(DemoProtocolError, match="bounded UTC period"):
         adapter.recent_activity(starts_at_utc=START, ends_at_utc=NOW)
+    assert len(http.calls) == 2
+
+
+def _order_activity(action: str, *, direction: str, level: float, occurred: str):
+    return {
+        "date": occurred,
+        "epic": PILOT_EPIC,
+        "type": "POSITION",
+        "status": "ACCEPTED",
+        "channel": "PUBLIC_WEB_API",
+        "details": {
+            "dealReference": REFERENCE,
+            "currency": "EUR",
+            "direction": direction,
+            "size": 0.5,
+            "level": level,
+            "marketName": "France 40 au comptant (1€)",
+            "actions": [{"affectedDealId": DEAL, "actionType": action}],
+        },
+    }
+
+
+def test_order_history_keeps_executed_prices_and_never_follows_the_next_url():
+    close_row = _order_activity(
+        "POSITION_CLOSED", direction="SELL", level=8334.3, occurred="2026-12-08T10:45:59"
+    )
+    open_row = _order_activity(
+        "POSITION_OPENED", direction="BUY", level=8341.3, occurred="2026-12-08T09:32:42"
+    )
+    body = {
+        "activities": [close_row, open_row, {"type": "ACCOUNT"}],
+        "metadata": {"paging": {"next": f"{IG_LIVE_BASE_URL}/history/activity", "size": 100}},
+    }
+    adapter, http = _adapter(body)
+
+    history = adapter.order_history(starts_at_utc=NOW - timedelta(days=30), ends_at_utc=NOW)
+    closed, opened = history.activities
+
+    assert history.truncated is True
+    assert closed.affected_deals == ((DEAL, "POSITION_CLOSED"),)
+    assert closed.direction is OrderDirection.SELL
+    assert closed.occurred_at_utc == datetime(2026, 12, 8, 10, 45, 59, tzinfo=UTC)
+    assert closed.level == Decimal("8334.3") and closed.size == Decimal("0.5")
+    assert opened.affected_deals == ((DEAL, "POSITION_OPENED"),)
+    assert opened.direction is OrderDirection.BUY
+    assert opened.level == Decimal("8341.3") and opened.market_name == "France 40 au comptant (1€)"
+    assert DEAL not in repr(history) and REFERENCE not in repr(history)
+    [(method, url, headers, request_body)] = http.calls
+    assert method == "GET" and url.startswith(IG_DEMO_BASE_URL) and request_body is None
+    assert urlsplit(url).path == "/gateway/deal/history/activity" and headers["VERSION"] == "3"
+    assert parse_qs(urlsplit(url).query)["pageSize"] == ["100"]
+    assert parse_qs(urlsplit(url).query)["detailed"] == ["true"]
+
+
+def test_order_history_requires_a_bounded_period_and_reports_empty_separately():
+    adapter, http = _adapter(
+        {"activities": [], "metadata": {"paging": {"next": None}}},
+        {"activities": [], "metadata": {"paging": {"next": 42}}},
+    )
+
+    with pytest.raises(DemoProtocolError, match="bounded UTC period"):
+        adapter.order_history(starts_at_utc=NOW - timedelta(days=31), ends_at_utc=NOW)
+    empty = adapter.order_history(starts_at_utc=START, ends_at_utc=NOW)
+    assert empty.activities == () and empty.truncated is False
+    with pytest.raises(DemoProtocolError):
+        adapter.order_history(starts_at_utc=START, ends_at_utc=NOW)
     assert len(http.calls) == 2
 
 

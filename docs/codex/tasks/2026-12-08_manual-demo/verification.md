@@ -84,6 +84,25 @@ appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
   GUI, Lightstreamer et intégration. Ruff, compilation de `src`, contrôle du
   diff, cohérence du pack et audit projet SR passent.
 
+## Historique des ordres et clôture opérateur
+
+- À 16 h 45, heure de Paris, IG a confirmé la clôture utilisateur. Le
+  rapprochement avec l’activité détaillée identifie l’ouverture de `0,5` à
+  `8 341,3` et la clôture à `8 334,3` sur le même compte. La relecture du
+  courtier a confirmé zéro position et zéro ordre en attente après la clôture.
+- Le parcours de lecture de production a retrouvé les deux dates, types et
+  cours exécutés. Une préparation SELL en lecture seule après la clôture a
+  réussi avec le relevé de risque journalier français. Aucun ordre n’a été
+  transmis lors de ces vérifications.
+- Les tests vérifient les bornes, la troncature de l’activité, l’absence de
+  suivi des liens de continuation, la reconnaissance du relevé français,
+  l’affichage après clôture, le changement de compte, l’état indisponible et
+  l’isolation des positions et de la réconciliation lors d’une lecture.
+- 924 tests unitaires généraux, 22 tests Qt du volet DEMO et 28 tests Windows
+  GUI, Lightstreamer et intégration. Le rendu Qt Windows a été vérifié avec
+  des fiches simulées. Ruff, compilation de `src`, contrôle du diff et audits
+  SR 4.1 passent.
+
 ## Validation opérateur sur IG DEMO
 
 1. Démarrer la GUI V2 et connecter le compte IG DEMO CFD en EUR pendant une
@@ -108,6 +127,6 @@ appel authentifié ni ordre IG n’a été exécuté pendant la mise au point.
    déclencher d’ordre. Relever les messages affichés en cas de refus, sans
    relever de clé, de jeton ou d’identifiant brut.
 
-Le BUY depuis la GUI est validé. Le SELL, le resserrement et la clôture depuis
-la GUI restent à valider sur IG. La preuve R07 couvre un BUY depuis le probe
-supervisé et deux opérations de gestion associées.
+Le BUY et sa clôture depuis la GUI sont validés. L’ouverture SELL et le
+resserrement depuis la GUI restent à valider sur IG. La preuve R07 couvre un
+BUY depuis le probe supervisé et deux opérations de gestion associées.

@@ -496,6 +496,27 @@ CATALOGS: dict[str, dict[str, str]] = {
             "disponible "
             "dans Historique / Analyses."
         ),
+        "positions.history.title": "Ordres du courtier · IG DEMO",
+        "positions.history.unchecked": (
+            "Rafraîchissez pour consulter les 30 derniers jours chez IG."
+        ),
+        "positions.history.unavailable": "Impossible de charger l’historique IG DEMO.",
+        "positions.history.checked": "30 derniers jours · dernière lecture chez IG le {timestamp}.",
+        "positions.history.empty": "Aucune opération de position sur les 30 derniers jours.",
+        "positions.history.truncated": "Affichage limité aux activités les plus récentes.",
+        "positions.history.date": "Date (heure locale)",
+        "positions.history.operation": "Opération",
+        "positions.history.market": "Marché",
+        "positions.history.price": "Cours",
+        "positions.history.status": "Statut",
+        "positions.history.open": "Ouverture",
+        "positions.history.amend": "Modification du stop ou de la limite",
+        "positions.history.close": "Clôture",
+        "positions.history.partial_close": "Clôture partielle",
+        "positions.history.position": "Opération de position",
+        "positions.history.accepted": "Acceptée",
+        "positions.history.rejected": "Refusée",
+        "positions.history.unknown": "Indéterminé",
         "positions.alerts_empty": (
             "Aucune alerte locale observée dans cette session. L’inbox persistante et les "
             "notifications externes ne sont pas encore activées."
@@ -1508,6 +1529,25 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Broker order history is not loaded. The local simulation journal remains available "
             "under History / Analytics."
         ),
+        "positions.history.title": "Broker orders · IG DEMO",
+        "positions.history.unchecked": "Refresh to see the last 30 days of IG activity.",
+        "positions.history.unavailable": "Could not load the IG DEMO order history.",
+        "positions.history.checked": "Last 30 days · last checked with IG on {timestamp}.",
+        "positions.history.empty": "No position activity in the last 30 days.",
+        "positions.history.truncated": "Showing the most recent activity only.",
+        "positions.history.date": "Date (local time)",
+        "positions.history.operation": "Operation",
+        "positions.history.market": "Market",
+        "positions.history.price": "Price",
+        "positions.history.status": "Status",
+        "positions.history.open": "Opening",
+        "positions.history.amend": "Stop or limit amendment",
+        "positions.history.close": "Closure",
+        "positions.history.partial_close": "Partial closure",
+        "positions.history.position": "Position activity",
+        "positions.history.accepted": "Accepted",
+        "positions.history.rejected": "Rejected",
+        "positions.history.unknown": "Unknown",
         "positions.alerts_empty": (
             "No local alert was observed in this session. The persistent inbox and external "
             "notifications are not enabled yet."

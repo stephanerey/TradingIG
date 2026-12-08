@@ -21,6 +21,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     PILOT_SIZE,
     DemoConfirmation,
     DemoMarket,
+    DemoOrderHistory,
     DemoPosition,
     DemoPreflightError,
     DemoScopeError,
@@ -125,6 +126,13 @@ class ManualDemoExecution:
             return self._broker.positions()
         except _READ_ERRORS as exc:
             raise ManualDemoError("exposure_unavailable") from exc
+
+    def order_history(self) -> DemoOrderHistory:
+        self._account()
+        ends_at = self._now().replace(microsecond=0)
+        return self._broker.order_history(
+            starts_at_utc=ends_at - timedelta(days=30), ends_at_utc=ends_at
+        )
 
     def prepare_open(
         self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""

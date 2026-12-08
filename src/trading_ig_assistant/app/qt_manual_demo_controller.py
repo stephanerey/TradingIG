@@ -13,6 +13,7 @@ from PyQt5 import QtCore
 from trading_ig_assistant.adapters.ig_manual_demo import (
     PILOT_CURRENCY,
     PILOT_EPIC,
+    DemoActivity,
     DemoPosition,
     DemoScopeError,
 )
@@ -72,6 +73,26 @@ class ManualDemoSubmissionStatus:
 
 
 @dataclass(frozen=True)
+class ManualDemoHistoryRow:
+    timestamp_utc: datetime
+    kind: str
+    market: str
+    direction: str | None
+    size: Decimal | None
+    level: Decimal | None
+    currency: str | None
+    status: str
+
+
+@dataclass(frozen=True)
+class ManualDemoHistorySnapshot:
+    rows: tuple[ManualDemoHistoryRow, ...]
+    checked_at_utc: datetime | None
+    truncated: bool = False
+    unavailable: bool = False
+
+
+@dataclass(frozen=True)
 class _Scope:
     token: str
     generation_id: int
@@ -86,6 +107,7 @@ class _Outcome:
     positions: tuple[DemoPosition, ...] | None = None
     ticket: ManualDemoTicket | None = None
     submission_status: ManualDemoSubmissionStatus | None = None
+    history: ManualDemoHistorySnapshot | None = None
 
 
 _ERROR_CODES = frozenset({
@@ -96,7 +118,8 @@ _ERROR_CODES = frozenset({
     "blocked", "expired", "position", "unavailable",
 })
 _ExecutionOperation = Callable[
-    [ManualDemoExecution], ManualDemoTicket | tuple[DemoPosition, ...] | None
+    [ManualDemoExecution],
+    ManualDemoTicket | tuple[DemoPosition, ...] | ManualDemoHistorySnapshot | None,
 ]
 
 
@@ -107,6 +130,7 @@ class _DemoWorker(QtCore.QThread):
     ) -> None:
         super().__init__(parent)
         self.scope = scope
+        self.action = action
         self.perform = perform
         self.outcome = _Outcome("manual_demo.error.unavailable")
         if action == "submit":
@@ -127,6 +151,7 @@ class ManualDemoController(QtCore.QObject):
     candidates_changed = QtCore.pyqtSignal(object)
     positions_changed = QtCore.pyqtSignal(object)
     positions_checked_at_changed = QtCore.pyqtSignal(object)
+    history_changed = QtCore.pyqtSignal(object)
     busy_changed = QtCore.pyqtSignal(bool)
     openings_blocked_changed = QtCore.pyqtSignal(bool)
     reconciliation_required_changed = QtCore.pyqtSignal(bool)
@@ -146,6 +171,7 @@ class ManualDemoController(QtCore.QObject):
         self._catalogue: CatalogueVM | None = None
         self._positions: dict[str, DemoPosition] = {}
         self._positions_checked_at: datetime | None = None
+        self._history: ManualDemoHistorySnapshot | None = None
         self._pending: ManualDemoTicket | None = None
         self._references: dict[str, str] = {}
         self._openings_blocked = True
@@ -162,6 +188,7 @@ class ManualDemoController(QtCore.QObject):
         self.candidates_changed.emit(self._candidates())
         self.positions_changed.emit(self._rows())
         self.positions_checked_at_changed.emit(self._positions_checked_at)
+        self.history_changed.emit(self._history)
         self.busy_changed.emit(self.busy)
         self.openings_blocked_changed.emit(self._openings_blocked)
         self.reconciliation_required_changed.emit(self._reconciliation_required)
@@ -202,6 +229,7 @@ class ManualDemoController(QtCore.QObject):
             self._scope = _Scope(uuid4().hex, generation_id, connection, account_id)
         self._positions.clear()
         self._positions_checked_at = None
+        self._history = None
         self._pending = None
         self._openings_blocked = True
         self._reconciliation_required = True
@@ -227,6 +255,16 @@ class ManualDemoController(QtCore.QObject):
     def refresh_if_unchecked(self) -> None:
         if self._positions_checked_at is None and self._pending is None:
             self.refresh()
+
+    @QtCore.pyqtSlot()
+    def refresh_history(self) -> None:
+        if self._pending is None:
+            self._start("history", _read_history)
+
+    @QtCore.pyqtSlot()
+    def refresh_history_if_unchecked(self) -> None:
+        if self._history is None:
+            self.refresh_history()
 
     @QtCore.pyqtSlot()
     def reconcile(self) -> None:
@@ -305,7 +343,7 @@ class ManualDemoController(QtCore.QObject):
         scope = self._scope
         if self.busy or self._closing or scope is None:
             return
-        if self._reconciliation_required and action not in ("refresh", "reconcile"):
+        if self._reconciliation_required and action not in ("refresh", "reconcile", "history"):
             self._set_status("manual_demo.error.pending")
             return
         self._pending = None
@@ -320,7 +358,8 @@ class ManualDemoController(QtCore.QObject):
         self._worker = worker
         worker.finished.connect(self._finish)
         self.busy_changed.emit(True)
-        self._set_status("manual_demo.working")
+        if action != "history":
+            self._set_status("manual_demo.working")
         worker.start()
 
     def _execute(
@@ -340,6 +379,10 @@ class ManualDemoController(QtCore.QObject):
                     lambda: self._runtime.read_manual_demo_quote(scope.generation_id),
                     references=self._references,
                 )
+                if action == "history":
+                    result = operation(execution)
+                    assert isinstance(result, ManualDemoHistorySnapshot)
+                    return _Outcome("", history=result)
                 try:
                     result = operation(execution)
                 except ManualDemoError as exc:
@@ -405,6 +448,14 @@ class ManualDemoController(QtCore.QObject):
         if self._scope is not scope:
             self.busy_changed.emit(False)
             return
+        if worker.action == "history":
+            self._set_history(
+                outcome.history or ManualDemoHistorySnapshot((), None, unavailable=True)
+            )
+            self.busy_changed.emit(False)
+            return
+        if worker.action in ("submit", "reconcile") and self._history is not None:
+            self._set_history(None)
         self._reconciliation_required = outcome.reconciliation_required
         if self._reconciliation_required:
             self.set_openings_blocked(True)
@@ -433,6 +484,10 @@ class ManualDemoController(QtCore.QObject):
     def _set_status(self, key: str) -> None:
         self._status_key = key
         self.status_changed.emit(key)
+
+    def _set_history(self, history: ManualDemoHistorySnapshot | None) -> None:
+        self._history = history
+        self.history_changed.emit(history)
 
     def _set_submission_status(self, status: ManualDemoSubmissionStatus | None) -> None:
         self._submission_status = status
@@ -475,6 +530,45 @@ class ManualDemoController(QtCore.QObject):
                 if row.epic == PILOT_EPIC:
                     return ((row.epic, row.name),)
         return ((PILOT_EPIC, "France 40"),)
+
+
+def _read_history(execution: ManualDemoExecution) -> ManualDemoHistorySnapshot:
+    result = execution.order_history()
+    rows = (row for activity in result.activities if (row := _history_row(activity)) is not None)
+    ordered = tuple(sorted(rows, key=lambda row: row.timestamp_utc, reverse=True))
+    return ManualDemoHistorySnapshot(ordered, datetime.now(UTC), truncated=result.truncated)
+
+
+def _history_row(activity: DemoActivity) -> ManualDemoHistoryRow | None:
+    if (
+        activity.occurred_at_utc is None
+        or activity.status not in {"ACCEPTED", "REJECTED", "UNKNOWN"}
+    ):
+        return None
+    actions = {action for _, action in activity.affected_deals}
+    if "POSITION_CLOSED" in actions:
+        kind = "close"
+    elif "POSITION_PARTIALLY_CLOSED" in actions:
+        kind = "partial_close"
+    elif "POSITION_OPENED" in actions:
+        kind = "open"
+    elif activity.activity_type == "EDIT_STOP_AND_LIMIT":
+        kind = "amend"
+    elif activity.activity_type == "POSITION":
+        kind = "position"
+    else:
+        return None
+    level = activity.level if kind in {"open", "close", "partial_close"} else None
+    return ManualDemoHistoryRow(
+        timestamp_utc=activity.occurred_at_utc,
+        kind=kind,
+        market=activity.market_name or activity.epic or "",
+        direction=activity.direction.value if activity.direction is not None else None,
+        size=activity.size,
+        level=level if activity.status == "ACCEPTED" else None,
+        currency=activity.currency,
+        status=activity.status.lower(),
+    )
 
 
 def _eligible_account(connection: ActiveIGConnection) -> str | None:

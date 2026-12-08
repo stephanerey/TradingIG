@@ -26,6 +26,7 @@ PILOT_EXPIRY = "-"
 PILOT_SIZE = Decimal("0.5")
 _TRANSACTION_PAGE_SIZE = 100
 _ACTIVITY_PAGE_SIZE = 50
+_ORDER_HISTORY_PAGE_SIZE = 100
 _MAX_DECIMAL = Decimal("1000000000")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _REFERENCE = re.compile(r"[A-Za-z0-9_-]{1,30}")
@@ -139,6 +140,14 @@ class DemoActivity:
     stop_level: Decimal | None
     affected_deals: tuple[tuple[str, str], ...] = field(repr=False)
     occurred_at_utc: datetime | None = None
+    level: Decimal | None = None
+    market_name: str | None = None
+
+
+@dataclass(frozen=True)
+class DemoOrderHistory:
+    activities: tuple[DemoActivity, ...]
+    truncated: bool
 
 
 class IGManualDemoAdapter:
@@ -230,16 +239,17 @@ class IGManualDemoAdapter:
             references.add(reference)
             transaction_type = _string(row.get("transactionType"))
             cash_transaction = _boolean(row.get("cashTransaction"))
-            if transaction_type != "DEAL" or cash_transaction:
+            localized_trade = transaction_type == "ORDRE" and row.get("currency") == "E"
+            if (transaction_type != "DEAL" and not localized_trade) or cash_transaction:
                 non_trade = True
                 continue
-            if row.get("currency") != currency:
+            if row.get("currency") != currency and not localized_trade:
                 raise DemoProtocolError("IG trade currency differs from the pilot ledger currency.")
             opened = _utc_datetime(row.get("openDateUtc"))
             if opened > closed:
                 raise DemoProtocolError("IG transaction opening time follows its closing time.")
             overnight |= opened < starts_at_utc
-            net_pnl += _money_eur(row.get("profitAndLoss"))
+            net_pnl += _money_eur(row.get("profitAndLoss"), localized=localized_trade)
         return DemoDayLedger(net_pnl, overnight, non_trade, len(rows))
 
     def recent_activity(
@@ -267,6 +277,38 @@ class IGManualDemoAdapter:
                 raise DemoProtocolError("IG activity history contains an out-of-period row.")
             activities.append(_parse_activity(row, occurred))
         return tuple(activities)
+
+    def order_history(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime
+    ) -> DemoOrderHistory:
+        """Return the recent DEMO account's position activity as one bounded page."""
+
+        _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(days=30))
+        query = urlencode(
+            {
+                "from": starts_at_utc.replace(tzinfo=None).isoformat(),
+                "to": ends_at_utc.replace(tzinfo=None).isoformat(),
+                "detailed": "true",
+                "pageSize": _ORDER_HISTORY_PAGE_SIZE,
+            }
+        )
+        body = self._request("GET", f"/history/activity?{query}", version="3")
+        rows = _objects(body.get("activities"))
+        paging = _object(_object(body.get("metadata")).get("paging"))
+        if "next" not in paging or len(rows) > _ORDER_HISTORY_PAGE_SIZE:
+            raise DemoProtocolError("IG order history is missing bounded paging metadata.")
+        continuation = _optional_string(paging["next"]) if paging["next"] != "" else None
+        activities = []
+        for row in rows:
+            if row.get("type") not in ("POSITION", "EDIT_STOP_AND_LIMIT", "SYSTEM"):
+                continue
+            if row.get("epic") is None and row.get("type") == "SYSTEM":
+                continue
+            occurred = _utc_datetime(row.get("date"))
+            if not starts_at_utc <= occurred <= ends_at_utc:
+                raise DemoProtocolError("IG order history contains an out-of-period row.")
+            activities.append(_parse_activity(row, occurred, include_trade_fields=True))
+        return DemoOrderHistory(tuple(activities), truncated=continuation is not None)
 
     def open_position(
         self,
@@ -587,14 +629,19 @@ def _parse_confirmation(body: dict[str, Any], reference: str) -> DemoConfirmatio
     )
 
 
-def _parse_activity(row: dict[str, Any], occurred: datetime) -> DemoActivity:
+def _parse_activity(
+    row: dict[str, Any], occurred: datetime, *, include_trade_fields: bool = False
+) -> DemoActivity:
     details = _object(row.get("details"))
     reference = details.get("dealReference")
     currency = details.get("currency")
     direction = details.get("direction")
     affected = tuple(
         (_identifier(item.get("affectedDealId"), _IDENTIFIER), _string(item.get("actionType")))
-        for item in _objects(details.get("actions"))
+        for item in _objects(
+            details.get("actions"),
+            nullable=include_trade_fields and row.get("status") != "ACCEPTED",
+        )
     )
     return DemoActivity(
         deal_reference=None if reference is None else _identifier(reference, _REFERENCE),
@@ -608,6 +655,8 @@ def _parse_activity(row: dict[str, Any], occurred: datetime) -> DemoActivity:
         stop_level=_optional_positive(details.get("stopLevel")),
         affected_deals=affected,
         occurred_at_utc=occurred,
+        level=_optional_positive(details.get("level")) if include_trade_fields else None,
+        market_name=_optional_string(details.get("marketName")) if include_trade_fields else None,
     )
 
 
@@ -752,8 +801,12 @@ def _require_utc_range(starts_at: datetime, ends_at: datetime, *, maximum: timed
         raise DemoProtocolError("IG history requires a bounded UTC period.")
 
 
-def _money_eur(value: Any) -> Decimal:
+def _money_eur(value: Any, *, localized: bool = False) -> Decimal:
     raw = _string(value)
+    if localized:
+        if not raw.startswith("E"):
+            raise DemoProtocolError("IG P/L is missing the localized EUR currency marker.")
+        raw = f"€{raw[1:]}"
     if raw.startswith("€") and raw[1:2] in ("+", "-"):
         raw = f"{raw[1]}€{raw[2:]}"
     match = _EUR_AMOUNT.fullmatch(raw)

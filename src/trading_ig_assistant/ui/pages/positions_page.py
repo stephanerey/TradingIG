@@ -14,6 +14,7 @@ from trading_ig_assistant.app.qt_manual_demo_controller import (
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
+from trading_ig_assistant.ui.pages.manual_demo_history_panel import ManualDemoHistoryPanel
 from trading_ig_assistant.ui.pages.manual_demo_panel import (
     ManualDemoPanel,
     ManualDemoPositionsTable,
@@ -153,9 +154,14 @@ class PositionsPage(QtWidgets.QWidget):
             self.open_panel = _BrokerPositionsPanel(language, manual_demo)
             self.open_table = self.open_panel.table
         self.tabs.addTab(self.open_panel, "")
-        self._messages: list[QtWidgets.QLabel] = []
-        for _key in PAGE_SPEC_BY_KEY["positions"].tab_keys[1:3]:
-            self.tabs.addTab(self._message_panel(), "")
+        self._messages: dict[str, QtWidgets.QLabel] = {}
+        self.tabs.addTab(self._message_panel("positions.pending_unavailable"), "")
+        self.order_history_panel: ManualDemoHistoryPanel | None = None
+        if manual_demo is None:
+            self.tabs.addTab(self._message_panel("positions.order_history_unavailable"), "")
+        else:
+            self.order_history_panel = ManualDemoHistoryPanel(language, manual_demo)
+            self.tabs.addTab(self.order_history_panel, "")
         (
             self.paper_panel,
             self.paper_table,
@@ -164,7 +170,7 @@ class PositionsPage(QtWidgets.QWidget):
         ) = self._position_panel()
         self._add_paper_persistence_controls()
         self.tabs.addTab(self.paper_panel, "")
-        self.tabs.addTab(self._message_panel(), "")
+        self.tabs.addTab(self._message_panel("positions.alerts_empty"), "")
         self.manual_demo_panel = None
         if manual_demo is not None:
             self.manual_demo_panel = self._add_manual_demo_panel(manual_demo)
@@ -256,14 +262,14 @@ class PositionsPage(QtWidgets.QWidget):
         layout.addWidget(empty)
         return panel, table, model, empty
 
-    def _message_panel(self) -> QtWidgets.QWidget:
+    def _message_panel(self, key: str) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
         message = QtWidgets.QLabel()
         message.setAlignment(QtCore.Qt.AlignCenter)
         message.setWordWrap(True)
         layout.addWidget(message)
-        self._messages.append(message)
+        self._messages[key] = message
         return panel
 
     def set_snapshot(self, snapshot: DashboardVM) -> None:
@@ -294,12 +300,9 @@ class PositionsPage(QtWidgets.QWidget):
             self.open_panel.retranslate_ui()
         elif self.open_model is not None:
             self.open_model.retranslate_ui()
-        message_keys = (
-            "positions.pending_unavailable",
-            "positions.order_history_unavailable",
-            "positions.alerts_empty",
-        )
-        for message, key in zip(self._messages, message_keys, strict=True):
+        if self.order_history_panel is not None:
+            self.order_history_panel.retranslate_ui()
+        for key, message in self._messages.items():
             message.setText(self._language.text(key))
         self.paper_save_button.setText(self._language.text("paper.save"))
         self.paper_restore_button.setText(self._language.text("paper.restore"))

@@ -222,6 +222,7 @@
 - `src/trading_ig_assistant/ui/pages/history_page.py`
 - `src/trading_ig_assistant/ui/pages/ig_profile_form.py`
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
+- `src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
 - `src/trading_ig_assistant/ui/pages/positions_page.py`

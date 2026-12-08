@@ -73,3 +73,19 @@ présente encore une seconde copie des positions de simulation.
   de saisie et de gestion DEMO.
 - [x] Vérifier actualisation, changement de compte, ouverture confirmée et
   clôture simulée. Contrôler le rendu.
+
+## Historique des ordres et clôture opérateur
+
+Routes `diagnosis`, `mutation`, `ui`, `memory` et `verification`. Guides
+`codex-tradingig-supervised-demo-gate` et `aurora-ui-visual-qa`. La clôture est
+confirmée dans le journal et l’activité IG. L’onglet Historique des ordres était
+un emplacement vide. Raccorder la lecture IG DEMO du compte sélectionné.
+
+- [x] Lire les 30 derniers jours d’activité de positions IG DEMO dans une
+  requête bornée et distinguer un historique tronqué ou indisponible.
+- [x] Afficher ouverture, modification et clôture avec l’heure, le marché,
+  le sens, la quantité, le cours exécuté lorsqu’il est disponible et le statut.
+- [x] Reconnaître le format localisé du relevé de clôture pour que le risque
+  journalier puisse être vérifié avant une nouvelle ouverture.
+- [x] Vérifier la clôture existante en lecture seule et tester le changement
+  de compte, la reconnexion, l’indisponibilité, l’affichage et la régression.

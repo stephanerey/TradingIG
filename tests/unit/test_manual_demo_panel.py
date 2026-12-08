@@ -9,7 +9,12 @@ from types import SimpleNamespace
 import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
 
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, DemoPosition
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_EPIC,
+    DemoActivity,
+    DemoOrderHistory,
+    DemoPosition,
+)
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
 from trading_ig_assistant.app import qt_manual_demo_controller
 from trading_ig_assistant.app.config import IGEnvironment
@@ -91,6 +96,9 @@ class _Execution:
         self.current = ()
         self.position_reads = 0
         self.positions_error: ManualDemoError | None = None
+        self.history_result = DemoOrderHistory((), truncated=False)
+        self.history_reads = 0
+        self.history_error: ManualDemoError | None = None
         self.submissions = []
         self.pending = False
         self.uncertain = False
@@ -105,6 +113,12 @@ class _Execution:
 
     def reconciliation_required(self):
         return self.pending
+
+    def order_history(self):
+        self.history_reads += 1
+        if self.history_error is not None:
+            raise self.history_error
+        return self.history_result
 
     def reconcile(self):
         self.pending = False
@@ -345,6 +359,108 @@ def test_open_positions_reads_the_account_once_on_first_show_and_keeps_simulatio
     assert not page.open_panel.refresh.isEnabled()
     assert page.open_table.rowCount() == 0
     assert page.paper_model.rows == (simulated,)
+
+
+def _activity(action: str, *, occurred_at: datetime, direction: OrderDirection, level: str):
+    return DemoActivity(
+        deal_reference="private-broker-reference",
+        epic=PILOT_EPIC,
+        currency="EUR",
+        activity_type="POSITION",
+        status="ACCEPTED",
+        channel="PUBLIC_WEB_API",
+        direction=direction,
+        size=Decimal("0.5"),
+        stop_level=None,
+        affected_deals=(("private-broker-deal", action),),
+        occurred_at_utc=occurred_at,
+        level=Decimal(level),
+        market_name="France 40 Cash",
+    )
+
+
+def test_closed_position_stays_in_broker_history(integrated_panel):
+    runtime, execution, _, _ = integrated_panel
+    _, controller, panel = _confirm_next(integrated_panel, QtWidgets.QMessageBox.Yes)
+    page = panel.window().findChild(PositionsPage)
+    history = page.order_history_panel
+    assert history is not None and history.table.rowCount() == 0
+    assert execution.history_reads == 0
+
+    execution.current = (_verified_position("110"),)
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    panel.positions.selectRow(0)
+    panel.prepare_close.click()
+    _wait_until_idle(controller)
+    assert execution.submissions[-1][0].action == DemoAction.CLOSE
+    assert page.open_table.rowCount() == 0
+
+    opened_at = datetime(2026, 12, 8, 15, 15, tzinfo=UTC)
+    execution.history_result = DemoOrderHistory((
+        _activity("POSITION_OPENED", occurred_at=opened_at,
+                  direction=OrderDirection.BUY, level="125.2"),
+        _activity("POSITION_CLOSED", occurred_at=opened_at.replace(minute=35),
+                  direction=OrderDirection.SELL, level="126.9"),
+    ), truncated=True)
+    page.tabs.setCurrentWidget(history)
+    _wait_until_idle(controller)
+
+    assert execution.history_reads == 1
+    assert history.table.rowCount() == 2
+    assert history.table.item(0, 1).text() == "Closure"
+    assert history.table.item(0, 2).text() == "France 40 Cash"
+    assert history.table.item(0, 3).text() == "Sell (SELL)"
+    assert history.table.item(0, 5).text() == "126.9"
+    assert history.table.item(0, 7).text() == "Accepted"
+    assert history.table.item(1, 1).text() == "Opening"
+    assert "most recent activity only" in history.status.text()
+    assert page.paper_model.rowCount() == 0
+
+    page.tabs.setCurrentWidget(panel)
+    page.tabs.setCurrentWidget(history)
+    _wait_until_idle(controller)
+    assert execution.history_reads == 1
+    panel._language.set_locale("fr_FR")
+    page.retranslate_ui()
+    assert history.table.item(0, 1).text() == "Clôture"
+    assert history.table.item(0, 5).text() == "126,9"
+
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
+    controller.sync_context()
+    _wait_until_idle(controller)
+    assert not history.refresh.isEnabled()
+    assert history.table.rowCount() == 0
+    assert execution.history_reads == 1
+
+
+def test_history_read_failure_preserves_positions_and_reconciliation_gate(integrated_panel):
+    _, execution, controller, panel = integrated_panel
+    page = panel.window().findChild(PositionsPage)
+    history = page.order_history_panel
+    assert history is not None
+    execution.current = (_verified_position("110"),)
+    execution.pending = True
+    execution.history_error = ManualDemoError("unavailable")
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    assert panel.reconcile.isEnabled()
+
+    page.tabs.setCurrentWidget(history)
+    _wait_until_idle(controller)
+    assert history.table.rowCount() == 0
+    assert history.status.text() == "Could not load the IG DEMO order history."
+    assert panel.positions.rowCount() == 1
+    assert panel.reconcile.isEnabled()
+    assert not panel.arm_openings.isEnabled()
+
+    execution.history_error = None
+    history.refresh.click()
+    _wait_until_idle(controller)
+    assert execution.history_reads == 2
+    assert "No position activity in the last 30 days" in history.status.text()
+    assert panel.positions.rowCount() == 1
+    assert panel.reconcile.isEnabled()
 
 
 @pytest.mark.parametrize("unexpected_error", (False, True))

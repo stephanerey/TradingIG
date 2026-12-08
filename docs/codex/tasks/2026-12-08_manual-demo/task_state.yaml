@@ -13,10 +13,11 @@ changed_files:
   - "src/trading_ig_assistant/services/manual_demo_execution.py"
   - "src/trading_ig_assistant/app/qt_manual_demo_controller.py"
   - "src/trading_ig_assistant/ui/pages/manual_demo_panel.py"
+  - "src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py"
   - "docs/codex/CODEBASE_MAP.md"
   - "docs/CURRENT_STATE.md"
 verification:
   status: pass
   checks: ["unit tests", "Qt visuel simulé", "intégration", "Ruff", "compileall", "SR pack and policy", "diff check"]
-next_action: "Valider SELL, le resserrement du stop et la clôture sur IG DEMO depuis la GUI, puis poursuivre la veille mondiale en observation."
+next_action: "Valider SELL et le resserrement du stop sur IG DEMO depuis la GUI, puis poursuivre la veille mondiale en observation."
 stop_reason: "Validation authentifiée réservée à l’opérateur."
