@@ -247,7 +247,6 @@ class DashboardPage(QtWidgets.QWidget):
             return
         self.scope_label.setText(
             self._language.text("dashboard.scope.paper").format(
-                account=snapshot.account_id,
                 timestamp=_utc_text(snapshot.generated_at_utc),
             )
         )
@@ -292,7 +291,7 @@ class DashboardPage(QtWidgets.QWidget):
         rows = (
             (
                 self._language.text("optimization.scope"),
-                snapshot.scope,
+                self._language.text("optimization.closed_trades_scope"),
             ),
             (
                 self._language.text("optimization.closed_trades"),

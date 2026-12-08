@@ -78,7 +78,14 @@ class PositionTableModel(QtCore.QAbstractTableModel):
         }:
             return int(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         if role == QtCore.Qt.ToolTipRole and isinstance(value, Amount):
-            reasons = ", ".join(value.provenance.reason_codes)
+            fill_prefix = "FILL_MODEL_paper-fill-"
+            reasons = ", ".join(
+                self._language.text("dashboard.position.simulated_fill").format(
+                    version=reason.removeprefix(fill_prefix)
+                )
+                if reason.startswith(fill_prefix) else reason
+                for reason in value.provenance.reason_codes
+            )
             return f"{value.provenance.availability.value} · {reasons or value.provenance.source}"
         if role != QtCore.Qt.DisplayRole:
             return None

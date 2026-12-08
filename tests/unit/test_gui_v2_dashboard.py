@@ -203,9 +203,13 @@ def test_dashboard_page_renders_read_only_paper_rows_and_honest_na() -> None:
     app.processEvents()
 
     assert page._kpis["balance"].value.text() == "N/A"
+    assert page.scope_label.text().startswith("SIMULATION LOCALE")
+    assert dashboard.account_id not in page.scope_label.text()
     assert page._kpis["day_pnl"].value.text() == "12.50 EUR"
     assert page._kpis["positions"].value.text() == "1"
     assert page.position_model.rowCount() == 1
+    entry_tip = page.position_model.data(page.position_model.index(0, 3), QtCore.Qt.ToolTipRole)
+    assert "Modèle d’exécution simulée v1" in entry_tip
     assert (
         page.position_model.data(page.position_model.index(0, 0), QtCore.Qt.UserRole) == "PAPER-1"
     )
@@ -251,6 +255,7 @@ def test_positions_page_reuses_paper_projection_with_local_persistence_only() ->
     app.processEvents()
 
     assert page.tabs.count() == 5
+    assert page.tabs.tabText(3) == "Simulation locale"
     assert page.open_model.rowCount() == 1
     assert page.paper_model.rowCount() == 1
     buttons = page.findChildren(QtWidgets.QPushButton)

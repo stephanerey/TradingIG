@@ -85,7 +85,9 @@ def test_history_and_dashboard_render_governed_optimization_evidence() -> None:
 
     assert "INSUFFICIENT_EVIDENCE" in dashboard.ai_message.text()
     assert dashboard.ai_evidence.rowCount() == 6
+    assert dashboard.ai_evidence.item(0, 1).text() == "Positions clôturées en simulation locale"
     assert "INSUFFICIENT_EVIDENCE" in history.optimization_status.text()
+    assert "Positions clôturées en simulation locale" in history.optimization_scope.text()
     assert history.optimization_table.rowCount() == 5 + len(snapshot.reason_codes)
     assert not history.findChildren(QtWidgets.QPushButton)
     rendered = " ".join(
@@ -97,6 +99,7 @@ def test_history_and_dashboard_render_governed_optimization_evidence() -> None:
 
     language.set_locale("en_US")
     history.retranslate_ui()
+    assert "Positions closed in local simulation" in history.optimization_scope.text()
     assert "NOT AUTHORIZED" in " ".join(
         history.optimization_table.item(row, 1).text()
         for row in range(history.optimization_table.rowCount())

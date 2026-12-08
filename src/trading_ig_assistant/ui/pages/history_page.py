@@ -263,7 +263,7 @@ class HistoryPage(QtWidgets.QWidget):
         )
         self.optimization_scope.setText(
             self._language.text("optimization.scope_summary").format(
-                scope=snapshot.scope,
+                scope=self._language.text("optimization.closed_trades_scope"),
                 timestamp=snapshot.generated_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
             )
         )
