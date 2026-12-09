@@ -452,10 +452,13 @@ _SCHEMA_V7_STATEMENTS = (
 class SQLiteStore:
     """Local store that performs no I/O until ``initialize`` or ``connection``."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.path = Path(path)
+        self._read_only = read_only
 
     def initialize(self) -> MigrationReport:
+        if self._read_only:
+            raise UnsupportedSchemaError("Read-only SQLite stores cannot initialize or migrate.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         existed = self.path.exists() and self.path.stat().st_size > 0
         inspection = sqlite3.connect(self.path)
@@ -543,9 +546,14 @@ class SQLiteStore:
     def connection(self) -> Iterator[sqlite3.Connection]:
         if not self.path.exists():
             raise StoreNotInitializedError("SQLite store has not been initialized.")
-        connection = sqlite3.connect(self.path)
+        if self._read_only:
+            connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+        else:
+            connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         try:
+            if self._read_only:
+                connection.execute("PRAGMA query_only = ON")
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if version != CURRENT_SCHEMA_VERSION:
                 raise StoreNotInitializedError(

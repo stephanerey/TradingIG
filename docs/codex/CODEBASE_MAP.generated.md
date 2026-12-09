@@ -84,6 +84,7 @@
 - `src/trading_ig_assistant/app/qt_paper_session_controller.py`
 - `src/trading_ig_assistant/app/qt_runtime_bridge.py`
 - `src/trading_ig_assistant/app/qt_scanner_session_controller.py`
+- `src/trading_ig_assistant/app/replay_economics_cli.py`
 - `src/trading_ig_assistant/app/runtime/__init__.py`
 - `src/trading_ig_assistant/app/runtime/ig_session_runtime.py`
 - `src/trading_ig_assistant/app/runtime/trading_runtime.py`
@@ -162,6 +163,7 @@
 - `src/trading_ig_assistant/services/market_news_analysis.py`
 - `src/trading_ig_assistant/services/market_news_relevance.py`
 - `src/trading_ig_assistant/services/market_scanner_service.py`
+- `src/trading_ig_assistant/services/market_sentiment_economics_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_replay_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_service.py`
 - `src/trading_ig_assistant/services/market_watch_service.py`

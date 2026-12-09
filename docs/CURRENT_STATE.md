@@ -1,5 +1,15 @@
 # CURRENT_STATE.md — TradingIG
 
+## Simulation comparative — 2026-12-09
+
+La commande locale `replay-economics --example` compare la technique,
+le filtre calendrier et le filtre calendrier plus actualité. Le moteur
+réutilise le courtier de simulation et le RiskEngine avec des coûts
+communs. Les séances archivées se sélectionnent en lecture seule sur
+les premières réceptions STREAM de la série exacte. Un contrôle sur
+82 bougies France 40 a vérifié la lecture et les motifs des non-exécutions.
+[Vérification](codex/tasks/2026-12-09_simulation-comparative/verification.md)
+
 ## Blocage de la connexion IG — 2026-12-09
 
 La pile Python du processus figé a localisé l’attente dans le recalcul de

@@ -167,3 +167,10 @@ disponibles sont 6 h, 24 h et le recul de 7 jours. Pour les indices français
 et allemand, les flux conjoncturels Insee et Eurostat apportent des annonces
 publiques horodatées. Les agrégats régionaux restent contextuels lorsqu’ils
 ne fournissent pas de donnée pour le marché visé.
+
+Le moteur de simulation comparative est accessible hors ligne depuis
+`replay-economics --example`. Il applique les mêmes coûts aux trois variantes
+et utilise la première réception horodatée pour les bougies locales. Le
+[rapport de vérification](../../../codex/tasks/2026-12-09_simulation-comparative/verification.md)
+contient une fixture et un contrôle sur les archives réelles. Un échantillon
+plus long est requis pour comparer les résultats financiers hors réglage.

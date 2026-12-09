@@ -60,6 +60,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `services/market_sentiment_replay_service.py` : comparaison de trois variantes
   sur les mêmes bougies avec réceptions de veille à la date de chaque décision,
   partition de test verrouillée disponible et résultats consultatifs.
+- `services/market_sentiment_economics_service.py`, `app/replay_economics_cli.py` :
+  simulation locale en trois variantes, exécutions après réception, coûts
+  explicites, protections et risque communs, rapport de console en lecture seule.
 - `app/projections/optimization*.py` : diagnostic local gouverné de l'aptitude du dataset; état `INSUFFICIENT_EVIDENCE`, blocages auditables et aucune proposition tant que versions/replay hors échantillon manquent.
 - `app/ui_facade.py` : frontière de lecture consommée par le shell V2.
 - `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct. Le bandeau compte utilise

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
 from decimal import Decimal
 
 from trading_ig_assistant.domain.replay import ReplayDataset
@@ -40,15 +39,18 @@ def fingerprint_replay_dataset(dataset: ReplayDataset) -> ReplayDatasetFingerpri
             for candle in dataset.candles
         ],
     }
+    if dataset.available_at_utc:
+        payload["available_at_utc"] = [
+            timestamp.isoformat() for timestamp in dataset.available_at_utc
+        ]
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    resolution = timedelta(seconds=dataset.resolution_seconds)
     return ReplayDatasetFingerprint(
         dataset_id=dataset.dataset_id,
         dataset_version=dataset.dataset_version,
         sha256=hashlib.sha256(encoded).hexdigest(),
         candle_count=len(dataset.candles),
-        first_available_at_utc=dataset.candles[0].timestamp_utc + resolution,
-        last_available_at_utc=dataset.candles[-1].timestamp_utc + resolution,
+        first_available_at_utc=dataset.candle_available_at(0),
+        last_available_at_utc=dataset.candle_available_at(-1),
     )
 
 
@@ -160,13 +162,12 @@ def _partition(
     start_index: int,
     end_index_exclusive: int,
 ) -> ReplayPartition:
-    resolution = timedelta(seconds=dataset.resolution_seconds)
     return ReplayPartition(
         kind=kind,
         start_index=start_index,
         end_index_exclusive=end_index_exclusive,
-        first_available_at_utc=dataset.candles[start_index].timestamp_utc + resolution,
-        last_available_at_utc=dataset.candles[end_index_exclusive - 1].timestamp_utc + resolution,
+        first_available_at_utc=dataset.candle_available_at(start_index),
+        last_available_at_utc=dataset.candle_available_at(end_index_exclusive - 1),
     )
 
 

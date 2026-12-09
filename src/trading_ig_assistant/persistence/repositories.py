@@ -83,6 +83,14 @@ class MarketCandleScope:
             raise ValueError("Candle resolution must be positive.")
 
 
+@dataclass(frozen=True)
+class StreamCandleReceipt:
+    """An original closed stream candle and when it first reached SQLite."""
+
+    candle: Candle
+    received_at_utc: datetime
+
+
 class MarketCandleRepository:
     """Append closed candles and expose only the latest immutable correction."""
 
@@ -211,6 +219,53 @@ class MarketCandleRepository:
         only the latest correction for each timestamp is exposed.
         """
 
+        for rows in self._iter_range_rows(
+            scope,
+            starts_at_utc=starts_at_utc,
+            ends_at_utc=ends_at_utc,
+            batch_size=batch_size,
+            max_candles=max_candles,
+            first_stream_receipts=False,
+        ):
+            yield tuple(_market_candle_from_row(row) for row in rows)
+
+    def iter_first_stream_receipts(
+        self,
+        scope: MarketCandleScope,
+        *,
+        starts_at_utc: datetime,
+        ends_at_utc: datetime,
+        batch_size: int = 1_000,
+        max_candles: int = 10_000,
+    ) -> Iterator[tuple[StreamCandleReceipt, ...]]:
+        """Yield first receipts only, never substituting later candle corrections."""
+
+        for rows in self._iter_range_rows(
+            scope,
+            starts_at_utc=starts_at_utc,
+            ends_at_utc=ends_at_utc,
+            batch_size=batch_size,
+            max_candles=max_candles,
+            first_stream_receipts=True,
+        ):
+            yield tuple(
+                StreamCandleReceipt(
+                    candle=_market_candle_from_row(row),
+                    received_at_utc=datetime.fromisoformat(str(row["ingested_at_utc"])),
+                )
+                for row in rows
+            )
+
+    def _iter_range_rows(
+        self,
+        scope: MarketCandleScope,
+        *,
+        starts_at_utc: datetime,
+        ends_at_utc: datetime,
+        batch_size: int,
+        max_candles: int,
+        first_stream_receipts: bool,
+    ) -> Iterator[list[sqlite3.Row]]:
         _require_utc(starts_at_utc, "Candle range start")
         _require_utc(ends_at_utc, "Candle range end")
         if ends_at_utc <= starts_at_utc:
@@ -218,8 +273,29 @@ class MarketCandleRepository:
         if batch_size <= 0 or max_candles <= 0:
             raise ValueError("Candle range batch size and limit must be positive.")
 
+        if first_stream_receipts:
+            revision_clause = """
+                AND candle.correction_version = 1 AND candle.source = ?
+                AND candle.quality = 'closed'
+            """
+            source_parameters = (CandleSource.STREAM.value,)
+        else:
+            revision_clause = """
+                AND correction_version = (
+                    SELECT MAX(revision.correction_version)
+                    FROM market_candles AS revision
+                    WHERE revision.environment = candle.environment
+                      AND revision.account_ref = candle.account_ref
+                      AND revision.source_epic = candle.source_epic
+                      AND revision.price_basis = candle.price_basis
+                      AND revision.resolution_seconds = candle.resolution_seconds
+                      AND revision.timestamp_utc = candle.timestamp_utc
+                )
+            """
+            source_parameters = ()
+
         emitted = 0
-        cursor: datetime | None = None
+        cursor: str | None = None
         while emitted < max_candles:
             limit = min(batch_size, max_candles - emitted)
             cursor_clause = "" if cursor is None else "AND candle.timestamp_utc > ?"
@@ -227,29 +303,21 @@ class MarketCandleRepository:
                 *_market_candle_scope_values(scope),
                 _utc_text(starts_at_utc),
                 _utc_text(ends_at_utc),
-                *((_utc_text(cursor),) if cursor is not None else ()),
+                *((cursor,) if cursor is not None else ()),
+                *source_parameters,
                 limit,
             )
             with self._store.connection() as connection:
                 rows = connection.execute(
                     f"""
                     SELECT timestamp_utc, open_value, high_value, low_value,
-                           close_value, volume_value
+                           close_value, volume_value, ingested_at_utc
                     FROM market_candles AS candle
                     WHERE environment = ? AND account_ref = ? AND source_epic = ?
                       AND price_basis = ? AND resolution_seconds = ?
                       AND candle.timestamp_utc >= ? AND candle.timestamp_utc < ?
                       {cursor_clause}
-                      AND correction_version = (
-                          SELECT MAX(revision.correction_version)
-                          FROM market_candles AS revision
-                          WHERE revision.environment = candle.environment
-                            AND revision.account_ref = candle.account_ref
-                            AND revision.source_epic = candle.source_epic
-                            AND revision.price_basis = candle.price_basis
-                            AND revision.resolution_seconds = candle.resolution_seconds
-                            AND revision.timestamp_utc = candle.timestamp_utc
-                      )
+                      {revision_clause}
                     ORDER BY candle.timestamp_utc ASC
                     LIMIT ?
                     """,
@@ -257,11 +325,10 @@ class MarketCandleRepository:
                 ).fetchall()
             if not rows:
                 return
-            batch = tuple(_market_candle_from_row(row) for row in rows)
-            yield batch
-            emitted += len(batch)
-            cursor = batch[-1].timestamp
-            if len(batch) < limit:
+            yield rows
+            emitted += len(rows)
+            cursor = str(rows[-1]["timestamp_utc"])
+            if len(rows) < limit:
                 return
 
     def scopes(

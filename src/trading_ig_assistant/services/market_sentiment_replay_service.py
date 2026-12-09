@@ -14,7 +14,10 @@ from trading_ig_assistant.domain.replay import ReplayDataset, ReplayExperimentCo
 from trading_ig_assistant.domain.replay_validation import ReplayPartition, ReplayValidationPlan
 from trading_ig_assistant.services.historical_context_replay_service import ConsultativeDirection
 from trading_ig_assistant.services.replay_strategy_service import run_strategy_replay
-from trading_ig_assistant.services.replay_validation_service import assert_plan_matches_dataset
+from trading_ig_assistant.services.replay_validation_service import (
+    assert_plan_matches_dataset,
+    fingerprint_replay_dataset,
+)
 
 MAX_SENTIMENT_REPLAY_CANDLES = 2_000
 
@@ -28,6 +31,10 @@ class MarketSentimentReplayDecision:
     calendar_reason: str
     news_reason: str
     context: MarketSentiment
+
+    @property
+    def decision_at_utc(self) -> datetime:
+        return self.context.as_of_utc
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class MarketSentimentReplayComparison:
     calendar_guarded: ReplayDirectionCounts
     calendar_and_news: ReplayDirectionCounts
     test_partition: ReplayPartition | None
+    dataset_sha256: str | None = None
 
 
 def run_market_sentiment_replay(
@@ -84,26 +92,25 @@ def run_market_sentiment_replay(
     decisions = []
     for evidence in signals:
         signal = evidence.signal
-        decision_at = evidence.frame.latest_source_at_utc
-        if signal.generated_at_utc != decision_at:
-            raise ValueError("market sentiment comparison requires a decision at candle close")
+        candle_close = evidence.frame.latest_source_at_utc
+        if signal.generated_at_utc != candle_close:
+            raise ValueError("market sentiment comparison requires a signal at candle close")
+        decision_at = dataset.candle_available_at(evidence.frame.sequence_number - 1)
         context = sentiment_at(market, decision_at)
-        if context.market != market or context.as_of_utc != decision_at:
-            raise ValueError(
-                "market sentiment comparison requires context at the decision boundary"
-            )
-        if any(proof.item.observed_at_utc > decision_at for proof in context.evidence):
-            raise ValueError("market sentiment comparison received future evidence")
-        if context.next_event is not None and context.next_event.observed_at_utc > decision_at:
-            raise ValueError("market sentiment comparison received a future calendar receipt")
+        validate_replay_context(context, market, decision_at)
 
+        candidate = signal.data_state is DataState.READY and signal.side is not SignalSide.FLAT
+        expired = candidate and signal.valid_until_utc <= decision_at
         technical = (
             ConsultativeDirection(signal.side.value)
-            if signal.data_state is DataState.READY and signal.side is not SignalSide.FLAT
+            if candidate and not expired
             else ConsultativeDirection.WAIT
         )
-        calendar, calendar_reason = _apply_calendar_guard(technical, context)
-        news, news_reason = _apply_news_guard(calendar, context, calendar_reason)
+        calendar, calendar_reason, news, news_reason = evaluate_market_sentiment_guards(
+            technical, context
+        )
+        if expired:
+            calendar_reason = news_reason = "TECHNICAL_SIGNAL_EXPIRED"
         decisions.append(
             MarketSentimentReplayDecision(
                 signal, technical, calendar, news, calendar_reason, news_reason, context
@@ -118,7 +125,28 @@ def run_market_sentiment_replay(
         calendar_guarded=_counts(row.calendar_guarded for row in decisions),
         calendar_and_news=_counts(row.calendar_and_news for row in decisions),
         test_partition=partition,
+        dataset_sha256=fingerprint_replay_dataset(dataset).sha256,
     )
+
+
+def validate_replay_context(
+    context: MarketSentiment, market: CanonicalUnderlyingId, as_of_utc: datetime
+) -> None:
+    if context.market != market or context.as_of_utc != as_of_utc:
+        raise ValueError("market sentiment comparison requires context at the decision boundary")
+    proofs = context.evidence + ((context.background,) if context.background is not None else ())
+    if any(proof.item.observed_at_utc > as_of_utc for proof in proofs):
+        raise ValueError("market sentiment comparison received future evidence")
+    if context.next_event is not None and context.next_event.observed_at_utc > as_of_utc:
+        raise ValueError("market sentiment comparison received a future calendar receipt")
+
+
+def evaluate_market_sentiment_guards(
+    technical: ConsultativeDirection, context: MarketSentiment
+) -> tuple[ConsultativeDirection, str, ConsultativeDirection, str]:
+    calendar, calendar_reason = _apply_calendar_guard(technical, context)
+    news, news_reason = _apply_news_guard(calendar, context, calendar_reason)
+    return calendar, calendar_reason, news, news_reason
 
 
 def _apply_calendar_guard(

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import InvalidOperation
 from enum import StrEnum
 
 from trading_ig_assistant.domain.analysis import AnalysisCandle
+from trading_ig_assistant.domain.market_data import Candle
 from trading_ig_assistant.domain.market_history import (
     MarketDataEvent,
     MarketDataIssueKind,
@@ -17,6 +19,7 @@ from trading_ig_assistant.domain.replay import ReplayDataset
 from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
     MarketCandleScope,
+    StreamCandleReceipt,
 )
 from trading_ig_assistant.services.market_history_research_service import (
     GapClassifier,
@@ -33,6 +36,7 @@ class DatasetQualificationReason(StrEnum):
     DATASET_LIMIT_EXCEEDED = "DATASET_LIMIT_EXCEEDED"
     INSUFFICIENT_WARMUP = "INSUFFICIENT_WARMUP"
     DATASET_GAP = "DATASET_GAP"
+    INVALID_RECEIPT = "INVALID_RECEIPT"
 
 
 class StrategyLabDatasetUnavailable(ValueError):
@@ -53,6 +57,7 @@ class StrategyLabDatasetRequest:
     max_candles: int = 50_000
     batch_size: int = 1_000
     synthetic_data: bool = False
+    point_in_time_stream: bool = False
 
     def __post_init__(self) -> None:
         _require_utc(self.starts_at_utc)
@@ -98,35 +103,22 @@ class StrategyLabDatasetService:
         *,
         classify_gap: GapClassifier | None = None,
     ) -> QualifiedStrategyLabDataset:
-        candles = []
-        batch_count = 0
-        for batch in self._repository.iter_range(
-            request.scope,
-            starts_at_utc=request.starts_at_utc,
-            ends_at_utc=request.ends_at_utc,
-            batch_size=request.batch_size,
-            max_candles=request.max_candles + 1,
-        ):
-            batch_count += 1
-            candles.extend(batch)
-            if len(candles) > request.max_candles:
-                raise StrategyLabDatasetUnavailable(
-                    DatasetQualificationReason.DATASET_LIMIT_EXCEEDED,
-                    "Strategy Lab dataset exceeds the declared candle budget.",
-                )
+        candles, receipts, batch_count = self._read_selection(request)
         if not candles:
             raise StrategyLabDatasetUnavailable(
                 DatasetQualificationReason.EMPTY_DATASET,
                 "Strategy Lab dataset contains no attested closed candle.",
             )
+        observed_at_utc = self._now_provider()
+        _require_utc(observed_at_utc)
+        if request.point_in_time_stream:
+            _require_continuous_receipts(request, candles, receipts, observed_at_utc)
         if len(candles) < request.required_warmup_points:
             raise StrategyLabDatasetUnavailable(
                 DatasetQualificationReason.INSUFFICIENT_WARMUP,
                 "Strategy Lab dataset does not satisfy the required warmup.",
             )
 
-        observed_at_utc = self._now_provider()
-        _require_utc(observed_at_utc)
         gap_events = detect_market_data_gaps(
             request.scope,
             candles,
@@ -156,7 +148,11 @@ class StrategyLabDatasetService:
             dataset_version=descriptor.dataset_version,
             instrument_id=request.scope.source_epic,
             timeframe=f"{request.scope.resolution_seconds}s",
-            source="LOCAL_SQLITE_CANONICAL",
+            source=(
+                "LOCAL_SQLITE_FIRST_STREAM_RECEIPT"
+                if request.point_in_time_stream
+                else "LOCAL_SQLITE_CANONICAL"
+            ),
             price_basis=request.scope.price_basis.value,
             resolution_seconds=request.scope.resolution_seconds,
             candles=tuple(
@@ -171,6 +167,7 @@ class StrategyLabDatasetService:
                 )
                 for candle in candles
             ),
+            available_at_utc=tuple(receipts),
         )
         provenance = (
             "strategy-lab-dataset:v1",
@@ -183,6 +180,7 @@ class StrategyLabDatasetService:
             f"selected_start:{request.starts_at_utc.isoformat()}",
             f"selected_end:{request.ends_at_utc.isoformat()}",
             f"synthetic_data:{str(request.synthetic_data).lower()}",
+            *(("receipt_policy:first_closed_stream",) if request.point_in_time_stream else ()),
         )
         return QualifiedStrategyLabDataset(
             descriptor=descriptor,
@@ -195,6 +193,84 @@ class StrategyLabDatasetService:
             synthetic_data=request.synthetic_data,
             provenance=provenance,
         )
+
+
+    def _read_selection(
+        self, request: StrategyLabDatasetRequest
+    ) -> tuple[list[Candle], list[datetime], int]:
+        read_batches = (
+            self._repository.iter_first_stream_receipts
+            if request.point_in_time_stream
+            else self._repository.iter_range
+        )
+        candles: list[Candle] = []
+        receipts: list[datetime] = []
+        batch_count = 0
+        try:
+            for batch in read_batches(
+                request.scope,
+                starts_at_utc=request.starts_at_utc,
+                ends_at_utc=request.ends_at_utc,
+                batch_size=request.batch_size,
+                max_candles=request.max_candles + 1,
+            ):
+                batch_count += 1
+                for item in batch:
+                    if isinstance(item, StreamCandleReceipt):
+                        candles.append(item.candle)
+                        receipts.append(item.received_at_utc)
+                    else:
+                        candles.append(item)
+                if len(candles) > request.max_candles:
+                    raise StrategyLabDatasetUnavailable(
+                        DatasetQualificationReason.DATASET_LIMIT_EXCEEDED,
+                        "Strategy Lab dataset exceeds the declared candle budget.",
+                    )
+        except StrategyLabDatasetUnavailable:
+            raise
+        except (ValueError, InvalidOperation) as error:
+            if not request.point_in_time_stream:
+                raise
+            raise StrategyLabDatasetUnavailable(
+                DatasetQualificationReason.INVALID_RECEIPT,
+                "Strategy Lab encountered a malformed first stream candle or receipt.",
+            ) from error
+        return candles, receipts, batch_count
+
+
+def _require_continuous_receipts(
+    request: StrategyLabDatasetRequest,
+    candles: list[Candle],
+    receipts: list[datetime],
+    as_of_utc: datetime,
+) -> None:
+    step = timedelta(seconds=request.scope.resolution_seconds)
+    if (
+        candles[0].timestamp != request.starts_at_utc
+        or candles[-1].timestamp + step != request.ends_at_utc
+        or any(
+            following.timestamp - previous.timestamp != step
+            for previous, following in zip(candles, candles[1:], strict=False)
+        )
+    ):
+        raise StrategyLabDatasetUnavailable(
+            DatasetQualificationReason.DATASET_GAP,
+            "The requested interval is not fully covered by original closed stream candles.",
+        )
+
+    previous_receipt = None
+    for candle, receipt in zip(candles, receipts, strict=True):
+        if (
+            receipt.tzinfo is None
+            or receipt.utcoffset() != UTC.utcoffset(receipt)
+            or not candle.timestamp + step <= receipt <= as_of_utc
+            or (previous_receipt is not None and receipt <= previous_receipt)
+        ):
+            raise StrategyLabDatasetUnavailable(
+                DatasetQualificationReason.INVALID_RECEIPT,
+                "Original stream candle receipts must follow closes in strict UTC order.",
+            )
+        previous_receipt = receipt
 
 
 def _require_utc(value: datetime) -> None:

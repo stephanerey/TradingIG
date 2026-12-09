@@ -1,0 +1,20 @@
+schema_version: 1
+task_id: "2026-12-09_simulation-comparative"
+status: verified
+objective: "Comparer les résultats financiers simulés de trois filtres avec la même stratégie et les mêmes coûts."
+scope:
+  allowed: ["lecture SQLite", "moteur de simulation", "commande locale", "partition de test"]
+  excluded: ["ordres IG", "frais de détention", "automatisation GUI", "conclusions de performance"]
+requirements: ["SR Method 4.1", "réception horodatée", "coûts explicites", "séparation simulation"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/replay_economics_cli.py"
+  - "src/trading_ig_assistant/services/market_sentiment_economics_service.py"
+  - "src/trading_ig_assistant/services/market_sentiment_replay_service.py"
+  - "src/trading_ig_assistant/services/strategy_lab_dataset_service.py"
+verification:
+  status: pass
+  checks: ["simulation fictive", "lecture locale réelle", "tests de risque", "régression"]
+next_action: "Attester un échantillon commun plus long et examiner les causes des refus avant toute conclusion."
+stop_reason: null

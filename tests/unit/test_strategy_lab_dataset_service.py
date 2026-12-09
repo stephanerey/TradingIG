@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis
+from trading_ig_assistant.domain.market_data import Candle, CandleSource, ChartPriceBasis
 from trading_ig_assistant.domain.market_history import MarketDataIssueKind
 from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
@@ -179,3 +179,101 @@ def test_dataset_request_rejects_non_utc_or_unbounded_values() -> None:
         _request(max_candles=0)
     with pytest.raises(ValueError, match="batch size"):
         _request(batch_size=0)
+
+
+def test_point_in_time_stream_uses_first_values_and_receipts_after_later_correction(
+    tmp_path,
+) -> None:
+    repository = _repository(tmp_path)
+    attempts = tuple(
+        BASE + timedelta(minutes=minute + 1, milliseconds=60 + minute)
+        for minute in range(3)
+    )
+    for minute, received in enumerate(attempts):
+        repository.append_closed(_scope(), _candle(minute), ingested_at_utc=received)
+    repository.append_closed(
+        _scope(), _candle(1, "300"), ingested_at_utc=BASE + timedelta(hours=5)
+    )
+    repository.append_closed(
+        _scope(account_ref="ig-account:another"),
+        _candle(1, "800"),
+        ingested_at_utc=attempts[1],
+    )
+    service = StrategyLabDatasetService(
+        repository, now_provider=lambda: BASE + timedelta(hours=6)
+    )
+    end = BASE + timedelta(minutes=3)
+
+    qualified = service.qualify(_request(point_in_time_stream=True, ends_at_utc=end))
+    canonical = service.qualify(_request(ends_at_utc=end))
+
+    assert qualified.batch_count == 2
+    assert qualified.replay_dataset.available_at_utc == attempts
+    assert qualified.replay_dataset.available_at_utc[-1] > end
+    assert qualified.replay_dataset.candles[1].close == Decimal("101")
+    assert qualified.replay_dataset.source == "LOCAL_SQLITE_FIRST_STREAM_RECEIPT"
+    assert "receipt_policy:first_closed_stream" in qualified.provenance
+    assert canonical.replay_dataset.candles[1].close == Decimal("300")
+    assert canonical.replay_dataset.available_at_utc == ()
+
+
+@pytest.mark.parametrize(
+    ("first_receipt", "second_receipt"),
+    (
+        (timedelta(seconds=59), timedelta(minutes=2)),
+        (timedelta(minutes=3), timedelta(minutes=3)),
+        (timedelta(minutes=4), timedelta(minutes=3)),
+        (timedelta(minutes=1), timedelta(hours=4)),
+    ),
+)
+def test_point_in_time_stream_rejects_early_unordered_or_future_receipts(
+    tmp_path, first_receipt, second_receipt
+) -> None:
+    repository = _repository(tmp_path)
+    repository.append_closed(_scope(), _candle(0), ingested_at_utc=BASE + first_receipt)
+    repository.append_closed(_scope(), _candle(1), ingested_at_utc=BASE + second_receipt)
+    service = StrategyLabDatasetService(
+        repository, now_provider=lambda: BASE + timedelta(hours=2)
+    )
+
+    with pytest.raises(StrategyLabDatasetUnavailable) as failure:
+        service.qualify(
+            _request(
+                point_in_time_stream=True,
+                ends_at_utc=BASE + timedelta(minutes=2),
+                required_warmup_points=0,
+            )
+        )
+    assert failure.value.reason is DatasetQualificationReason.INVALID_RECEIPT
+
+
+@pytest.mark.parametrize("unsupported_minute", (0, 1, 2))
+def test_point_in_time_stream_refuses_missing_edges_and_nonoriginal_interior(
+    tmp_path, unsupported_minute
+) -> None:
+    repository = _repository(tmp_path)
+    for minute in range(3):
+        receipt = BASE + timedelta(minutes=minute + 1, milliseconds=50)
+        if minute == unsupported_minute:
+            repository.append_closed(
+                _scope(), _candle(minute), source=CandleSource.REST, ingested_at_utc=receipt
+            )
+            repository.append_closed(
+                _scope(), _candle(minute, "110"), ingested_at_utc=receipt
+            )
+        else:
+            repository.append_closed(_scope(), _candle(minute), ingested_at_utc=receipt)
+    service = StrategyLabDatasetService(
+        repository, now_provider=lambda: BASE + timedelta(hours=2)
+    )
+
+    with pytest.raises(StrategyLabDatasetUnavailable) as failure:
+        service.qualify(
+            _request(
+                point_in_time_stream=True,
+                ends_at_utc=BASE + timedelta(minutes=3),
+                required_warmup_points=0,
+                require_continuity=False,
+            )
+        )
+    assert failure.value.reason is DatasetQualificationReason.DATASET_GAP

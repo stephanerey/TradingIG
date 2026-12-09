@@ -36,6 +36,7 @@ from trading_ig_assistant.services.market_sentiment_service import score_market_
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
 from trading_ig_assistant.services.replay_validation_service import (
     build_chronological_validation_plan,
+    fingerprint_replay_dataset,
 )
 from trading_ig_assistant.services.strategy_clock_service import candle_available_at
 from trading_ig_assistant.services.strategy_lab_dataset_service import (
@@ -246,7 +247,7 @@ def test_replay_rejects_late_strategy_decisions_and_future_proof():
             signal = super().evaluate(inputs)
             return replace(signal, generated_at_utc=signal.generated_at_utc + MINUTE)
 
-    with pytest.raises(ValueError, match="decision at candle close"):
+    with pytest.raises(ValueError, match="signal at candle close"):
         run_market_sentiment_replay(
             config,
             dataset,
@@ -389,3 +390,66 @@ def test_partial_calendar_waits_despite_a_known_upcoming_event():
     assert prior.context.timing == "upcoming"
     assert prior.calendar_reason == "CALENDAR_COVERAGE_UNKNOWN"
     assert hold.calendar_reason == "CALENDAR_HOLD"
+
+
+def test_replay_waits_for_receipt_and_fingerprints_the_decision_clock():
+    original = _dataset()
+    receipts = tuple(
+        candle.timestamp_utc + MINUTE + timedelta(seconds=2) for candle in original.candles
+    )
+    dataset = replace(original, available_at_utc=receipts)
+    looked_up = []
+
+    def known_at(market, decision_at):
+        looked_up.append(decision_at)
+        return _sentiment_at(market, decision_at)
+
+    plan = build_chronological_validation_plan(
+        dataset, train_points=1, validation_points=1, test_points=4
+    )
+    result = run_market_sentiment_replay(
+        _config(dataset),
+        dataset,
+        _FixedStrategy(),
+        market=GOLD,
+        sentiment_at=known_at,
+        validation_plan=plan,
+    )
+
+    assert looked_up == list(receipts[2:])
+    assert result.test_partition.first_available_at_utc == receipts[2]
+    assert result.test_partition.last_available_at_utc == receipts[-1]
+    assert result.dataset_sha256 == fingerprint_replay_dataset(dataset).sha256
+    assert result.dataset_sha256 != fingerprint_replay_dataset(original).sha256
+    row = result.decisions[0]
+    assert row.signal.generated_at_utc == receipts[2] - timedelta(seconds=2)
+    assert row.decision_at_utc == receipts[2]
+
+
+def test_received_after_expiry_cannot_create_a_technical_candidate():
+    original = _dataset()
+    receipts = tuple(candle.timestamp_utc + 3 * MINUTE for candle in original.candles)
+    dataset = replace(original, available_at_utc=receipts)
+    result = run_market_sentiment_replay(
+        _config(dataset),
+        dataset,
+        _FixedStrategy(),
+        market=GOLD,
+        sentiment_at=_sentiment_at,
+    )
+
+    assert result.technical_only.buy == result.technical_only.sell == 0
+    assert result.technical_only.wait == len(receipts)
+    assert result.decisions[0].calendar_reason == "TECHNICAL_SIGNAL_EXPIRED"
+    assert result.decisions[0].news_reason == "TECHNICAL_SIGNAL_EXPIRED"
+
+
+def test_replay_receipts_must_cite_each_closed_candle_in_order():
+    dataset = _dataset()
+    closes = tuple(candle.timestamp_utc + MINUTE for candle in dataset.candles)
+    with pytest.raises(ValueError, match="cover every candle"):
+        replace(dataset, available_at_utc=closes[:-1])
+    with pytest.raises(ValueError, match="cannot predate candle close"):
+        replace(dataset, available_at_utc=(closes[0] - MINUTE, *closes[1:]))
+    with pytest.raises(ValueError, match="advance chronologically"):
+        replace(dataset, available_at_utc=(*closes[:-2], closes[-1], closes[-1]))

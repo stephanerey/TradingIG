@@ -39,6 +39,7 @@ from trading_ig_assistant.persistence.sqlite_store import (
     CURRENT_SCHEMA_VERSION,
     MigrationError,
     SQLiteStore,
+    StoreNotInitializedError,
     UnsupportedSchemaError,
 )
 from trading_ig_assistant.services.macro_context_service import MacroContextService
@@ -80,6 +81,34 @@ def test_store_initialization_is_explicit_versioned_and_wal(tmp_path) -> None:
         assert "paper_session_snapshots" in tables
     finally:
         connection.close()
+
+
+def test_read_only_store_allows_reads_but_never_initializes_or_mutates(tmp_path) -> None:
+    path = tmp_path / "offline data #1.sqlite"
+    writable = SQLiteStore(path)
+    writable.initialize()
+    JournalEventRepository(writable).append(_event())
+    read_only = SQLiteStore(path, read_only=True)
+
+    assert JournalEventRepository(read_only).list_events() == (_event(),)
+    with pytest.raises(UnsupportedSchemaError, match="cannot initialize"):
+        read_only.initialize()
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        with read_only.connection() as connection:
+            connection.execute("PRAGMA query_only = OFF")
+            connection.execute("ALTER TABLE journal_events ADD COLUMN invalid TEXT")
+    assert JournalEventRepository(read_only).list_events() == (_event(),)
+
+
+def test_opening_missing_read_only_database_does_not_create_it(tmp_path) -> None:
+    path = tmp_path / "missing" / "offline.sqlite"
+    store = SQLiteStore(path, read_only=True)
+    with pytest.raises(StoreNotInitializedError):
+        with store.connection():
+            pytest.fail("A missing database must fail before entering the connection body")
+    with pytest.raises(UnsupportedSchemaError, match="cannot initialize"):
+        store.initialize()
+    assert not path.parent.exists()
 
 
 def test_journal_repository_round_trip_is_append_only_and_deduplicated(tmp_path) -> None:

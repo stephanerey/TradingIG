@@ -66,6 +66,7 @@ class ReplayDataset:
     price_basis: str
     resolution_seconds: int
     candles: tuple[AnalysisCandle, ...]
+    available_at_utc: tuple[datetime, ...] = ()
 
     def __post_init__(self) -> None:
         provenance = (
@@ -94,6 +95,23 @@ class ReplayDataset:
             if previous_timestamp is not None and candle.timestamp_utc <= previous_timestamp:
                 raise ValueError("replay dataset timestamps must be strictly increasing")
             previous_timestamp = candle.timestamp_utc
+        if self.available_at_utc:
+            if len(self.available_at_utc) != len(self.candles):
+                raise ValueError("replay receipts must cover every candle")
+            previous_receipt = None
+            resolution = timedelta(seconds=self.resolution_seconds)
+            for candle, receipt in zip(self.candles, self.available_at_utc, strict=True):
+                _require_utc(receipt, "candle receipt")
+                if receipt < candle.timestamp_utc + resolution:
+                    raise ValueError("replay candle receipt cannot predate candle close")
+                if previous_receipt is not None and receipt <= previous_receipt:
+                    raise ValueError("replay candle receipts must advance chronologically")
+                previous_receipt = receipt
+
+    def candle_available_at(self, index: int) -> datetime:
+        if self.available_at_utc:
+            return self.available_at_utc[index]
+        return self.candles[index].timestamp_utc + timedelta(seconds=self.resolution_seconds)
 
 
 @dataclass(frozen=True)

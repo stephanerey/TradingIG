@@ -23,6 +23,7 @@ from trading_ig_assistant.app.config import (
     default_paper_database_path,
     load_config,
 )
+from trading_ig_assistant.app.replay_economics_cli import configure_replay_economics_parser
 from trading_ig_assistant.domain.streaming import (
     CHART_CANDLE_SPEC,
     GENERIC_QUOTE_FIELDS,
@@ -196,6 +197,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional journal database path (defaults to the local application database).",
     )
     validation_export.set_defaults(func=export_technical_validation)
+
+    replay = subparsers.add_parser(
+        "replay-economics",
+        help="Comparer les variantes de simulation hors ligne avec coûts explicites.",
+    )
+    configure_replay_economics_parser(replay)
 
     return parser
 
