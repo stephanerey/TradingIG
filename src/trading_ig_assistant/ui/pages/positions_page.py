@@ -2,112 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.qt_manual_demo_controller import (
     ManualDemoController,
-    ManualDemoPositionRow,
     ManualDemoSubmissionStatus,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
 from trading_ig_assistant.ui.pages.manual_demo_history_panel import ManualDemoHistoryPanel
-from trading_ig_assistant.ui.pages.manual_demo_panel import (
-    ManualDemoPanel,
-    ManualDemoPositionsTable,
-)
+from trading_ig_assistant.ui.pages.manual_demo_panel import ManualDemoPanel
+from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
-
-
-class _BrokerPositionsPanel(QtWidgets.QWidget):
-    """Overview of IG DEMO positions scoped to the current connection."""
-
-    def __init__(self, language: LanguageManager, controller: ManualDemoController) -> None:
-        super().__init__()
-        self._language = language
-        self._controller = controller
-        self._scope: str | None = None
-        self._checked_at: datetime | None = None
-        self._busy = False
-        self._initial_read = QtCore.QTimer(self)
-        self._initial_read.setSingleShot(True)
-        self._initial_read.timeout.connect(self._refresh_if_visible)
-
-        layout = QtWidgets.QVBoxLayout(self)
-        controls = QtWidgets.QHBoxLayout()
-        self.title = QtWidgets.QLabel()
-        controls.addWidget(self.title, stretch=1)
-        self.refresh = QtWidgets.QPushButton()
-        self.refresh.clicked.connect(controller.refresh)
-        controls.addWidget(self.refresh)
-        layout.addLayout(controls)
-        self.status = QtWidgets.QLabel()
-        self.status.setWordWrap(True)
-        self.status.setProperty("role", "muted")
-        layout.addWidget(self.status)
-        self.table = ManualDemoPositionsTable(language)
-        layout.addWidget(self.table, stretch=1)
-
-        controller.context_changed.connect(self._set_scope)
-        controller.positions_changed.connect(self._set_positions)
-        controller.positions_checked_at_changed.connect(self._set_checked_at)
-        controller.busy_changed.connect(self._set_busy)
-        self.retranslate_ui()
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._scope is not None:
-            self._initial_read.start(0)
-
-    def retranslate_ui(self) -> None:
-        self.title.setText(self._language.text("manual_demo.positions"))
-        self.refresh.setText(self._language.text("manual_demo.refresh"))
-        self.table.retranslate_ui()
-        self._render_status()
-
-    def _refresh_if_visible(self) -> None:
-        if self.isVisible():
-            self._controller.refresh_if_unchecked()
-
-    def _set_scope(self, scope: str | None) -> None:
-        if scope == self._scope:
-            return
-        self._scope = scope
-        self._checked_at = None
-        self.table.set_positions(())
-        self._render_status()
-        if scope is not None and self.isVisible():
-            self._initial_read.start(0)
-
-    def _set_positions(self, rows: tuple[ManualDemoPositionRow, ...]) -> None:
-        self.table.set_positions(rows if self._scope is not None else ())
-        self._render_status()
-
-    def _set_checked_at(self, checked_at: datetime | None) -> None:
-        self._checked_at = checked_at
-        self._render_status()
-
-    def _set_busy(self, busy: bool) -> None:
-        self._busy = busy
-        self._render_status()
-
-    def _render_status(self) -> None:
-        self.refresh.setEnabled(self._scope is not None and not self._busy)
-        text = self._language.text
-        if self._scope is None:
-            message = text("manual_demo.unavailable")
-        elif self._busy:
-            message = text("manual_demo.working")
-        elif self._checked_at is None:
-            message = text("positions.broker_unchecked")
-        else:
-            key = "positions.broker_checked" if self.table.rowCount() else "positions.broker_empty"
-            timestamp = self._checked_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-            message = text(key).format(timestamp=timestamp)
-        self.status.setText(message)
 
 
 class PositionsPage(QtWidgets.QWidget):
@@ -151,7 +58,7 @@ class PositionsPage(QtWidgets.QWidget):
                 self.open_empty,
             ) = self._position_panel()
         else:
-            self.open_panel = _BrokerPositionsPanel(language, manual_demo)
+            self.open_panel = ManualDemoPositionsPanel(language, manual_demo)
             self.open_table = self.open_panel.table
         self.tabs.addTab(self.open_panel, "")
         self._messages: dict[str, QtWidgets.QLabel] = {}
@@ -296,7 +203,7 @@ class PositionsPage(QtWidgets.QWidget):
             self.tabs.setTabText(index, self._language.text("manual_demo.tab"))
             self.manual_demo_panel.retranslate_ui()
         self.paper_model.retranslate_ui()
-        if isinstance(self.open_panel, _BrokerPositionsPanel):
+        if isinstance(self.open_panel, ManualDemoPositionsPanel):
             self.open_panel.retranslate_ui()
         elif self.open_model is not None:
             self.open_model.retranslate_ui()

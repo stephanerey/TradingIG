@@ -1,4 +1,4 @@
-"""Honest read-only dashboard for the current local Paper session."""
+"""Read-only dashboard with separate local simulation and IG DEMO views."""
 
 from __future__ import annotations
 
@@ -12,14 +12,18 @@ from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
 from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
+from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.domain.journal import PnlPeriod
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
+from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
 from trading_ig_assistant.ui.pages.simulation_monitoring_panel import SimulationMonitoringPanel
 
 
 class DashboardPage(QtWidgets.QWidget):
-    def __init__(self, language: LanguageManager) -> None:
+    def __init__(
+        self, language: LanguageManager, manual_demo: ManualDemoController | None = None
+    ) -> None:
         super().__init__()
         self._language = language
         self._snapshot: DashboardVM | None = None
@@ -138,6 +142,13 @@ class DashboardPage(QtWidgets.QWidget):
         self.tabs.addTab(self.performance, "")
         self.tabs.addTab(self.ai_improvement, "")
         self.tabs.addTab(self.simulation_monitoring, "")
+        self.manual_demo_dashboard: ManualDemoPositionsPanel | None = None
+        if manual_demo is not None:
+            self.manual_demo_dashboard = ManualDemoPositionsPanel(
+                language, manual_demo, allow_refresh=False
+            )
+            self.tabs.addTab(self.manual_demo_dashboard, "")
+        self.tabs.currentChanged.connect(self._refresh_scope)
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -163,6 +174,10 @@ class DashboardPage(QtWidgets.QWidget):
         self.tabs.setTabText(1, self._language.text("tab.performance"))
         self.tabs.setTabText(2, self._language.text("tab.ai_improvement"))
         self.tabs.setTabText(3, self._language.text("tab.simulation_monitoring"))
+        if self.manual_demo_dashboard is not None:
+            index = self.tabs.indexOf(self.manual_demo_dashboard)
+            self.tabs.setTabText(index, self._language.text("tab.dashboard_ig_demo"))
+            self.manual_demo_dashboard.retranslate_ui()
         self.simulation_monitoring.retranslate_ui()
         self.ai_evidence.setHorizontalHeaderLabels(
             (
@@ -204,10 +219,25 @@ class DashboardPage(QtWidgets.QWidget):
         self._refresh_values()
         self._refresh_optimization()
 
+    def _refresh_scope(self) -> None:
+        text = self._language.text
+        if self.manual_demo_dashboard is not None and (
+            self.tabs.currentWidget() is self.manual_demo_dashboard
+        ):
+            self.scope_label.setText(text("dashboard.scope.ig_demo"))
+        elif self._snapshot is None:
+            self.scope_label.setText(text("dashboard.scope.unavailable"))
+        else:
+            self.scope_label.setText(
+                text("dashboard.scope.paper").format(
+                    timestamp=_utc_text(self._snapshot.generated_at_utc)
+                )
+            )
+
     def _refresh_values(self) -> None:
+        self._refresh_scope()
         snapshot = self._snapshot
         if snapshot is None:
-            self.scope_label.setText(self._language.text("dashboard.scope.unavailable"))
             for card in self._kpis.values():
                 card.set_value("N/A")
             self.position_model.set_rows(())
@@ -222,11 +252,6 @@ class DashboardPage(QtWidgets.QWidget):
             self._clear_performance_plot()
             self._refresh_optimization()
             return
-        self.scope_label.setText(
-            self._language.text("dashboard.scope.paper").format(
-                timestamp=_utc_text(snapshot.generated_at_utc),
-            )
-        )
         self._kpis["balance"].set_value(_amount(snapshot.account_balance))
         self._kpis["equity"].set_value(_amount(snapshot.equity))
         self._kpis["available"].set_value(_amount(snapshot.available_funds))

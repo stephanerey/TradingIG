@@ -99,7 +99,7 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get(key)
         if page is None:
             if key == "dashboard":
-                dashboard = DashboardPage(self._language)
+                dashboard = DashboardPage(self._language, self._manual_demo_controller)
                 if self._dashboard_snapshot is not None:
                     dashboard.set_snapshot(self._dashboard_snapshot)
                 if self._optimization_snapshot is not None:
@@ -108,6 +108,8 @@ class PageRouter(QtCore.QObject):
                     dashboard.set_paper_history(self._paper_history_snapshot)
                 if self._research_dashboard_snapshot is not None:
                     dashboard.set_research_snapshot(self._research_dashboard_snapshot)
+                if self._manual_demo_controller is not None:
+                    self._manual_demo_controller.publish_current()
                 page = dashboard
             elif key == "scanner":
                 scanner = ScannerPage(self._language)

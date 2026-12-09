@@ -1,5 +1,15 @@
 # CURRENT_STATE.md — TradingIG
 
+## Positions IG DEMO dans le tableau de bord — 2026-12-09
+
+**Tableau de bord → IG DEMO** montre les positions ouvertes du compte
+courtier sélectionné avec le prix d’entrée, le stop et la limite. La
+première consultation charge l’état si celui-ci est encore inconnu.
+Le tableau suit les retours du contrôleur après une ouverture, une
+modification ou une clôture. L’onglet **Suivi simulation** lit le journal
+de la simulation locale.
+[Vérification](codex/tasks/2026-12-09_dashboard-ig-demo/verification.md)
+
 ## Suivi des propositions de simulation — 2026-12-09
 
 **Tableau de bord → Suivi simulation** affiche les propositions journalisées,

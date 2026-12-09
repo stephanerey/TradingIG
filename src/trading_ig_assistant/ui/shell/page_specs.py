@@ -21,6 +21,7 @@ PAGE_SPECS = (
             "tab.performance",
             "tab.ai_improvement",
             "tab.simulation_monitoring",
+            "tab.dashboard_ig_demo",
         ),
     ),
     PageSpec(

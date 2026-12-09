@@ -37,6 +37,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoTicket,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.manual_demo_panel import ManualDemoPanel
 from trading_ig_assistant.ui.pages.positions_page import PositionsPage
 from trading_ig_assistant.ui.shell.page_router import PageRouter
@@ -62,8 +63,10 @@ class _Runtime:
         return None
 
 
-def _active_account(environment: IGEnvironment) -> ActiveIGConnection:
-    account = Account("private-account-id", "test CFD", "CFD", "EUR")
+def _active_account(
+    environment: IGEnvironment, account_id: str = "private-account-id"
+) -> ActiveIGConnection:
+    account = Account(account_id, "test CFD", "CFD", "EUR")
     adapter = SimpleNamespace(
         environment=environment,
         base_url=IG_DEMO_BASE_URL,
@@ -262,6 +265,23 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert "private-account-id" not in seen[0][1]
     assert panel.positions.rows[0].position_id != "private-broker-deal"
 
+    stack = panel.window()
+    router = stack.findChild(PageRouter)
+    read_count = execution.position_reads
+    router.open_page("dashboard")
+    dashboard = stack.currentWidget()
+    assert isinstance(dashboard, DashboardPage)
+    demo = dashboard.manual_demo_dashboard
+    dashboard.tabs.setCurrentWidget(demo)
+    _wait_until_idle(controller)
+    assert execution.position_reads == read_count
+    assert demo.table.rowCount() == 1
+    assert demo.table.item(0, 0).text() == PILOT_EPIC
+    assert demo.table.item(0, 5).text() == "150"
+    assert dashboard.position_model.rowCount() == 0
+    assert dashboard.simulation_monitoring.position_table.model().rowCount() == 0
+    router.open_page("positions")
+
     panel.arm_openings.click()
     panel.positions.selectRow(0)
     panel.stop_level.setText("115")
@@ -270,6 +290,8 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert panel.positions.item(0, 4).text() == "115"
     assert panel.positions.item(0, 5).text() == "150"
     assert page.open_table.item(0, 4).text() == "115"
+    assert demo.table.item(0, 4).text() == "115"
+    assert demo.table.item(0, 5).text() == "150"
     assert "Current stop 110" in seen[1][1]
     assert "New stop 115" in seen[1][1]
     assert account_binding_note not in seen[1][1]
@@ -279,12 +301,67 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     _wait_until_idle(controller)
     assert panel.positions.rowCount() == 0
     assert page.open_table.rowCount() == 0
+    assert demo.table.rowCount() == 0
     assert page.open_panel.status.text().startswith("No open positions")
     assert account_binding_note not in seen[2][1]
     assert [ticket.action for ticket, _ in execution.submissions] == [
         DemoAction.OPEN, DemoAction.STOP, DemoAction.CLOSE
     ]
     assert [blocked for _, blocked in execution.submissions] == [False, True, True]
+
+
+@pytest.mark.parametrize("first_read_fails", [False, True])
+def test_dashboard_reads_existing_demo_positions_and_clears_the_previous_account(
+    integrated_panel, first_read_fails,
+):
+    runtime, execution, controller, panel = integrated_panel
+    execution.current = (_verified_position("110", Decimal("150")),)
+    if first_read_fails:
+        execution.positions_error = ManualDemoError("exposure_unavailable")
+    stack = panel.window()
+    router = stack.findChild(PageRouter)
+    router.open_page("dashboard")
+    dashboard = stack.currentWidget()
+    assert isinstance(dashboard, DashboardPage)
+    demo = dashboard.manual_demo_dashboard
+    assert execution.position_reads == 0
+    assert demo.table.rowCount() == 0
+    assert not demo.findChildren(QtWidgets.QPushButton)
+
+    dashboard.tabs.setCurrentWidget(demo)
+    _wait_until_idle(controller)
+    assert execution.position_reads == 1
+    if first_read_fails:
+        assert demo.table.rowCount() == 0
+        assert demo.status.text() == panel._language.text("dashboard.ig_demo.positions_unavailable")
+    else:
+        assert demo.table.rowCount() == 1
+        assert demo.table.item(0, 0).text() == PILOT_EPIC
+        assert demo.table.item(0, 5).text() == "150"
+
+    dashboard.tabs.setCurrentWidget(dashboard.simulation_monitoring)
+    dashboard.tabs.setCurrentWidget(demo)
+    _wait_until_idle(controller)
+    assert execution.position_reads == 1
+
+    execution.current = ()
+    execution.positions_error = None
+    runtime.active_ig_connection = _active_account(IGEnvironment.DEMO, "other-demo-account")
+    runtime.generation_id += 1
+    controller.sync_context()
+    assert demo.table.rowCount() == 0
+    _wait_until_idle(controller)
+    assert execution.position_reads == 2
+    assert demo.table.rowCount() == 0
+
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
+    runtime.generation_id += 1
+    controller.sync_context()
+    _wait_until_idle(controller)
+    assert demo.table.rowCount() == 0
+    assert execution.position_reads == 2
+    assert execution.history_reads == 0
+    assert execution.submissions == []
 
 
 def test_open_positions_reads_the_account_once_on_first_show_and_keeps_simulation_separate(

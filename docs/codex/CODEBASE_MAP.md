@@ -81,6 +81,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
   PLAY/STOP, identité cohérente avec nom/type broker et identifiant masqué, menu de comptes stable
   pendant les ticks, puis cartes Equity/Solde/Disponible/PnL à droite avec état financier sémantique.
 - `ui/pages/dashboard_page.py`, `ui/models/position_table_model.py` : dashboard V2 read-only, KPIs Paper attestés, histogramme PnL période/devise et table Qt alimentés uniquement par projections; equity/% restent N/A sans snapshots historiques.
+- `ui/pages/manual_demo_positions_panel.py` : vue des positions attestées
+  d’IG DEMO réutilisée par le tableau de bord et les ordres. La consultation
+  du tableau de bord réutilise le cache du contrôleur et la lecture initiale.
 - `ui/pages/simulation_monitoring_panel.py` : propositions filtrables,
   détail des transitions et positions du journal de simulation. Les montants
   de la session se rattachent à l’identité de l’intention et du produit.

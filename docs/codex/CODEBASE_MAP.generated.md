@@ -240,6 +240,7 @@
 - `src/trading_ig_assistant/ui/pages/macro_page.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
+- `src/trading_ig_assistant/ui/pages/manual_demo_positions_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_sentiment_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_watch_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`
