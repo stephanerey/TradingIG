@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import cast
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -23,15 +24,27 @@ class _MetricCard(QtWidgets.QFrame):
         layout.setSpacing(1)
         self.title = QtWidgets.QLabel()
         self.title.setProperty("role", "metricTitle")
-        self.value = QtWidgets.QLabel("N/A")
-        self.value.setProperty("role", "metricValue")
-        self.value.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        value_slot = QtWidgets.QWidget()
+        self._value_stack = QtWidgets.QStackedLayout(value_slot)
+        self._value_stack.setContentsMargins(0, 0, 0, 0)
+        self._values: dict[str, QtWidgets.QLabel] = {}
+        # The stylesheet sees each state at creation, before Qt polishes the label.
+        for state in ("unknown", "known", "profit", "loss"):
+            label = QtWidgets.QLabel("N/A")
+            label.setProperty("role", "metricValue")
+            label.setProperty("state", state)
+            label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            self._value_stack.addWidget(label)
+            self._values[state] = label
         layout.addWidget(self.title)
-        layout.addWidget(self.value)
+        layout.addWidget(value_slot)
         self.setMinimumWidth(110)
 
+    @property
+    def value(self) -> QtWidgets.QLabel:
+        return cast(QtWidgets.QLabel, self._value_stack.currentWidget())
+
     def set_amount(self, amount: Amount | None, *, pnl: bool = False) -> None:
-        self.value.setText(_format_amount(amount))
         state = "unknown"
         if amount is not None and amount.value is not None:
             if pnl and amount.value > 0:
@@ -40,7 +53,14 @@ class _MetricCard(QtWidgets.QFrame):
                 state = "loss"
             else:
                 state = "known"
-        _set_dynamic_property(self.value, "state", state)
+        previous = self.value
+        label = self._values[state]
+        text = _format_amount(amount)
+        if label.text() != text:
+            label.setText(text)
+        if label is not previous:
+            self._value_stack.setCurrentWidget(label)
+            previous.setText("N/A")
 
 
 class AccountHeader(QtWidgets.QFrame):
@@ -84,13 +104,27 @@ class AccountHeader(QtWidgets.QFrame):
         self.environment_combo.currentIndexChanged.connect(
             lambda _index: self._update_safety_text()
         )
-        self.connect_button = QtWidgets.QPushButton()
-        self.connect_button.setProperty("role", "connectionAction")
-        self.connect_button.setFixedWidth(46)
-        self.connect_button.setIconSize(QtCore.QSize(18, 18))
-        self.connect_button.clicked.connect(self._handle_connection_action)
+        button_slot = QtWidgets.QWidget()
+        button_slot.setFixedWidth(46)
+        self._button_stack = QtWidgets.QStackedLayout(button_slot)
+        self._button_stack.setContentsMargins(0, 0, 0, 0)
+        self._connection_buttons: dict[str, QtWidgets.QPushButton] = {}
+        for state, icon in (("disconnected", "play"), ("busy", ""), ("connected", "stop")):
+            button = QtWidgets.QPushButton()
+            button.setProperty("role", "connectionAction")
+            button.setProperty("connectionState", state)
+            button.setFixedWidth(46)
+            button.setIconSize(QtCore.QSize(18, 18))
+            if icon:
+                button.setIcon(_media_icon(icon))
+                button.clicked.connect(self._handle_connection_action)
+            else:
+                button.setText("…")
+                button.setEnabled(False)
+            self._button_stack.addWidget(button)
+            self._connection_buttons[state] = button
         controls_layout.addWidget(self.environment_combo)
-        controls_layout.addWidget(self.connect_button)
+        controls_layout.addWidget(button_slot)
         connection_layout.addWidget(controls)
         self._connection_controls = controls
 
@@ -165,6 +199,10 @@ class AccountHeader(QtWidgets.QFrame):
         layout.addWidget(account_panel, stretch=5)
         self.retranslate_ui()
 
+    @property
+    def connect_button(self) -> QtWidgets.QPushButton:
+        return cast(QtWidgets.QPushButton, self._button_stack.currentWidget())
+
     def set_connection_controls_available(self, available: bool) -> None:
         self._connection_controls_available = available
         self._connection_controls.setVisible(available)
@@ -235,6 +273,14 @@ class AccountHeader(QtWidgets.QFrame):
         self.balance_card.title.setText(self._language.text("header.metric.balance"))
         self.available_card.title.setText(self._language.text("header.metric.available"))
         self.pnl_card.title.setText(self._language.text("header.metric.pnl"))
+        for state, name, help_key in (
+            ("disconnected", "header.connect", "header.connect_help"),
+            ("busy", "header.connecting", "header.connecting"),
+            ("connected", "header.disconnect_action", "header.connected_help"),
+        ):
+            button = self._connection_buttons[state]
+            button.setAccessibleName(self._language.text(name))
+            button.setToolTip(self._language.text(help_key))
         self._update_safety_text()
         self._render_accounts()
         self._render_snapshot()
@@ -339,26 +385,15 @@ class AccountHeader(QtWidgets.QFrame):
         connected = self._is_connected()
         enabled = self._connection_controls_available and not self._busy
         self.environment_combo.setEnabled(enabled and not connected)
-        self.connect_button.setEnabled(enabled)
         state = "busy" if self._busy else "connected" if connected else "disconnected"
-        _set_dynamic_property(self.connect_button, "connectionState", state)
-        if self._busy:
-            self.connect_button.setIcon(QtGui.QIcon())
-            self.connect_button.setText("…")
-            self.connect_button.setAccessibleName(self._language.text("header.connecting"))
-            self.connect_button.setToolTip(self._language.text("header.connecting"))
-        elif connected:
-            self.connect_button.setText("")
-            self.connect_button.setIcon(_media_icon("stop"))
-            self.connect_button.setAccessibleName(
-                self._language.text("header.disconnect_action")
-            )
-            self.connect_button.setToolTip(self._language.text("header.connected_help"))
-        else:
-            self.connect_button.setText("")
-            self.connect_button.setIcon(_media_icon("play"))
-            self.connect_button.setAccessibleName(self._language.text("header.connect"))
-            self.connect_button.setToolTip(self._language.text("header.connect_help"))
+        previous = self.connect_button
+        button = self._connection_buttons[state]
+        button.setEnabled(enabled)
+        if button is not previous:
+            keep_focus = previous.hasFocus() and enabled
+            self._button_stack.setCurrentWidget(button)
+            if keep_focus:
+                button.setFocus(QtCore.Qt.OtherFocusReason)
         self.account_combo.setEnabled(enabled and connected and self.account_combo.count() > 1)
 
     def _is_connected(self) -> bool:
@@ -384,15 +419,6 @@ def _format_amount(amount: Amount | None) -> str:
     value: Decimal = amount.value
     marker = "~" if amount.estimate else ""
     return f"{marker}{format(value, 'f')} {amount.currency.upper()}"
-
-
-def _set_dynamic_property(widget: QtWidgets.QWidget, name: str, value: str) -> None:
-    if widget.property(name) == value:
-        return
-    widget.setProperty(name, value)
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
-    widget.update()
 
 
 def _media_icon(kind: str) -> QtGui.QIcon:

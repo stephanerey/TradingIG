@@ -1,0 +1,18 @@
+schema_version: 1
+task_id: "2026-12-09_ig-connection-hang"
+status: verified
+objective: "Supprimer le blocage de l’en-tête lors d’une connexion IG réussie."
+scope:
+  allowed: ["diagnostic Windows", "en-tête Qt", "test de connexion simulée"]
+  excluded: ["clés", "sessions actives de l’opérateur", "ordres", "données métier"]
+requirements: ["SR Method 4.1", "preuve dans le processus bloqué", "thème natif en régression"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/ui/shell/account_header.py"
+  - "tests/unit/test_gui_v2_connection_controller.py"
+verification:
+  status: pass
+  checks: ["incident Windows", "connexion simulée Qt avec thème", "régression"]
+next_action: "Redémarrer l’instance opérateur déjà bloquée et effectuer une connexion DEMO."
+stop_reason: null

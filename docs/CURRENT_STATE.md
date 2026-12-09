@@ -1,5 +1,14 @@
 # CURRENT_STATE.md — TradingIG
 
+## Blocage de la connexion IG — 2026-12-09
+
+La pile Python du processus figé a localisé l’attente dans le recalcul de
+style d’une carte du compte après la réussite de la connexion. Les cartes
+et le bouton de connexion sélectionnent des variantes Qt à style fixe.
+Le contrôle a rejoué connexion, changement de compte et reconnexion en
+Windows avec le thème réel et un transport IG simulé.
+[Vérification](codex/tasks/2026-12-09_ig-connection-hang/verification.md)
+
 ## Pertinence de la note d’actualité — 2026-12-09
 
 - Le France 40 reçoit les publications conjoncturelles de l’Insee, et les

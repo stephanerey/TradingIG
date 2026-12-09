@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from threading import Event
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import IGCredentials
 from trading_ig_assistant.adapters.ig_rest import IGSession
@@ -296,6 +296,77 @@ def test_v2_header_exposes_read_only_environment_controls_without_auto(tmp_path)
 
     window.close()
     app.processEvents()
+
+
+def test_themed_header_changes_account_and_reconnects_without_manual_polish(
+    tmp_path, monkeypatch
+) -> None:
+    from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
+    from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
+
+    app = _application()
+    previous_palette, previous_stylesheet = app.palette(), app.styleSheet()
+    theme = ThemeManager()
+    theme.apply(app)
+    runtime = TradingRuntime(ig_adapter_factory=lambda _environment: FakeReadOnlyAdapter())
+    config = _config()
+    controller = ReadOnlyConnectionController(
+        runtime=runtime,
+        config=config,
+        config_path=tmp_path / "config.json",
+        credential_store=FakeCredentialStore(),
+        save_config_fn=lambda *_args: None,
+    )
+    manual_style_calls: list[str] = []
+
+    class StyleSpy:
+        def unpolish(self, _widget) -> None:
+            manual_style_calls.append("unpolish")
+
+        def polish(self, _widget) -> None:
+            manual_style_calls.append("polish")
+
+    window = MainWindowV2(
+        config=config, facade=RuntimeUIFacade(runtime), connection_controller=controller
+    )
+    try:
+        header = window.account_header
+        spy = StyleSpy()
+        for widget in header.findChildren(QtWidgets.QWidget):
+            if widget.property("role") in ("connectionAction", "metricValue"):
+                monkeypatch.setattr(widget, "style", lambda: spy)
+
+        window.show()
+        app.processEvents()
+        header.connect_button.click()
+        _wait_until_idle(controller)
+        assert header.connect_button.property("connectionState") == "connected"
+        assert header.pnl_card.value.property("state") == "loss"
+        assert header.pnl_card.value.palette().color(QtGui.QPalette.WindowText).name() == (
+            theme.tokens.semantic_loss.lower()
+        )
+
+        header.account_combo.setCurrentIndex(1)
+        _wait_until_idle(controller)
+        assert header.account_combo.currentData() == "DEMO-B"
+        assert header.pnl_card.value.property("state") == "profit"
+        assert header.pnl_card.value.palette().color(QtGui.QPalette.WindowText).name() == (
+            theme.tokens.semantic_profit.lower()
+        )
+
+        header.connect_button.click()
+        assert header.connect_button.property("connectionState") == "disconnected"
+        assert header.pnl_card.value.property("state") == "unknown"
+        header.connect_button.click()
+        _wait_until_idle(controller)
+        assert header.connect_button.property("connectionState") == "connected"
+        assert header.pnl_card.value.property("state") == "profit"
+        assert not manual_style_calls
+    finally:
+        window.close()
+        app.processEvents()
+        app.setStyleSheet(previous_stylesheet)
+        app.setPalette(previous_palette)
 
 
 def test_v2_controller_missing_profile_never_constructs_an_adapter(tmp_path) -> None:
