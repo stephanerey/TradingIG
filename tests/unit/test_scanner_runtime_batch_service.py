@@ -213,6 +213,10 @@ def test_runtime_batch_scans_only_exact_bound_products_and_preserves_context() -
     assert row.context_reason_codes
     assert "test:macro" in row.context_provenance
     assert len(row.strategy_signals) == 6
+    selected_signal = next(
+        signal for signal in row.strategy_signals if signal.signal_id == row.selected_signal_id
+    )
+    assert row.context_level == result.context_for(selected_signal.product_epic).level.value
     assert {signal.product_epic for signal in row.strategy_signals} == {
         BUY_EPIC,
         SELL_EPIC,
@@ -250,6 +254,7 @@ def test_runtime_batch_scans_only_exact_bound_products_and_preserves_context() -
     refreshed_row = quote_refresh.rows[0]
     assert quote_refresh.availability is Availability.READY
     assert refreshed_row.strategy_signals == row.strategy_signals
+    assert refreshed_row.selected_signal_id == row.selected_signal_id
     assert refreshed_row.indicators == row.indicators
 
 

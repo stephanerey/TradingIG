@@ -81,6 +81,7 @@ class PageRouter(QtCore.QObject):
         self._optimization_snapshot: OptimizationReviewVM | None = None
         self._macro_ai_key_present = False
         self._ig_market_data_status = ("disconnected", "disconnected")
+        self._scanner_generation: int | None = None
         self._stream_state = "disconnected"
         self._stream_subscribed = 0
         self._stream_total = 0
@@ -108,6 +109,14 @@ class PageRouter(QtCore.QObject):
                     dashboard.set_paper_history(self._paper_history_snapshot)
                 if self._research_dashboard_snapshot is not None:
                     dashboard.set_research_snapshot(self._research_dashboard_snapshot)
+                rest_status, stream_status = self._ig_market_data_status
+                dashboard.set_scanner_status(
+                    generation_id=self._scanner_generation,
+                    rest_status=rest_status,
+                    stream_status=stream_status,
+                )
+                if self._scanner_snapshot is not None:
+                    dashboard.set_scanner_snapshot(self._scanner_snapshot)
                 if self._manual_demo_controller is not None:
                     self._manual_demo_controller.publish_current()
                 page = dashboard
@@ -247,17 +256,43 @@ class PageRouter(QtCore.QObject):
         if isinstance(page, WatchlistPage):
             page.set_tracked_products(self._resolved_followed_products())
 
-    def set_market_data_status(self, *, rest_status: str, stream_status: str) -> None:
+    def set_market_data_status(
+        self, *, rest_status: str, stream_status: str, generation_id: int | None = None
+    ) -> None:
+        if generation_id is None:
+            generation_id = self._scanner_generation
+        if (
+            generation_id is not None
+            and self._scanner_generation is not None
+            and generation_id < self._scanner_generation
+        ):
+            return
         status = (rest_status, stream_status)
-        if status == self._ig_market_data_status:
+        if status == self._ig_market_data_status and generation_id == self._scanner_generation:
             return
         self._ig_market_data_status = status
+        self._scanner_generation = generation_id
+        dashboard = self._pages.get("dashboard")
+        if isinstance(dashboard, DashboardPage):
+            dashboard.set_scanner_status(
+                generation_id=generation_id, rest_status=rest_status, stream_status=stream_status
+            )
         macro = self._pages.get("macro")
         if isinstance(macro, MacroPage):
             macro.set_market_data_status(rest_status=rest_status, stream_status=stream_status)
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
+        generation = self._scanner_generation
+        if generation is not None and snapshot.generation_id < generation:
+            return
+        if self._scanner_snapshot is not None and (
+            snapshot.generation_id < self._scanner_snapshot.generation_id
+        ):
+            return
         self._scanner_snapshot = snapshot
+        dashboard = self._pages.get("dashboard")
+        if isinstance(dashboard, DashboardPage):
+            dashboard.set_scanner_snapshot(snapshot)
         page = self._pages.get("scanner")
         if isinstance(page, ScannerPage):
             page.set_scanner_snapshot(snapshot)

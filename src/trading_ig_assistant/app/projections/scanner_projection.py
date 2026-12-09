@@ -246,6 +246,7 @@ def _row(
         context_provenance=previous.context_provenance if previous is not None else (),
         context_safety_veto=previous.context_safety_veto if previous is not None else False,
         indicators=previous.indicators if previous is not None else (),
+        selected_signal_id=previous.selected_signal_id if previous is not None else None,
     )
 
 
@@ -286,6 +287,7 @@ def merge_scanner_candle_progress(
             evaluated_at_utc=None if warming else row.evaluated_at_utc,
             strategy_signals=() if warming else row.strategy_signals,
             indicators=() if warming else row.indicators,
+            selected_signal_id=None if warming else row.selected_signal_id,
         )
         rows.append(updated)
         changed = updated != row
@@ -377,6 +379,7 @@ def merge_scanner_analysis(
                 indicators=_indicator_rows(
                     indicators_by_underlying.get(row.underlying_id, [])
                 ),
+                selected_signal_id=selected_signal.signal_id,
             )
         )
         evaluated_any = True

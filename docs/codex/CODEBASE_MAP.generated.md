@@ -72,6 +72,7 @@
 - `src/trading_ig_assistant/app/projections/research_dashboard.py`
 - `src/trading_ig_assistant/app/projections/research_diagnostics.py`
 - `src/trading_ig_assistant/app/projections/scanner.py`
+- `src/trading_ig_assistant/app/projections/scanner_observation.py`
 - `src/trading_ig_assistant/app/projections/scanner_projection.py`
 - `src/trading_ig_assistant/app/qt_api_credentials_controller.py`
 - `src/trading_ig_assistant/app/qt_catalogue_controller.py`

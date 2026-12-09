@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from html import escape
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -15,6 +16,10 @@ from trading_ig_assistant.app.projections.research_dashboard import (
     PositionReviewVM,
     ProposalWatchVM,
     ResearchDashboardVM,
+)
+from trading_ig_assistant.app.projections.scanner_observation import (
+    ScannerObservationRow,
+    ScannerObservationState,
 )
 from trading_ig_assistant.domain.journal import PnlStatus
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
@@ -49,13 +54,34 @@ _POSITION_COLUMNS = (
     "protection",
     "pnl",
 )
+_SCANNER_COLUMNS = ("market", "signal", "technical", "reason")
+_SCANNER_SIGNAL_REASONS = frozenset(
+    {
+        "breakout_confirmed",
+        "breakout_too_extended",
+        "event_price_and_context_confirmed",
+        "no_confirmed_breakout",
+        "no_pullback_zone",
+        "pullback_confirmed",
+        "technical_consensus_divergent",
+        "trend_confirmed",
+        "trend_not_aligned",
+    }
+)
+_SCANNER_BLOCKING_REASONS = (
+    "component_veto",
+    "missing_context",
+    "execution_cost_input_missing",
+    "below_watch_threshold",
+)
 
 
 @dataclass(frozen=True)
 class _TableRow:
     row_id: str
-    proposal_id: str
+    proposal_id: str | None
     cells: tuple[str, ...]
+    details: str | None = None
 
 
 class _MonitoringTableModel(QtCore.QAbstractTableModel):
@@ -88,6 +114,10 @@ class _MonitoringTableModel(QtCore.QAbstractTableModel):
             return row.row_id
         if role == QtCore.Qt.UserRole + 1:
             return row.proposal_id
+        if role == QtCore.Qt.ToolTipRole and row.details is not None:
+            return "<qt>" + escape(row.details).replace("\n", "<br>") + "</qt>"
+        if role == QtCore.Qt.AccessibleDescriptionRole:
+            return row.details
         if role in {QtCore.Qt.DisplayRole, QtCore.Qt.ToolTipRole}:
             return row.cells[index.column()]
         return None
@@ -118,11 +148,27 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         super().__init__()
         self._language = language
         self._snapshot: ResearchDashboardVM | None = None
+        self._scanner_observations: tuple[ScannerObservationRow, ...] = ()
         self._open_positions: dict[tuple[str, str, str], list[PositionRowVM]] = {}
         self._close_events: dict[tuple[str, str], list[PaperJournalRowVM]] = {}
         self._selected_proposal_id: str | None = None
 
         layout = QtWidgets.QVBoxLayout(self)
+        self._scanner_model = _MonitoringTableModel(language, _SCANNER_COLUMNS)
+        self._scanner_heading, self.scanner_table, scanner_panel = self._table(self._scanner_model)
+        self.scanner_table.setObjectName("scannerObservations")
+        self.scanner_table.verticalHeader().setDefaultSectionSize(20)
+        scanner_header = self.scanner_table.horizontalHeader()
+        scanner_header.setFixedHeight(24)
+        for column, width in enumerate((126, 118, 78)):
+            scanner_header.resizeSection(column, width)
+        scanner_header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
+        self.scanner_status = QtWidgets.QLabel()
+        self.scanner_status.setWordWrap(True)
+        self.scanner_status.setProperty("role", "muted")
+        scanner_panel.layout().addWidget(self.scanner_status)
+        layout.addWidget(scanner_panel)
+
         self.summary_label = QtWidgets.QLabel()
         self.summary_label.setWordWrap(True)
         self.summary_label.setSizePolicy(
@@ -130,7 +176,9 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         )
         layout.addWidget(self.summary_label)
 
-        filters = QtWidgets.QHBoxLayout()
+        self._journal_filters = QtWidgets.QWidget()
+        filters = QtWidgets.QHBoxLayout(self._journal_filters)
+        filters.setContentsMargins(0, 0, 0, 0)
         self.status_filter = QtWidgets.QComboBox()
         self.instrument_filter = QtWidgets.QComboBox()
         self.strategy_filter = QtWidgets.QComboBox()
@@ -151,12 +199,18 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             filters.addWidget(label)
             filters.addWidget(combo, 1)
             combo.currentIndexChanged.connect(self._refresh_proposals)
-        layout.addLayout(filters)
+        layout.addWidget(self._journal_filters)
 
         self._proposal_model = _MonitoringTableModel(language, _PROPOSAL_COLUMNS)
         self._position_model = _MonitoringTableModel(language, _POSITION_COLUMNS)
         self._proposals_heading, self.proposal_table, proposals = self._table(self._proposal_model)
         self._positions_heading, self.position_table, positions = self._table(self._position_model)
+        for section in (proposals, positions):
+            section.setMinimumHeight(96)
+        for table in (self.proposal_table, self.position_table):
+            table.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
+            table.setMinimumHeight(56)
+            table.horizontalHeader().setFixedHeight(26)
         proposal_header = self.proposal_table.horizontalHeader()
         for column, width in enumerate((126, 105, 120, 130, 123, 123)):
             proposal_header.resizeSection(column, width)
@@ -172,18 +226,30 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._detail_heading = QtWidgets.QLabel()
         self.detail_text = QtWidgets.QPlainTextEdit()
         self.detail_text.setReadOnly(True)
+        self.detail_text.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored
+        )
+        self.detail_text.setMinimumHeight(52)
         details = QtWidgets.QWidget()
+        details.setMinimumHeight(84)
         details_layout = QtWidgets.QVBoxLayout(details)
         details_layout.setContentsMargins(0, 0, 0, 0)
         details_layout.addWidget(self._detail_heading)
         details_layout.addWidget(self.detail_text)
-        splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        splitter.addWidget(proposals)
-        splitter.addWidget(positions)
-        splitter.addWidget(details)
-        splitter.setChildrenCollapsible(False)
-        splitter.setSizes((180, 130, 170))
-        layout.addWidget(splitter, stretch=1)
+        self._journal = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self._journal.addWidget(proposals)
+        self._journal.addWidget(positions)
+        self._journal.addWidget(details)
+        self._journal.setChildrenCollapsible(False)
+        self._journal.setSizes((180, 130, 170))
+        self._journal_scroll = QtWidgets.QScrollArea()
+        self._journal_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self._journal_scroll.setWidgetResizable(True)
+        self._journal_scroll.setWidget(self._journal)
+        self._journal_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self._journal_scroll, stretch=1)
+        self._empty_journal_space = QtWidgets.QWidget()
+        layout.addWidget(self._empty_journal_space, stretch=1)
 
     @staticmethod
     def _table(model: _MonitoringTableModel):
@@ -214,6 +280,12 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._refresh_proposals()
         self._refresh_positions()
 
+    def set_scanner_observations(self, rows: tuple[ScannerObservationRow, ...]) -> None:
+        if rows == self._scanner_observations:
+            return
+        self._scanner_observations = rows
+        self._refresh_scanner_observations()
+
     def set_dashboard(self, snapshot: DashboardVM) -> None:
         positions = defaultdict(list)
         for row in snapshot.open_positions:
@@ -232,16 +304,102 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         tr = self._language.text
+        self._scanner_heading.setText(tr("monitor.scanner.heading"))
+        self.scanner_table.setAccessibleName(tr("monitor.scanner.heading"))
+        self.scanner_status.setText(tr("monitor.scanner.empty"))
         self._proposals_heading.setText(tr("monitor.proposals"))
         self._positions_heading.setText(tr("monitor.positions"))
         self._detail_heading.setText(tr("monitor.transitions"))
         for field, label in self._filter_labels.items():
             label.setText(tr(f"monitor.filter.{field}"))
-        for model in (self._proposal_model, self._position_model):
+        for model in (self._scanner_model, self._proposal_model, self._position_model):
             model.retranslate_ui()
+        self._refresh_scanner_observations()
         self._refresh_filter_options()
         self._refresh_proposals()
         self._refresh_positions()
+
+    def _refresh_scanner_observations(self) -> None:
+        rows = self._scanner_observations
+        self._scanner_model.set_rows(tuple(self._scanner_table_row(row) for row in rows))
+        table = self.scanner_table
+        row_height = table.verticalHeader().defaultSectionSize()
+        table_height = table.horizontalHeader().height() + len(rows) * row_height + 2
+        if table.maximumHeight() != table_height:
+            table.setFixedHeight(table_height)
+        table.setVisible(bool(rows))
+        self.scanner_status.setVisible(not rows)
+
+    def _scanner_table_row(self, row: ScannerObservationRow) -> _TableRow:
+        tr = self._language.text
+        label = tr(f"monitor.scanner.state.{row.state.value}")
+        side = row.signal.side if row.signal is not None else None
+        if side in {"buy", "sell"} and row.state in {
+            ScannerObservationState.CANDIDATE,
+            ScannerObservationState.WATCH,
+        }:
+            label = tr(f"monitor.scanner.{row.state.value}.{side}")
+        reason = self._scanner_reason(row)
+        score = _UNKNOWN if row.technical_score is None else f"{_number(row.technical_score)}/100"
+        details = self._scanner_details(row, reason)
+        return _TableRow(row.underlying_id, None, (row.name, label, score, reason), details)
+
+    def _scanner_reason(self, row: ScannerObservationRow) -> str:
+        tr = self._language.text
+        signal = row.signal
+        if row.state is ScannerObservationState.UNAVAILABLE:
+            for code in ("data_stale", "data_discontinuous"):
+                if code.upper() in row.reason_codes:
+                    return tr(f"monitor.scanner.reason.{code}")
+        if row.state is ScannerObservationState.RESTRICTED or (
+            row.state is ScannerObservationState.WAIT
+            and signal is not None
+            and signal.side in {"buy", "sell"}
+        ):
+            blockers = {code.lower() for code in row.reason_codes}
+            for code in _SCANNER_BLOCKING_REASONS:
+                if code in blockers:
+                    return tr(f"monitor.scanner.reason.{code}")
+            if any(code.startswith("missing_") for code in blockers):
+                return tr("monitor.scanner.reason.missing_evidence")
+            return tr("monitor.scanner.reason.restricted")
+
+        if row.state in {
+            ScannerObservationState.WAIT,
+            ScannerObservationState.CANDIDATE,
+        }:
+            evidence = (*signal.reason_codes, *row.reason_codes) if signal else row.reason_codes
+            for code in evidence:
+                if code.lower() in _SCANNER_SIGNAL_REASONS:
+                    return tr(f"monitor.scanner.reason.{code.lower()}")
+        return tr(f"monitor.scanner.reason.{row.state.value}").format(
+            observed=row.observed_candles, required=row.required_candles
+        )
+
+    def _scanner_details(self, row: ScannerObservationRow, reason: str) -> str:
+        tr = self._language.text
+        details = [f"{row.name} · {row.reference_epic}", reason]
+        if row.evaluated_at_utc is not None:
+            details.append(tr("monitor.scanner.evaluated").format(time=_time(row.evaluated_at_utc)))
+        signal = row.signal
+        if signal is not None:
+            details.append(
+                tr("monitor.scanner.detail").format(
+                    strategy=signal.strategy_id,
+                    instrument=signal.product_epic,
+                    expiry=_time(signal.valid_until_utc),
+                )
+            )
+            if signal.entry_low is not None and signal.entry_high is not None:
+                details.append(
+                    tr("monitor.scanner.levels").format(
+                        low=_number(signal.entry_low),
+                        high=_number(signal.entry_high),
+                        stop=_number(signal.invalidation),
+                        target=_number(signal.target),
+                    )
+                )
+        return "\n".join(details)
 
     def _refresh_filter_options(self) -> None:
         tr = self._language.text
@@ -337,6 +495,10 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 open=sum(position.state == "executed" for position in snapshot.positions),
             )
         self.summary_label.setText(summary)
+        has_journal = snapshot is not None and bool(snapshot.proposals or snapshot.positions)
+        self._journal_filters.setVisible(has_journal)
+        self._journal_scroll.setVisible(has_journal)
+        self._empty_journal_space.setVisible(not has_journal)
         self._refresh_detail()
 
     def _matches_filters(self, item: ProposalWatchVM) -> bool:

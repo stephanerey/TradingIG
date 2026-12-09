@@ -462,7 +462,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         if isinstance(snapshot, AccountHeaderVM):
             self.account_header.set_snapshot(snapshot)
             self.router.set_market_data_status(
-                rest_status=snapshot.ig_rest_status, stream_status=snapshot.ig_stream_status
+                rest_status=snapshot.ig_rest_status,
+                stream_status=snapshot.ig_stream_status,
+                generation_id=snapshot.generation_id,
             )
 
     @QtCore.pyqtSlot(object)

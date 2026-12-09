@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
+from math import ceil
 
 import pyqtgraph as pg
 from PyQt5 import QtCore, QtWidgets
@@ -12,6 +13,8 @@ from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
 from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
+from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.scanner_observation import project_scanner_observations
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.domain.journal import PnlPeriod
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -28,6 +31,12 @@ class DashboardPage(QtWidgets.QWidget):
         self._language = language
         self._snapshot: DashboardVM | None = None
         self._optimization: OptimizationReviewVM | None = None
+        self._scanner_snapshot: ScannerVM | None = None
+        self._scanner_generation: int | None = None
+        self._scanner_feed = ("disconnected", "disconnected")
+        self._scanner_timer = QtCore.QTimer(self)
+        self._scanner_timer.setSingleShot(True)
+        self._scanner_timer.timeout.connect(self._refresh_scanner_observations)
         self._kpis: dict[str, _KpiCard] = {}
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -149,6 +158,7 @@ class DashboardPage(QtWidgets.QWidget):
             )
             self.tabs.addTab(self.manual_demo_dashboard, "")
         self.tabs.currentChanged.connect(self._refresh_scope)
+        self.tabs.currentChanged.connect(self._queue_scanner_refresh)
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -167,6 +177,56 @@ class DashboardPage(QtWidgets.QWidget):
 
     def set_paper_history(self, snapshot: PaperHistoryVM) -> None:
         self.simulation_monitoring.set_paper_history(snapshot)
+
+    def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
+        self._scanner_snapshot = snapshot
+        self._queue_scanner_refresh()
+
+    def set_scanner_status(
+        self, *, generation_id: int | None, rest_status: str, stream_status: str
+    ) -> None:
+        if self._scanner_generation != generation_id:
+            self._scanner_generation = generation_id
+            self.simulation_monitoring.set_scanner_observations(())
+        self._scanner_feed = (rest_status, stream_status)
+        self._queue_scanner_refresh()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._queue_scanner_refresh()
+
+    def hideEvent(self, event) -> None:
+        self._scanner_timer.stop()
+        super().hideEvent(event)
+
+    def _queue_scanner_refresh(self) -> None:
+        if not self.isVisible() or self.tabs.currentWidget() is not self.simulation_monitoring:
+            self._scanner_timer.stop()
+        elif not self._scanner_timer.isActive() or self._scanner_timer.interval() != 0:
+            self._scanner_timer.start(0)
+
+    def _refresh_scanner_observations(self) -> None:
+        snapshot = self._scanner_snapshot
+        if snapshot is None or snapshot.generation_id != self._scanner_generation:
+            self.simulation_monitoring.set_scanner_observations(())
+            return
+        now = datetime.now(UTC)
+        rest_status, stream_status = self._scanner_feed
+        rows = project_scanner_observations(
+            snapshot, now_utc=now, rest_status=rest_status, stream_status=stream_status
+        )
+        self.simulation_monitoring.set_scanner_observations(rows)
+        next_change = min(
+            (
+                row.next_change_at_utc
+                for row in rows
+                if row.next_change_at_utc is not None and row.next_change_at_utc > now
+            ),
+            default=None,
+        )
+        if next_change is not None:
+            delay_ms = ceil((next_change - now).total_seconds() * 1000)
+            self._scanner_timer.start(min(delay_ms, 2_147_483_647))
 
     def retranslate_ui(self) -> None:
         self.title_label.setText(self._language.text("nav.dashboard"))

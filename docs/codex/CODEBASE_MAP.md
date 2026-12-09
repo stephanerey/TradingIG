@@ -40,6 +40,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, arrêt des ouvertures et réconciliation du pilote France 40 CFD en DEMO.
 - `app/projections/account*.py`, `app/projections/dashboard*.py` : snapshot REST compte IG typé fusionné aux métriques ACCOUNT temps réel attestées et au dashboard PAPER; positions et PnL réalisé restent locaux.
 - `app/projections/scanner*.py` : cinq marchés configurés toujours visibles, prix/fraîcheur, progression OHLC, scores déterministes et raisons d'indisponibilité sans donnée inventée.
+- `app/projections/scanner_observation.py` : état avant soumission pour le
+  tableau de bord, construit avec le signal exact, sa validité et le flux
+  actif. Le routeur impose la génération courante du compte.
 - `app/projections/paper_history*.py` : journal Paper append-only expurgé pour l'UI, sans payload interne ni mélange Paper/broker.
 - `app/projections/paper_ticket.py` : contrôle préalable strict d'un produit catalogue exact avant préparation Paper; binding configuré, cotation live fraîche, métadonnées produit et devise attestée sont obligatoires, sans inférence par libellé.
 - `app/projections/macro*.py`, `app/qt_macro_context_controller.py` : collecte RSS Fed/BCE uniquement sur action explicite; appel OpenAI consultatif distinct, borné, lancé seulement après aperçu et consentement à usage unique, sans exécution automatique.

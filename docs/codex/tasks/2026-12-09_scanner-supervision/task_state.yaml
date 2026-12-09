@@ -1,0 +1,21 @@
+schema_version: 1
+task_id: "2026-12-09_scanner-supervision"
+status: verified
+objective: "Présenter automatiquement l’état courant des marchés du Scanner dans le suivi de la simulation."
+scope:
+  allowed: ["projection scanner", "tableau de bord V2", "minuteur local", "tests hors ligne"]
+  excluded: ["exécution", "nouveau stockage", "appel IA", "modification des seuils"]
+requirements: ["SR Method 4.1", "source exacte", "validité attestée", "génération courante", "FR et EN"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/projections/scanner_observation.py"
+  - "src/trading_ig_assistant/app/projections/scanner_projection.py"
+  - "src/trading_ig_assistant/ui/pages/dashboard_page.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/ui/shell/page_router.py"
+verification:
+  status: pass
+  checks: ["projection", "expiration Qt", "isolation par session", "Windows Qt", "régression"]
+next_action: "Rattacher durablement les signaux aux propositions et conserver le contexte du contrôle de risque à la décision."
+stop_reason: null

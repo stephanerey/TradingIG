@@ -101,9 +101,11 @@ ACCEPTATION R11-03 : la même proposition est visible successivement comme déte
 
 Premier lot de supervision livré le 9 décembre 2026. **Tableau de bord →
 Suivi simulation** expose le cycle de vie des tickets soumis, leurs motifs
-et les positions corrélées. Les preuves antérieures à la soumission et le
+et les positions corrélées. La même vue affiche les signaux du Scanner de
+la session avant soumission. Le rattachement durable de ces signaux et le
 compteur d’exposition exact au moment du refus restent à instrumenter.
 [Vérification du lot](../../../codex/tasks/2026-12-09_supervision-proposals/verification.md)
+[Vérification du suivi Scanner](../../../codex/tasks/2026-12-09_scanner-supervision/verification.md)
 
 ## R11-04 — POST-MORTEM MACRO/IA CONSULTATIF (P1)
 1. Réutiliser les faits structurés et les snapshots Macro/IA historiques R10 : disponibilité réelle à la date, instrument, horizon, modèle et version de prompt, source/provenance, validité et codes d'incertitude.

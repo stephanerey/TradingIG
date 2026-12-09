@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Signaux du Scanner dans le tableau de bord — 2026-12-09
+
+**Tableau de bord → Suivi simulation** montre l’état courant des marchés
+suivis par le Scanner dès que l’application reçoit leurs données. Le motif
+explique le chargement des bougies, l’attente, un veto ou une piste
+technique. Les détails indiquent l’instrument analysé et, si elle est
+attestée, la validité. La perte du flux, l’expiration et le changement de
+session invalident la présentation courante. Le journal des tickets soumis
+reste consultable en dessous.
+[Vérification](codex/tasks/2026-12-09_scanner-supervision/verification.md)
+
 ## Positions IG DEMO dans le tableau de bord — 2026-12-09
 
 **Tableau de bord → IG DEMO** montre les positions ouvertes du compte
