@@ -178,4 +178,5 @@ def _position_row(
         knockout=position.knockout,
         status=position.status.value,
         opened_at_utc=position.opened_at_utc,
+        intent_id=position.intent_id,
     )

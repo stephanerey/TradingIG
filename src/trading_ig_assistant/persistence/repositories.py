@@ -91,6 +91,13 @@ class StreamCandleReceipt:
     received_at_utc: datetime
 
 
+@dataclass(frozen=True)
+class ProposalJournalSnapshot:
+    proposals: tuple[TradeProposalRecord, ...]
+    transitions: tuple[ProposalTransition, ...]
+    correlations: tuple[ProposalCorrelationRecord, ...]
+
+
 class MarketCandleRepository:
     """Append closed candles and expose only the latest immutable correction."""
 
@@ -600,6 +607,43 @@ class TradeProposalRepository:
                 (max(1, limit),),
             ).fetchall()
         return tuple(_trade_proposal_from_row(row) for row in rows)
+
+    def scoped_journal(
+        self,
+        *,
+        account_ref: str,
+        limit: int = 200,
+    ) -> ProposalJournalSnapshot:
+        """Read the recent proposals and their full journal from one SQLite snapshot."""
+        with self._store.connection() as connection:
+            connection.execute("BEGIN")
+            proposal_rows = connection.execute(
+                """
+                SELECT * FROM trade_proposals
+                WHERE environment = 'simulation' AND account_ref = ?
+                ORDER BY rtrim(created_at_utc, 'Z') DESC, sequence DESC LIMIT ?
+                """,
+                (account_ref, max(1, limit)),
+            ).fetchall()
+            if not proposal_rows:
+                return ProposalJournalSnapshot((), (), ())
+            proposal_ids = tuple(row["proposal_id"] for row in proposal_rows)
+            placeholders = ",".join("?" for _ in proposal_ids)
+            transition_rows = connection.execute(
+                f"SELECT * FROM proposal_transitions WHERE proposal_id IN ({placeholders}) "
+                "ORDER BY sequence",
+                proposal_ids,
+            ).fetchall()
+            correlation_rows = connection.execute(
+                f"SELECT * FROM proposal_correlations WHERE proposal_id IN ({placeholders}) "
+                "ORDER BY sequence",
+                proposal_ids,
+            ).fetchall()
+        return ProposalJournalSnapshot(
+            proposals=tuple(_trade_proposal_from_row(row) for row in proposal_rows),
+            transitions=tuple(_proposal_transition_from_row(row) for row in transition_rows),
+            correlations=tuple(_proposal_correlation_from_row(row) for row in correlation_rows),
+        )
 
     def append_correlation(self, record: ProposalCorrelationRecord) -> None:
         try:

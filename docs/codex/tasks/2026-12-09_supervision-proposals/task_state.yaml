@@ -1,0 +1,20 @@
+schema_version: 1
+task_id: "2026-12-09_supervision-proposals"
+status: verified
+objective: "Superviser les propositions et positions journalisées de la simulation locale depuis le tableau de bord V2."
+scope:
+  allowed: ["onglet Qt existant", "journal de simulation", "lecture SQLite bornée", "vérification hors ligne"]
+  excluded: ["ordre IG", "génération automatique de propositions", "migration SQLite"]
+requirements: ["SR Method 4.1", "corrélation exacte", "isolation par source et compte", "filtrage FR/EN"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/app/qt_research_read_model_controller.py"
+  - "src/trading_ig_assistant/app/qt_paper_session_controller.py"
+  - "src/trading_ig_assistant/services/research_read_model_service.py"
+verification:
+  status: pass
+  checks: ["parcours local de simulation", "isolation de comptes", "Qt Windows", "régression"]
+next_action: "Établir la source des propositions avant soumission et conserver le contexte du contrôle de risque à la décision."
+stop_reason: null

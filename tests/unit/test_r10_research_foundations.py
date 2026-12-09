@@ -11,12 +11,13 @@ from trading_ig_assistant.domain.historical_context import (
     HistoricalMarketContextRecord,
 )
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
-from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis
+from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis, opaque_ig_account_ref
 from trading_ig_assistant.domain.market_history import MarketDataIssueKind
 from trading_ig_assistant.domain.proposal_lifecycle import (
     ProposalCorrelationType,
     ProposalState,
     TradeProposalRecord,
+    proposal_scope_ref,
 )
 from trading_ig_assistant.domain.replay import ReplayMode
 from trading_ig_assistant.domain.research_experiment import (
@@ -45,6 +46,7 @@ from trading_ig_assistant.services.market_history_research_service import (
     export_dataset_csv,
 )
 from trading_ig_assistant.services.proposal_lifecycle_service import ProposalLifecycleService
+from trading_ig_assistant.services.research_read_model_service import ResearchReadModelService
 
 NOW = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
 
@@ -255,6 +257,127 @@ def test_proposal_lifecycle_covers_execution_close_and_correlations(tmp_path) ->
     with store.connection() as connection:
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             connection.execute("DELETE FROM proposal_correlations")
+
+
+def _dashboard_proposal(proposal_id: str, account_ref: str, at: datetime) -> TradeProposalRecord:
+    return TradeProposalRecord(
+        proposal_id=proposal_id,
+        created_at_utc=at,
+        environment="simulation",
+        account_ref=account_ref,
+        instrument_id="IX.D.CAC.IMF.IP",
+        strategy_id="manual-paper",
+        signal_id=f"signal:{proposal_id}",
+        expires_at_utc=at + timedelta(minutes=10),
+        provenance=("simulation:test",),
+    )
+
+
+def test_research_dashboard_limits_only_after_matching_scope(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "dashboard-scope.sqlite")
+    reader = ResearchReadModelService(store)
+    lifecycle = ProposalLifecycleService(TradeProposalRepository(store))
+    active_account = opaque_ig_account_ref("account-shared-between-environments")
+    demo_scope = proposal_scope_ref("DEMO", active_account)
+    proposals = (
+        _dashboard_proposal("demo-earlier", demo_scope, NOW),
+        _dashboard_proposal("demo-recent", demo_scope, NOW + timedelta(microseconds=1)),
+        _dashboard_proposal(
+            "live-same-reference",
+            proposal_scope_ref("live", active_account),
+            NOW + timedelta(days=1),
+        ),
+        _dashboard_proposal(
+            "demo-other-account",
+            proposal_scope_ref("demo", opaque_ig_account_ref("other-account")),
+            NOW + timedelta(days=2),
+        ),
+        _dashboard_proposal("simulation-unattributed", active_account, NOW + timedelta(days=3)),
+    )
+    for proposal in proposals:
+        lifecycle.detect(proposal)
+
+    demo = reader.dashboard(
+        environment="demo", account_id="account-shared-between-environments", max_proposals=1
+    )
+    assert tuple(row.proposal_id for row in demo.proposals) == ("demo-recent",)
+    assert tuple(row.proposal_id for row in demo.decisions) == ("demo-recent",)
+    assert demo.proposals[0].created_at_utc == NOW + timedelta(microseconds=1)
+    live = reader.dashboard(environment="live", account_id="account-shared-between-environments")
+    assert tuple(row.proposal_id for row in live.proposals) == ("live-same-reference",)
+    simulation = reader.dashboard(
+        environment="simulation", account_id="account-shared-between-environments"
+    )
+    assert tuple(row.proposal_id for row in simulation.proposals) == ("simulation-unattributed",)
+    assert not reader.dashboard(environment="demo", account_id=None).proposals
+
+
+def test_research_dashboard_preserves_order_and_attested_position_intent(tmp_path) -> None:
+    store = SQLiteStore(tmp_path / "dashboard-chronology.sqlite")
+    reader = ResearchReadModelService(store)
+    lifecycle = ProposalLifecycleService(TradeProposalRepository(store))
+    scope = proposal_scope_ref("demo", opaque_ig_account_ref("active-account"))
+    proposals = tuple(_dashboard_proposal(key, scope, NOW) for key in ("first", "second"))
+    timeline = [lifecycle.detect(proposal) for proposal in proposals]
+    for state in (
+        ProposalState.WATCHING,
+        ProposalState.QUALIFIED,
+        ProposalState.APPROVED,
+        ProposalState.SUBMITTED,
+        ProposalState.EXECUTED,
+        ProposalState.CLOSED,
+    ):
+        for proposal in proposals:
+            timeline.append(
+                lifecycle.transition(
+                    proposal.proposal_id,
+                    occurred_at_utc=NOW,
+                    to_state=state,
+                    reason_codes=(state.value,),
+                    provenance=proposal.provenance,
+                    risk_decision_id=f"risk:{proposal.proposal_id}",
+                    order_id=f"order:{proposal.proposal_id}",
+                    position_id="PAPER-POSITION-1"
+                    if state in {ProposalState.EXECUTED, ProposalState.CLOSED}
+                    else None,
+                )
+            )
+    for proposal in proposals:
+        lifecycle.correlate(
+            proposal.proposal_id,
+            occurred_at_utc=NOW,
+            entity_type=ProposalCorrelationType.POSITION,
+            entity_id="PAPER-POSITION-1",
+            provenance=proposal.provenance,
+        )
+    lifecycle.correlate(
+        "first",
+        occurred_at_utc=NOW,
+        entity_type=ProposalCorrelationType.ORDER_INTENT,
+        entity_id="order:first",
+        provenance=("simulation:test",),
+    )
+    lifecycle.correlate(
+        "second",
+        occurred_at_utc=NOW,
+        entity_type=ProposalCorrelationType.ORDER_INTENT,
+        entity_id="unrelated-intent",
+        provenance=("simulation:test",),
+    )
+
+    dashboard = reader.dashboard(environment="demo", account_id="active-account")
+    assert tuple(row.decision_id for row in dashboard.decisions) == tuple(
+        transition.transition_id for transition in reversed(timeline)
+    )
+    assert tuple(row.position_id for row in dashboard.positions) == ("PAPER-POSITION-1",) * 2
+    assert {row.proposal_id: row.order_intent_id for row in dashboard.positions} == {
+        "first": "order:first",
+        "second": None,
+    }
+    assert dashboard.decisions[0].position_id == "PAPER-POSITION-1"
+    assert dashboard.decisions[0].risk_decision_id == "risk:second"
+    assert dashboard.decisions[0].order_id == "order:second"
+    assert all(row.state == ProposalState.CLOSED for row in dashboard.proposals)
 
 
 def test_historical_context_is_point_in_time_and_expires(tmp_path) -> None:

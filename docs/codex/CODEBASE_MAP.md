@@ -33,6 +33,10 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
 - `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.
 - `app/qt_paper_session_controller.py` : propriétaire V2 de la session Paper locale, ouverture confirmée et réévaluée, sauvegarde/restauration explicites, publication dashboard/journal/santé SQLite; aucun chemin d'ordre IG.
+- `app/qt_research_read_model_controller.py`, `services/research_read_model_service.py` :
+  lectures de supervision, diagnostics et Strategy Lab en arrière-plan.
+  Les instantanés de propositions utilisent la portée du compte et les
+  transitions complètes de la fenêtre SQL sélectionnée.
 - `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, arrêt des ouvertures et réconciliation du pilote France 40 CFD en DEMO.
 - `app/projections/account*.py`, `app/projections/dashboard*.py` : snapshot REST compte IG typé fusionné aux métriques ACCOUNT temps réel attestées et au dashboard PAPER; positions et PnL réalisé restent locaux.
 - `app/projections/scanner*.py` : cinq marchés configurés toujours visibles, prix/fraîcheur, progression OHLC, scores déterministes et raisons d'indisponibilité sans donnée inventée.
@@ -77,6 +81,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
   PLAY/STOP, identité cohérente avec nom/type broker et identifiant masqué, menu de comptes stable
   pendant les ticks, puis cartes Equity/Solde/Disponible/PnL à droite avec état financier sémantique.
 - `ui/pages/dashboard_page.py`, `ui/models/position_table_model.py` : dashboard V2 read-only, KPIs Paper attestés, histogramme PnL période/devise et table Qt alimentés uniquement par projections; equity/% restent N/A sans snapshots historiques.
+- `ui/pages/simulation_monitoring_panel.py` : propositions filtrables,
+  détail des transitions et positions du journal de simulation. Les montants
+  de la session se rattachent à l’identité de l’intention et du produit.
 - `ui/pages/scanner_page.py`, `ui/models/product_table_model.py`, `ui/models/scanner_market_table_model.py` : catalogue complet en premier onglet, filtre local instantané, ajout explicite d'un produit exact aux valeurs suivies, fraîcheur et quatre vues scanner par marché de référence.
 - `ui/pages/watchlist_page.py`, `ui/pages/paper_ticket_preparation.py` : liste utilisateur initialement vide pour tout nouveau couple environnement/compte, ajout depuis le catalogue courant, retrait manuel et persistance des EPIC exacts sans transposition DEMO/LIVE. Le graphique est session-only sur le produit suivi; les signaux techniques ne sont projetés que lorsqu'un binding explicite les relie au Scanner et sont filtrés sur ce produit exact. La fiche de preuves et le brouillon de simulation restent évalués par le TicketBuilder/RiskEngine existant; après confirmation explicite par défaut à Non, seule une position locale peut être ouverte et aucune commande broker n'est exposée.
 - `ui/pages/positions_page.py`, `ui/pages/history_page.py` : positions et historique d’ordres IG DEMO en lecture seule, alimentés par le contrôleur du ticket manuel, et positions PAPER dans Simulation. L’historique Paper conserve son journal filtrable, son PnL et ses statistiques par devise.

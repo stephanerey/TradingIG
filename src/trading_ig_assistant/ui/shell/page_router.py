@@ -104,6 +104,8 @@ class PageRouter(QtCore.QObject):
                     dashboard.set_snapshot(self._dashboard_snapshot)
                 if self._optimization_snapshot is not None:
                     dashboard.set_optimization(self._optimization_snapshot)
+                if self._paper_history_snapshot is not None:
+                    dashboard.set_paper_history(self._paper_history_snapshot)
                 if self._research_dashboard_snapshot is not None:
                     dashboard.set_research_snapshot(self._research_dashboard_snapshot)
                 page = dashboard
@@ -313,7 +315,7 @@ class PageRouter(QtCore.QObject):
         if isinstance(history, HistoryPage):
             history.set_research(snapshots)
 
-    def set_research_dashboard_snapshot(self, snapshot: ResearchDashboardVM) -> None:
+    def set_research_dashboard_snapshot(self, snapshot: ResearchDashboardVM | None) -> None:
         self._research_dashboard_snapshot = snapshot
         page = self._pages.get("dashboard")
         if isinstance(page, DashboardPage):
@@ -324,6 +326,9 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("history")
         if isinstance(page, HistoryPage):
             page.set_paper_history(snapshot)
+        dashboard = self._pages.get("dashboard")
+        if isinstance(dashboard, DashboardPage):
+            dashboard.set_paper_history(snapshot)
 
     def set_macro_snapshot(self, snapshot: MacroVM) -> None:
         self._macro_snapshot = snapshot

@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Suivi des propositions de simulation — 2026-12-09
+
+**Tableau de bord → Suivi simulation** affiche les propositions journalisées,
+les positions locales corrélées et les transitions de la ligne sélectionnée.
+Les filtres portent sur l’état, le produit, la stratégie et la période. La
+lecture est isolée par environnement et compte et se met à jour après une
+soumission ou une clôture dans la simulation. Les prix et résultats dépendent
+des preuves de la session locale. Les signaux avant soumission restent dans
+le Scanner et les contrôles du ticket.
+[Vérification](codex/tasks/2026-12-09_supervision-proposals/verification.md)
+
 ## Post-mortem du replay — 2026-12-09
 
 `replay-economics --example --post-mortem` relie les décisions des trois

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import UTC, datetime
 
 from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
@@ -10,6 +11,11 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
     ResearchExperimentVM,
 )
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+from trading_ig_assistant.domain.proposal_lifecycle import (
+    ProposalCorrelationRecord,
+    ProposalTransition,
+    proposal_scope_ref,
+)
 from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
     MarketDataEventRepository,
@@ -81,23 +87,23 @@ class ResearchReadModelService:
         generated_at_utc: datetime | None = None,
         max_proposals: int = 200,
     ) -> ResearchDashboardVM:
+        generated = generated_at_utc or datetime.now(UTC)
+        if account_id is None or not account_id.strip():
+            return ResearchDashboardVM(generated, (), (), ())
         account_ref = opaque_ig_account_ref(account_id)
-        proposals = tuple(
-            proposal
-            for proposal in self._proposals.proposals(limit=max_proposals)
-            if proposal.environment == environment and proposal.account_ref == account_ref
-        )
-        transitions = {
-            proposal.proposal_id: self._proposals.transitions(proposal.proposal_id)
-            for proposal in proposals
-        }
-        correlations = {
-            proposal.proposal_id: self._proposals.correlations(proposal.proposal_id)
-            for proposal in proposals
-        }
+        if environment != "simulation":
+            account_ref = proposal_scope_ref(environment, account_ref)
+        journal = self._proposals.scoped_journal(account_ref=account_ref, limit=max_proposals)
+        transitions: dict[str, list[ProposalTransition]] = defaultdict(list)
+        for transition in journal.transitions:
+            transitions[transition.proposal_id].append(transition)
+        correlations: dict[str, list[ProposalCorrelationRecord]] = defaultdict(list)
+        for correlation in journal.correlations:
+            correlations[correlation.proposal_id].append(correlation)
         return project_research_dashboard(
-            generated_at_utc=generated_at_utc or datetime.now(UTC),
-            proposals=proposals,
-            transitions=transitions,
-            correlations=correlations,
+            generated_at_utc=generated,
+            proposals=journal.proposals,
+            transitions={key: tuple(value) for key, value in transitions.items()},
+            correlations={key: tuple(value) for key, value in correlations.items()},
+            ordered_transitions=journal.transitions,
         )

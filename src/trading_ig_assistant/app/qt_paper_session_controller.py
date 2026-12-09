@@ -32,6 +32,7 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
     ProposalCorrelationType,
     ProposalState,
     TradeProposalRecord,
+    proposal_scope_ref,
 )
 from trading_ig_assistant.persistence.paper_session_codec import (
     decode_paper_session_state,
@@ -78,6 +79,7 @@ class PaperSessionController(QtCore.QObject):
     restore_confirmation_required = QtCore.pyqtSignal()
     close_confirmation_required = QtCore.pyqtSignal(str)
     submission_completed = QtCore.pyqtSignal(object)
+    lifecycle_changed = QtCore.pyqtSignal()
     state_changed = QtCore.pyqtSignal(bool)
 
     def __init__(
@@ -355,20 +357,22 @@ class PaperSessionController(QtCore.QObject):
             if intent.signal_id and ":" in intent.signal_id
             else "manual-paper"
         )
-        proposal = TradeProposalRecord(
-            proposal_id=proposal_id,
-            created_at_utc=record.submitted_at_utc,
-            environment=evidence.identity.environment.lower(),
-            account_ref=evidence.identity.account_ref,
-            instrument_id=intent.product_id,
-            strategy_id=strategy_id,
-            signal_id=intent.signal_id or intent.intent_id,
-            expires_at_utc=intent.expires_at_utc,
-            provenance=provenance,
-        )
         decision = record.outcome.risk_decision
         decision_id = _risk_decision_id(intent.intent_id, decision.status.value)
         try:
+            proposal = TradeProposalRecord(
+                proposal_id=proposal_id,
+                created_at_utc=record.submitted_at_utc,
+                environment="simulation",
+                account_ref=proposal_scope_ref(
+                    evidence.identity.environment, evidence.identity.account_ref
+                ),
+                instrument_id=intent.product_id,
+                strategy_id=strategy_id,
+                signal_id=intent.signal_id or intent.intent_id,
+                expires_at_utc=intent.expires_at_utc,
+                provenance=provenance,
+            )
             lifecycle = self._proposal_lifecycle()
             lifecycle.ensure_detected(proposal)
             lifecycle.correlate(
@@ -429,17 +433,22 @@ class PaperSessionController(QtCore.QObject):
                 provenance=provenance,
             )
             execution = record.outcome.execution_result
-            if execution.status is not ExecutionStatus.CONFIRMED:
+            if execution.status is not ExecutionStatus.CONFIRMED or not execution.broker_reference:
+                reason = (
+                    "SIMULATED_POSITION_UNATTESTED"
+                    if execution.status is ExecutionStatus.CONFIRMED
+                    else execution.message or execution.status.value
+                )
                 lifecycle.ensure_transition(
                     proposal_id,
                     occurred_at_utc=record.submitted_at_utc,
                     to_state=ProposalState.FAILED,
-                    reason_codes=(execution.message or execution.status.value,),
+                    reason_codes=(reason,),
                     provenance=provenance,
                     order_id=intent.intent_id,
                 )
                 return
-            position_id = execution.broker_reference or intent.intent_id
+            position_id = execution.broker_reference
             lifecycle.ensure_transition(
                 proposal_id,
                 occurred_at_utc=record.submitted_at_utc,
@@ -462,6 +471,8 @@ class PaperSessionController(QtCore.QObject):
                 )
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             LOGGER.error("Local simulation lifecycle projection failed: %s", exc)
+        finally:
+            self.lifecycle_changed.emit()
 
     def _record_closed_position_lifecycle(
         self,
@@ -493,6 +504,8 @@ class PaperSessionController(QtCore.QObject):
             )
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             LOGGER.error("Local simulation close lifecycle projection failed: %s", exc)
+        finally:
+            self.lifecycle_changed.emit()
 
     def _publish_health(self) -> None:
         now = self._now_provider()

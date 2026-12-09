@@ -15,6 +15,8 @@ class ProposalWatchVM:
     updated_at_utc: datetime
     expires_at_utc: datetime
     reason_codes: tuple[str, ...]
+    created_at_utc: datetime | None = None
+    signal_id: str | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -29,6 +31,8 @@ class ProposalWatchVM:
             raise ValueError("proposal dashboard identity is required")
         _require_utc(self.updated_at_utc)
         _require_utc(self.expires_at_utc)
+        if self.created_at_utc is not None:
+            _require_utc(self.created_at_utc)
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,7 @@ class PositionReviewVM:
     instrument_id: str
     state: str
     observed_at_utc: datetime
+    order_intent_id: str | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -60,12 +65,12 @@ class RecentDecisionVM:
     decision: str
     occurred_at_utc: datetime
     reason_codes: tuple[str, ...]
+    risk_decision_id: str | None = None
+    order_id: str | None = None
+    position_id: str | None = None
 
     def __post_init__(self) -> None:
-        if not all(
-            value.strip()
-            for value in (self.decision_id, self.proposal_id, self.decision)
-        ):
+        if not all(value.strip() for value in (self.decision_id, self.proposal_id, self.decision)):
             raise ValueError("decision dashboard identity is required")
         _require_utc(self.occurred_at_utc)
 

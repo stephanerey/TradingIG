@@ -51,6 +51,7 @@ from trading_ig_assistant.app.qt_market_stream_controller import (
 )
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
+from trading_ig_assistant.app.qt_research_read_model_controller import ResearchReadModelController
 from trading_ig_assistant.app.qt_runtime_bridge import RuntimeQtBridge
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
@@ -141,7 +142,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._manual_demo_controller = manual_demo_controller
         self._api_credentials_controller = api_credentials_controller
         self._ig_profiles_controller = ig_profiles_controller
-        self._research_read_model_service = research_read_model_service
+        self._research_reads = (
+            ResearchReadModelController(research_read_model_service, self)
+            if research_read_model_service is not None
+            else None
+        )
         self._quote_candle_fallback_service = QuoteCandleFallbackService()
         self._watchlist_environment = self._config.environment
         self._watchlist_account_id = self._initial_watchlist_account_id()
@@ -159,6 +164,13 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         self.resize(1280, 820)
         self._build_layout()
+        if self._research_reads is not None:
+            self._research_reads.dashboard_changed.connect(
+                self.router.set_research_dashboard_snapshot
+            )
+            self._research_reads.data_quality_changed.connect(self.router.set_data_quality_snapshot)
+            self._research_reads.strategy_lab_changed.connect(self.router.set_research_snapshot)
+            self._research_reads.ready_to_close.connect(self.close)
         self.router.followed_product_epics_changed.connect(
             self._on_followed_product_epics_changed
         )
@@ -187,37 +199,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_macro_snapshot(macro_snapshot)
         self.macro_bar.set_snapshot(macro_snapshot)
         self.router.set_optimization_snapshot(self._facade.read_optimization())
-        self._research_refresh_timer = QtCore.QTimer(self)
-        self._research_refresh_timer.setInterval(30_000)
-        self._research_refresh_timer.timeout.connect(self._refresh_research_read_models)
-        if self._research_read_model_service is not None:
-            self._research_refresh_timer.start()
-            self._refresh_research_read_models()
         self.retranslate_ui()
-
-    @QtCore.pyqtSlot()
-    def _refresh_research_read_models(self) -> None:
-        service = self._research_read_model_service
-        if service is None:
-            return
-        try:
-            environment = self._watchlist_environment.value
-            account_id = self._watchlist_account_id
-            self.router.set_data_quality_snapshot(
-                service.data_quality(
-                    environment=environment,
-                    account_id=account_id,
-                )
-            )
-            self.router.set_research_snapshot(service.strategy_lab())
-            self.router.set_research_dashboard_snapshot(
-                service.dashboard(
-                    environment=environment,
-                    account_id=account_id,
-                )
-            )
-        except (OSError, RuntimeError, ValueError) as exc:
-            LOGGER.warning("R10 read models could not be refreshed: %s", exc)
 
     def _bind_connection_controller(self) -> None:
         controller = self._connection_controller
@@ -309,6 +291,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         controller.error.connect(self._on_paper_message)
         controller.submission_completed.connect(self.router.show_paper_submission_result)
         controller.state_changed.connect(lambda _has_state: self._sync_paper_stream_scope())
+        if self._research_reads is not None:
+            controller.lifecycle_changed.connect(self._research_reads.refresh_dashboard)
         controller.restore_confirmation_required.connect(self._confirm_paper_restore)
         controller.close_confirmation_required.connect(self._confirm_paper_close)
         self._sync_paper_stream_scope()
@@ -556,8 +540,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_followed_product_epics(epics)
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(epics)
-        if self._research_read_model_service is not None:
-            self._refresh_research_read_models()
+        if self._research_reads is not None:
+            self._research_reads.set_scope(normalized_environment.value, account_id)
 
     def _initial_watchlist_account_id(self) -> str | None:
         profile = self._config.connection_profiles.get(self._config.environment)
@@ -728,6 +712,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._research_reads is not None and not self._research_reads.close():
+            event.ignore()
+            return
         if self._market_watch_controller is not None and not self._market_watch_controller.close():
             self.statusBar().showMessage(self.language.text("connection.closing"), 0)
             event.ignore()

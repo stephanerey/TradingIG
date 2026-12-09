@@ -99,6 +99,12 @@ Utiliser des QAbstractTableModel, des mises à jour incrémentales et des vues c
 
 ACCEPTATION R11-03 : la même proposition est visible successivement comme détectée, refusée au plafond 2/2 ou exécutée Paper, sans doublon ; la position et le motif sont corrélés avec son identifiant. La GUI affiche explicitement SIMULATION et aucun bouton ne soumet d'ordre IG réel.
 
+Premier lot de supervision livré le 9 décembre 2026. **Tableau de bord →
+Suivi simulation** expose le cycle de vie des tickets soumis, leurs motifs
+et les positions corrélées. Les preuves antérieures à la soumission et le
+compteur d’exposition exact au moment du refus restent à instrumenter.
+[Vérification du lot](../../../codex/tasks/2026-12-09_supervision-proposals/verification.md)
+
 ## R11-04 — POST-MORTEM MACRO/IA CONSULTATIF (P1)
 1. Réutiliser les faits structurés et les snapshots Macro/IA historiques R10 : disponibilité réelle à la date, instrument, horizon, modèle et version de prompt, source/provenance, validité et codes d'incertitude.
 2. Exposer des expériences sur les MÊMES données, fenêtres, stratégie, hypothèses de fill et coûts : TECHNICAL_ONLY versus MACRO_GUARDED. Conserver les cas où le contexte historique est absent comme UNKNOWN/WAIT ; ne jamais reconstruire a posteriori une opinion IA disponible « à l'époque ».

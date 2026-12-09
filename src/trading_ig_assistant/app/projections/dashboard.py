@@ -29,6 +29,7 @@ class PositionRowVM:
     knockout: Decimal | None
     status: str
     opened_at_utc: datetime
+    intent_id: str | None = None
 
     def __post_init__(self) -> None:
         required = (

@@ -24,6 +24,7 @@ from trading_ig_assistant.domain.market_history import (
 from trading_ig_assistant.domain.proposal_lifecycle import (
     ProposalCorrelationRecord,
     ProposalCorrelationType,
+    ProposalState,
     ProposalTransition,
     TradeProposalRecord,
 )
@@ -119,10 +120,10 @@ def project_research_dashboard(
     proposals: Sequence[TradeProposalRecord],
     transitions: Mapping[str, tuple[ProposalTransition, ...]],
     correlations: Mapping[str, tuple[ProposalCorrelationRecord, ...]],
+    ordered_transitions: Sequence[ProposalTransition] | None = None,
 ) -> ResearchDashboardVM:
     proposal_rows: list[ProposalWatchVM] = []
     position_rows: list[PositionReviewVM] = []
-    decision_rows: list[RecentDecisionVM] = []
     by_id = {proposal.proposal_id: proposal for proposal in proposals}
     for proposal in proposals:
         history = transitions.get(proposal.proposal_id, ())
@@ -138,45 +139,69 @@ def project_research_dashboard(
                 updated_at_utc=latest.occurred_at_utc,
                 expires_at_utc=proposal.expires_at_utc,
                 reason_codes=latest.reason_codes,
+                created_at_utc=proposal.created_at_utc,
+                signal_id=proposal.signal_id,
             )
-        )
-        decision_rows.extend(
-            RecentDecisionVM(
-                decision_id=transition.transition_id,
-                proposal_id=proposal.proposal_id,
-                decision=transition.to_state.value,
-                occurred_at_utc=transition.occurred_at_utc,
-                reason_codes=transition.reason_codes,
-            )
-            for transition in history[-5:]
         )
     for proposal_id, records in correlations.items():
         proposal = by_id.get(proposal_id)
         if proposal is None:
             continue
-        latest_state = (
-            transitions[proposal_id][-1].to_state.value
-            if transitions.get(proposal_id)
-            else "unknown"
-        )
-        position_rows.extend(
-            PositionReviewVM(
-                position_id=record.entity_id,
-                proposal_id=proposal_id,
-                instrument_id=proposal.instrument_id,
-                state=latest_state,
-                observed_at_utc=record.occurred_at_utc,
-            )
+        history = transitions.get(proposal_id, ())
+        latest_state = history[-1].to_state.value if history else "unknown"
+        order_intents = {
+            record.entity_id
             for record in records
-            if record.entity_type is ProposalCorrelationType.POSITION
+            if record.entity_type is ProposalCorrelationType.ORDER_INTENT
+        }
+        executed_intents = {
+            transition.position_id: transition.order_id
+            for transition in history
+            if transition.to_state is ProposalState.EXECUTED
+            and transition.order_id in order_intents
+        }
+        seen_position_ids: set[str] = set()
+        for record in records:
+            if (
+                record.entity_type is not ProposalCorrelationType.POSITION
+                or record.entity_id in seen_position_ids
+            ):
+                continue
+            seen_position_ids.add(record.entity_id)
+            position_rows.append(
+                PositionReviewVM(
+                    position_id=record.entity_id,
+                    proposal_id=proposal_id,
+                    instrument_id=proposal.instrument_id,
+                    state=latest_state,
+                    observed_at_utc=record.occurred_at_utc,
+                    order_intent_id=executed_intents.get(record.entity_id),
+                )
+            )
+
+    if ordered_transitions is None:
+        ordered_transitions = tuple(
+            transition
+            for proposal in proposals
+            for transition in transitions.get(proposal.proposal_id, ())
         )
+    decision_rows = tuple(
+        RecentDecisionVM(
+            decision_id=transition.transition_id,
+            proposal_id=transition.proposal_id,
+            decision=transition.to_state.value,
+            occurred_at_utc=transition.occurred_at_utc,
+            reason_codes=transition.reason_codes,
+            risk_decision_id=transition.risk_decision_id,
+            order_id=transition.order_id,
+            position_id=transition.position_id,
+        )
+        for transition in reversed(ordered_transitions)
+        if transition.proposal_id in by_id
+    )
     return ResearchDashboardVM(
         generated_at_utc=generated_at_utc,
         proposals=tuple(sorted(proposal_rows, key=lambda row: row.updated_at_utc, reverse=True)),
-        positions=tuple(
-            sorted(position_rows, key=lambda row: row.observed_at_utc, reverse=True)
-        ),
-        decisions=tuple(
-            sorted(decision_rows, key=lambda row: row.occurred_at_utc, reverse=True)[:50]
-        ),
+        positions=tuple(sorted(position_rows, key=lambda row: row.observed_at_utc, reverse=True)),
+        decisions=tuple(sorted(decision_rows, key=lambda row: row.occurred_at_utc, reverse=True)),
     )

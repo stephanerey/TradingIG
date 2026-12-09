@@ -153,6 +153,16 @@ class ProposalCorrelationRecord:
             raise ValueError("Proposal correlation requires provenance.")
 
 
+def proposal_scope_ref(environment: str, opaque_account_ref: str) -> str:
+    """Store IG price provenance in the account scope of a local simulation proposal."""
+    normalized_environment = environment.lower()
+    if normalized_environment not in {"demo", "live"} or not opaque_account_ref.strip():
+        raise ValueError(
+            "Proposal scope requires an IG environment and an opaque account reference."
+        )
+    return f"{normalized_environment}:{opaque_account_ref}"
+
+
 def validate_proposal_transition(
     from_state: ProposalState | None,
     to_state: ProposalState,
