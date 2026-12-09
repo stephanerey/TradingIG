@@ -9,6 +9,7 @@ from PyQt5 import QtCore
 from trading_ig_assistant.app.projections.common import Amount, Availability
 from trading_ig_assistant.app.projections.dashboard import PositionRowVM
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.utils.money import format_money
 
 
 class PositionTableModel(QtCore.QAbstractTableModel):
@@ -90,19 +91,20 @@ class PositionTableModel(QtCore.QAbstractTableModel):
         if role != QtCore.Qt.DisplayRole:
             return None
         if isinstance(value, Amount):
-            return _amount(value)
+            return _amount(value, monetary=field == "net_pnl")
         if isinstance(value, Decimal):
             return _decimal(value)
         return str(value).upper() if field in {"direction", "status"} else str(value)
 
 
-def _amount(amount: Amount) -> str:
+def _amount(amount: Amount, *, monetary: bool) -> str:
     if amount.value is None:
         if amount.provenance.availability is Availability.STALE:
             return "N/A · stale"
         return "N/A"
     marker = "~" if amount.estimate else ""
-    return f"{marker}{_decimal(amount.value)} {amount.currency.upper()}"
+    value = format_money(amount.value) if monetary else _decimal(amount.value)
+    return f"{marker}{value} {amount.currency.upper()}"
 
 
 def _decimal(value: Decimal) -> str:

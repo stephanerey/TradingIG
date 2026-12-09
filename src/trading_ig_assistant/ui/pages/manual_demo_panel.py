@@ -14,6 +14,7 @@ from trading_ig_assistant.app.qt_manual_demo_controller import (
 )
 from trading_ig_assistant.services.manual_demo_execution import preview_pilot_cfd_amount
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.utils.money import format_money
 
 
 class ManualDemoPositionsTable(QtWidgets.QTableWidget):
@@ -255,6 +256,7 @@ class ManualDemoPanel(QtWidgets.QWidget):
 
     def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
         text = self._language.text
+        decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
         lines = [
             text(f"manual_demo.confirm.{ticket.action}"),
             text("manual_demo.confirm.account").format(account=ticket.account_ref),
@@ -271,12 +273,17 @@ class ManualDemoPanel(QtWidgets.QWidget):
             ("limit_distance", ticket.limit_distance),
             ("previous_stop", ticket.previous_stop_level),
             ("stop_level", ticket.stop_level),
+        ):
+            if value is not None:
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
+        for field, amount in (
             ("loss", ticket.estimated_loss),
             ("gain", ticket.estimated_target_gain),
             ("budget", ticket.budget),
         ):
-            if value is not None:
-                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
+            if amount is not None:
+                value = format_money(amount, decimal_point=decimal_point)
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=value))
         if ticket.action == "open":
             lines.append(text("manual_demo.confirm.slippage"))
         self.present_confirmation(ticket.ticket_id, "\n".join(lines))
@@ -416,8 +423,9 @@ class ManualDemoPanel(QtWidgets.QWidget):
             (self.limit_distance, self.limit_estimate, "limit", 1),
         ):
             amount = preview_pilot_cfd_amount(size, field.text()) if eligible else None
-            value = "—" if amount is None else f"{sign * amount:+.2f} EUR".replace(
-                ".", decimal_point
+            value = (
+                "—" if amount is None
+                else f"{format_money(sign * amount, decimal_point=decimal_point, signed=True)} EUR"
             )
             estimate.setText(self._language.text(f"manual_demo.{kind}_estimate").format(value=value))
 

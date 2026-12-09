@@ -90,6 +90,7 @@ def test_cli_example_works_offline_on_windows_console_and_is_reproducible(monkey
     assert "Données fictives" in first
     assert "Partition chronologique de test : 92 bougies" in first
     assert "SHA-256" in first
+    assert "10000.00 EUR de capital" in first
     assert "Technique + calendrier + actualité" in first
     rows = [line for line in first.splitlines() if line.startswith("Technique") and " | " in line]
     assert len(rows) == 3
@@ -228,6 +229,7 @@ def test_cli_capacity_example_reports_cap_refusals_offline(tmp_path, monkeypatch
     assert main_module.main(["replay-economics", "--capacity-example"]) == 0
     captured = capsys.readouterr()
     assert "Portefeuille en simulation locale · Données fictives" in captured.out
+    assert "Capital initial 10000.00 EUR" in captured.out
     rows = [line for line in captured.out.splitlines() if line[:3] in {"1 |", "2 |", "3 |"}]
     assert len(rows) == 3
     cap_two = captured.out.split("\n2 | ", 1)[1].split("\n3 | ", 1)[0]

@@ -13,6 +13,7 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+from trading_ig_assistant.utils.money import format_money
 
 
 class DiagnosticsPage(QtWidgets.QWidget):
@@ -196,7 +197,8 @@ class DiagnosticsPage(QtWidgets.QWidget):
                     if snapshot.profit_factor is not None
                     else "N/A"
                 ),
-                f"{snapshot.max_drawdown} · {', '.join(snapshot.uncertainty_codes) or 'aucune'}",
+                f"{format_money(snapshot.max_drawdown)} · "
+                f"{', '.join(snapshot.uncertainty_codes) or 'aucune'}",
             )
             for column, value in enumerate(values):
                 self.research_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))

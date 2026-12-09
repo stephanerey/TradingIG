@@ -29,11 +29,13 @@ from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
 from trading_ig_assistant.domain.proposal_lifecycle import (
+    SCANNER_PROPOSAL_ORIGIN,
     ProposalCorrelationType,
     ProposalState,
     TradeProposalRecord,
     proposal_scope_ref,
 )
+from trading_ig_assistant.domain.proposal_risk_audit import risk_audit_provenance
 from trading_ig_assistant.persistence.paper_session_codec import (
     decode_paper_session_state,
     encode_paper_session_state,
@@ -352,13 +354,20 @@ class PaperSessionController(QtCore.QObject):
             f"price-source:{evidence.source}",
             "execution:local-simulation-only",
         )
-        strategy_id = (
+        scanner_strategy_id = record.submission.scanner_strategy_id
+        if scanner_strategy_id is not None:
+            provenance = (*provenance, SCANNER_PROPOSAL_ORIGIN)
+        strategy_id = scanner_strategy_id or (
             intent.signal_id.split(":", 1)[0]
             if intent.signal_id and ":" in intent.signal_id
             else "manual-paper"
         )
         decision = record.outcome.risk_decision
         decision_id = _risk_decision_id(intent.intent_id, decision.status.value)
+        decision_provenance = (
+            *provenance,
+            *risk_audit_provenance(decision, record.submission.risk_snapshot.reference_currency),
+        )
         try:
             proposal = TradeProposalRecord(
                 proposal_id=proposal_id,
@@ -396,7 +405,7 @@ class PaperSessionController(QtCore.QObject):
                     to_state=ProposalState.BLOCKED,
                     reason_codes=tuple(reason.value for reason in decision.reasons)
                     or ("RISK_REJECTED",),
-                    provenance=provenance,
+                    provenance=decision_provenance,
                     risk_decision_id=decision_id,
                 )
                 return
@@ -405,7 +414,7 @@ class PaperSessionController(QtCore.QObject):
                 occurred_at_utc=record.submitted_at_utc,
                 to_state=ProposalState.QUALIFIED,
                 reason_codes=("RISK_INPUTS_ATTESTED",),
-                provenance=provenance,
+                provenance=decision_provenance,
                 risk_decision_id=decision_id,
             )
             lifecycle.ensure_transition(

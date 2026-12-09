@@ -13,6 +13,7 @@ from trading_ig_assistant.domain.risk import (
     RiskAction,
     RiskDecision,
     RiskDecisionStatus,
+    RiskExposureFacts,
     RiskLimits,
     RiskRejectionReason,
     RiskRequest,
@@ -164,7 +165,8 @@ class RiskEngine:
                 reasons.append(RiskRejectionReason.KO_LOSS_LIMIT)
 
         active = (*snapshot.open_exposures, *self._reservations.values())
-        if len(active) >= settings.limits.max_open_global:
+        global_count = len(active)
+        if global_count >= settings.limits.max_open_global:
             reasons.append(RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT)
         underlying_count = sum(
             exposure.underlying_id == request.underlying_id for exposure in active
@@ -172,17 +174,20 @@ class RiskEngine:
         if underlying_count >= settings.limits.max_open_per_underlying:
             reasons.append(RiskRejectionReason.UNDERLYING_EXPOSURE_LIMIT)
 
-        if reasons:
-            return RiskDecision(
-                status=RiskDecisionStatus.REJECTED,
-                reasons=tuple(reasons),
-                budget_reference=budget_reference,
-                estimated_loss_reference=estimated_loss_reference,
+        exposure = None
+        if snapshot.exposure_complete:
+            exposure = RiskExposureFacts(
+                global_used=global_count,
+                global_limit=settings.limits.max_open_global,
+                underlying_used=underlying_count,
+                underlying_limit=settings.limits.max_open_per_underlying,
             )
         return RiskDecision(
-            status=RiskDecisionStatus.APPROVED,
+            status=RiskDecisionStatus.REJECTED if reasons else RiskDecisionStatus.APPROVED,
+            reasons=tuple(reasons),
             budget_reference=budget_reference,
             estimated_loss_reference=estimated_loss_reference,
+            exposure=exposure,
         )
 
 

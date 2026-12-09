@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus, OrderDirection
 from trading_ig_assistant.domain.market_data import (
     QUOTE_FRESHNESS_SECONDS,
@@ -32,6 +33,7 @@ from trading_ig_assistant.services.paper_session import (
 )
 from trading_ig_assistant.services.risk_engine import RiskEngine, resolve_risk_settings
 from trading_ig_assistant.services.ticket_builder import TicketBuilder, TicketValidationError
+from trading_ig_assistant.utils.money import format_money
 
 DEFAULT_STOP_DISTANCE = 4.0
 DEFAULT_TARGET_DISTANCE = 12.0
@@ -62,6 +64,10 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self._expected_price_environment: str | None = None
         self._expected_price_account_ref: str | None = None
         self._open_exposures: tuple[ExposureState, ...] = ()
+        self._scanner_signal: ScannerSignalVM | None = None
+        self._fresh_scanner_candidate: Callable[[], ScannerSignalVM | None] | None = None
+        self._scanner_intent: str | None = None
+        self._manual_fields: tuple[int, bool, float, float] | None = None
         self.last_ticket: TicketDraft | None = None
         self.last_submission: PaperTicketSubmission | None = None
         self.last_decision: RiskDecision | None = None
@@ -229,6 +235,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
 
     def set_product(self, product: TradableProduct | None) -> None:
         if product is None:
+            self.clear_scanner_signal()
             self._product = None
             self._quote = None
             self._quote_received_at_utc = None
@@ -240,6 +247,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             return
         product_changed = self._product is None or self._product.epic != product.epic
         if product_changed:
+            self.clear_scanner_signal()
             self._quote = None
             self._quote_received_at_utc = None
             self._price_evidence = None
@@ -280,6 +288,47 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             return
         self._open_exposures = exposures
         self._invalidate_evaluation()
+
+    def use_scanner_signal(
+        self,
+        signal: ScannerSignalVM,
+        current_candidate: Callable[[], ScannerSignalVM | None],
+    ) -> None:
+        self.clear_scanner_signal()
+        assert signal.invalidation is not None and signal.target is not None
+        self._manual_fields = (
+            self.direction.currentIndex(), self.relative_levels.isChecked(),
+            self.stop.value(), self.target.value(),
+        )
+        self._scanner_signal = signal
+        self._fresh_scanner_candidate = current_candidate
+        self._scanner_intent = f"paper-ui-{uuid4().hex}"
+        self.direction.setCurrentIndex(self.direction.findData(OrderDirection(signal.side.upper())))
+        self.absolute_levels.setChecked(True)
+        self.stop.setValue(float(signal.invalidation))
+        self.target.setValue(float(signal.target))
+        self._enable_scanner_fields(False)
+
+    def clear_scanner_signal(self) -> None:
+        self._scanner_signal = None
+        self._fresh_scanner_candidate = None
+        self._scanner_intent = None
+        if self._manual_fields is not None:
+            direction, relative, stop, target = self._manual_fields
+            self._manual_fields = None
+            self.direction.setCurrentIndex(direction)
+            mode = self.relative_levels if relative else self.absolute_levels
+            mode.setChecked(True)
+            self.stop.setValue(stop)
+            self.target.setValue(target)
+            self._enable_scanner_fields(True)
+            self._invalidate_evaluation()
+
+    def _enable_scanner_fields(self, enabled: bool) -> None:
+        for field in (
+            self.direction, self.relative_levels, self.absolute_levels, self.stop, self.target
+        ):
+            field.setEnabled(enabled)
 
     def set_chart_source(self, product: TradableProduct | None) -> None:
         self._chart_source = product
@@ -360,7 +409,11 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         try:
             submission, decision, extra_rejections, ui_warnings = self._build_and_evaluate()
         except (TicketValidationError, ValueError) as exc:
-            self.summary.setPlainText(f"REFUSÉ — {exc}\n\nAucune exécution n'a été tentée.")
+            origin = (
+                f"Signal du Scanner · {self._scanner_signal.signal_id}\n"
+                if self._scanner_signal is not None else ""
+            )
+            self.summary.setPlainText(f"{origin}REFUSÉ — {exc}\n\nAucune exécution n'a été tentée.")
             return
 
         ticket = submission.ticket
@@ -373,7 +426,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self.execute_button.setEnabled(self._allow_execution and self.last_outcome_approved)
         status = "APPROUVÉ POUR SIMULATION UNIQUEMENT" if self.last_outcome_approved else "REFUSÉ"
         estimated_gain = (
-            _format_decimal(ticket.estimated_gain)
+            format_money(ticket.estimated_gain)
             if ticket.estimated_gain is not None
             else "inconnu"
         )
@@ -383,12 +436,12 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             else "inconnu"
         )
         budget = (
-            _format_decimal(decision.budget_reference)
+            format_money(decision.budget_reference)
             if decision.budget_reference is not None
             else "inconnu"
         )
         loss_reference = (
-            _format_decimal(decision.estimated_loss_reference)
+            format_money(decision.estimated_loss_reference)
             if decision.estimated_loss_reference is not None
             else "inconnu"
         )
@@ -410,19 +463,29 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             f"Stop résolu: {_format_optional_decimal(ticket.intent.requested_stop)}",
             f"Objectif résolu: {_format_optional_decimal(ticket.intent.requested_target)}",
             f"KO absolu: {_format_optional_decimal(ticket.intent.requested_ko)}",
-            f"Perte ticket estimée: {_format_decimal(ticket.estimated_loss)}",
+            f"Perte ticket estimée: {format_money(ticket.estimated_loss)}",
             f"Perte risque en EUR: {loss_reference}",
             f"Budget risque en EUR: {budget}",
             f"Gain net potentiel estimé: {estimated_gain}",
             f"R/R estimé: {ratio}",
-            f"Frais estimés: {_format_decimal(ticket.fee_estimate)}",
-            f"Spread estimé: {_format_decimal(ticket.spread_cost)}",
-            f"Slippage estimé: {_format_decimal(ticket.slippage_estimate)}",
+            f"Frais estimés: {format_money(ticket.fee_estimate)}",
+            f"Spread estimé: {format_money(ticket.spread_cost)}",
+            f"Glissement estimé: {format_money(ticket.slippage_estimate)}",
             f"Rejets: {', '.join(rejection_codes) if rejection_codes else 'aucun'}",
             f"Avertissements: {', '.join(warnings)}",
             "",
             "Aucune exécution n'a été tentée. Cette proposition ne prouve aucune capacité IG.",
         ]
+        if self._scanner_signal is not None:
+            signal = self._scanner_signal
+            lines[2:2] = [
+                f"Signal du Scanner · {signal.strategy_id} · {signal.signal_id}",
+                f"Zone d’entrée {signal.entry_low} à {signal.entry_high} · "
+                f"Valide jusqu’au {signal.valid_until_utc:%H:%M:%S} UTC",
+            ]
+        if decision.exposure is not None:
+            facts = decision.exposure
+            lines.insert(-2, f"Positions au contrôle {facts.global_used}/{facts.global_limit}")
         self.summary.setPlainText("\n".join(lines))
 
     @QtCore.pyqtSlot()
@@ -524,9 +587,18 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         entry_price = self._preview_entry_price(direction, assumptions)
         if entry_price is None:
             raise ValueError("aucun prix d'entrée simulé disponible")
+        signal = self._scanner_signal
         stop, target = self._resolved_stop_target(direction, entry_price)
+        if signal is not None:
+            if now >= signal.valid_until_utc:
+                raise ValueError("le signal du Scanner a expiré")
+            if self._fresh_scanner_candidate is None or self._fresh_scanner_candidate() != signal:
+                raise ValueError("la décision du Scanner a changé depuis la préparation")
+            if signal.product_epic != product.epic or signal.side != direction.value.lower():
+                raise ValueError("le signal ne correspond plus au produit ou au sens du ticket")
+            stop, target = signal.invalidation, signal.target
         ticket = TicketBuilder().build(
-            intent_id=f"paper-ui-{uuid4().hex}",
+            intent_id=self._scanner_intent or f"paper-ui-{uuid4().hex}",
             account=LOCAL_PAPER_ACCOUNT,
             quote=paper_quote,
             underlying_id=self._verified_underlying_id or product.epic,
@@ -535,9 +607,14 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             stop=stop,
             target=target,
             knockout=knockout,
-            expires_at_utc=now + timedelta(minutes=15),
+            expires_at_utc=signal.valid_until_utc if signal else now + timedelta(minutes=15),
             assumptions=assumptions,
+            signal_id=signal.signal_id if signal else None,
         )
+        if signal is not None:
+            assert signal.entry_low is not None and signal.entry_high is not None
+            if not signal.entry_low <= ticket.entry_price <= signal.entry_high:
+                raise ValueError("le prix d’entrée simulé est hors de la zone du signal")
         risk_request = TicketBuilder.risk_request(
             ticket,
             maximum_ko_loss=maximum_ko_loss,
@@ -602,6 +679,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             quote=paper_quote,
             assumptions=assumptions,
             price_evidence=evidence,
+            scanner_strategy_id=signal.strategy_id if signal else None,
         )
         return submission, decision, extra_rejections, ui_warnings
 

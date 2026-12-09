@@ -8,6 +8,7 @@ from trading_ig_assistant.domain.risk import (
     PortfolioRiskSnapshot,
     RiskAction,
     RiskDecisionStatus,
+    RiskExposureFacts,
     RiskRejectionReason,
     RiskRequest,
     RiskSettingsLayer,
@@ -61,6 +62,7 @@ def test_default_budget_is_one_percent_and_includes_costs_and_slippage() -> None
     assert decision.status == RiskDecisionStatus.APPROVED
     assert decision.budget_reference == Decimal("10.00")
     assert decision.estimated_loss_reference == Decimal("10")
+    assert decision.exposure == RiskExposureFacts(0, 1, 0, 1)
 
 
 def test_daily_loss_at_three_percent_blocks_open_but_not_reduction() -> None:
@@ -80,6 +82,7 @@ def test_daily_loss_at_three_percent_blocks_open_but_not_reduction() -> None:
 
     assert RiskRejectionReason.DAILY_LOSS_LIMIT in opening.reasons
     assert reduction.approved is True
+    assert reduction.exposure is None
 
 
 def test_unknown_fx_or_exposure_vetoes_opening() -> None:
@@ -92,7 +95,9 @@ def test_unknown_fx_or_exposure_vetoes_opening() -> None:
     )
 
     assert RiskRejectionReason.FX_INCOMPLETE in missing_fx.reasons
+    assert missing_fx.exposure == RiskExposureFacts(0, 1, 0, 1)
     assert RiskRejectionReason.EXPOSURE_INCOMPLETE in unknown_exposure.reasons
+    assert unknown_exposure.exposure is None
 
 
 def test_unconfirmed_account_vetoes_opening() -> None:
@@ -113,6 +118,7 @@ def test_unconfirmed_account_vetoes_opening() -> None:
     decision = RiskEngine().evaluate(_opening(), snapshot)
 
     assert decision.reasons == (RiskRejectionReason.ACCOUNT_UNCONFIRMED,)
+    assert decision.exposure is None
 
 
 def test_financial_and_market_vetoes_are_accumulated() -> None:
@@ -141,18 +147,19 @@ def test_financial_and_market_vetoes_are_accumulated() -> None:
 
 
 def test_global_and_canonical_underlying_limits_include_existing_positions() -> None:
-    exposure = ExposureState(
-        exposure_id="POSITION-1",
-        account=ACCOUNT,
-        underlying_id="CRUDE-OIL",
+    exposures = (
+        ExposureState(exposure_id="POSITION-1", account=ACCOUNT, underlying_id="CRUDE-OIL"),
+        ExposureState(exposure_id="POSITION-2", account=ACCOUNT, underlying_id="FRANCE-40"),
     )
     decision = RiskEngine().evaluate(
         _opening(intent_id="BARRIER-OPEN", underlying="CRUDE-OIL"),
-        _snapshot(open_exposures=(exposure,)),
+        _snapshot(open_exposures=exposures),
+        resolve_risk_settings(global_settings=RiskSettingsLayer(max_open_global=2)),
     )
 
     assert RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT in decision.reasons
     assert RiskRejectionReason.UNDERLYING_EXPOSURE_LIMIT in decision.reasons
+    assert decision.exposure == RiskExposureFacts(2, 2, 1, 1)
 
 
 def test_concurrent_openings_share_one_atomic_reservation_limit() -> None:
@@ -168,8 +175,11 @@ def test_concurrent_openings_share_one_atomic_reservation_limit() -> None:
         )
 
     assert sum(decision.approved for decision in decisions) == 1
+    approved = next(decision for decision in decisions if decision.approved)
     rejected = next(decision for decision in decisions if not decision.approved)
     assert RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT in rejected.reasons
+    assert approved.exposure == RiskExposureFacts(0, 1, 0, 1)
+    assert rejected.exposure == RiskExposureFacts(1, 1, 1, 1)
     assert len(engine.reservations()) == 1
 
 

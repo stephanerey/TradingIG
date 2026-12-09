@@ -101,6 +101,7 @@ from trading_ig_assistant.ui.shell.page_router import PageRouter
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
 from trading_ig_assistant.utils.logging_config import configure_logging, emit_session_banner
+from trading_ig_assistant.utils.money import format_money
 
 LOGGER = logging.getLogger(__name__)
 
@@ -651,8 +652,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             stop=intent.requested_stop,
             target=intent.requested_target or "N/A",
             knockout=intent.requested_ko or "N/A",
-            loss=ticket.estimated_loss,
-            costs=ticket.spread_cost + ticket.fee_estimate + ticket.slippage_estimate,
+            loss=format_money(ticket.estimated_loss),
+            costs=format_money(ticket.spread_cost + ticket.fee_estimate + ticket.slippage_estimate),
             currency=value.quote.currency,
             source=value.quote.provenance,
             timestamp=value.quote.observed_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -667,13 +668,19 @@ class MainWindowV2(QtWidgets.QMainWindow):
         if answer != QtWidgets.QMessageBox.Yes:
             self.router.show_paper_submission_cancelled()
             return
+        if value.scanner_strategy_id is not None and not self.router.confirms_scanner_origin(value):
+            self._on_paper_message("paper.scanner_changed")
+            return
         controller.submit(value)
 
     @QtCore.pyqtSlot()
     def _sync_paper_stream_scope(self) -> None:
         paper = self._paper_session_controller
         market = self._market_stream_controller
-        if paper is None or market is None:
+        if paper is None:
+            return
+        self.router.set_paper_preview_exposures(paper.session.open_exposures())
+        if market is None:
             return
         epics = tuple(
             dict.fromkeys(

@@ -64,6 +64,7 @@ class PaperTicketSubmission:
     quote: PaperQuote
     assumptions: PaperFillAssumptions
     price_evidence: PriceEvidence | None = None
+    scanner_strategy_id: str | None = None
 
     def __post_init__(self) -> None:
         intent = self.ticket.intent
@@ -75,6 +76,10 @@ class PaperTicketSubmission:
             raise ValueError("Paper submission risk account must match the ticket intent")
         if self.quote.product_id != intent.product_id:
             raise ValueError("Paper submission quote must match the ticket product")
+        if self.scanner_strategy_id is not None and (
+            not self.scanner_strategy_id.strip() or not (intent.signal_id or "").strip()
+        ):
+            raise ValueError("Paper submission requires a strategy and signal for Scanner origin")
 
 
 @dataclass(frozen=True)

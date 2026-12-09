@@ -36,6 +36,7 @@ from trading_ig_assistant.domain.risk import (
     RiskAction,
     RiskDecision,
     RiskDecisionStatus,
+    RiskExposureFacts,
     RiskLimits,
     RiskRejectionReason,
     RiskRequest,
@@ -257,6 +258,7 @@ def _encode_submission(value: PaperTicketSubmission) -> dict[str, Any]:
             if value.price_evidence is not None
             else None
         ),
+        "scanner_strategy_id": value.scanner_strategy_id,
     }
 
 
@@ -282,6 +284,9 @@ def _decode_submission(value: dict[str, Any]) -> PaperTicketSubmission:
             )
             if value.get("price_evidence") is not None
             else None
+        ),
+        scanner_strategy_id=_optional_text(
+            value.get("scanner_strategy_id"), "submission.scanner_strategy_id"
         ),
     )
 
@@ -633,15 +638,39 @@ def _decode_risk_settings(value: dict[str, Any]) -> ResolvedRiskSettings:
 
 
 def _encode_risk_decision(value: RiskDecision) -> dict[str, Any]:
-    return {
+    encoded: dict[str, Any] = {
         "status": value.status.value,
         "reasons": [reason.value for reason in value.reasons],
         "budget_reference": _optional_decimal_text(value.budget_reference),
         "estimated_loss_reference": _optional_decimal_text(value.estimated_loss_reference),
     }
+    if value.exposure is not None:
+        encoded["exposure"] = {
+            "global_used": value.exposure.global_used,
+            "global_limit": value.exposure.global_limit,
+            "underlying_used": value.exposure.underlying_used,
+            "underlying_limit": value.exposure.underlying_limit,
+        }
+    return encoded
 
 
 def _decode_risk_decision(value: dict[str, Any]) -> RiskDecision:
+    raw_exposure = value.get("exposure")
+    exposure = None
+    if raw_exposure is not None:
+        fields = _object(raw_exposure, "risk_decision.exposure")
+        exposure = RiskExposureFacts(
+            global_used=_integer(fields.get("global_used"), "risk_decision.exposure.global_used"),
+            global_limit=_integer(
+                fields.get("global_limit"), "risk_decision.exposure.global_limit"
+            ),
+            underlying_used=_integer(
+                fields.get("underlying_used"), "risk_decision.exposure.underlying_used"
+            ),
+            underlying_limit=_integer(
+                fields.get("underlying_limit"), "risk_decision.exposure.underlying_limit"
+            ),
+        )
     return RiskDecision(
         status=RiskDecisionStatus(_text(value.get("status"), "risk_decision.status")),
         reasons=tuple(
@@ -656,6 +685,7 @@ def _decode_risk_decision(value: dict[str, Any]) -> RiskDecision:
             value.get("estimated_loss_reference"),
             "risk_decision.estimated_loss_reference",
         ),
+        exposure=exposure,
     )
 
 

@@ -10,6 +10,7 @@ from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
 from trading_ig_assistant.app.projections.research_diagnostics import ResearchExperimentVM
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+from trading_ig_assistant.utils.money import format_money
 
 
 class HistoryPage(QtWidgets.QWidget):
@@ -191,7 +192,8 @@ class HistoryPage(QtWidgets.QWidget):
             values = (
                 total.period.value.upper(),
                 total.period_key,
-                f"{total.amount.value} {total.amount.currency}",
+                f"{format_money(total.amount.value)} {total.amount.currency}"
+                if total.amount.value is not None else "N/A",
                 str(total.event_count),
             )
             for column, value in enumerate(values):
@@ -208,7 +210,7 @@ class HistoryPage(QtWidgets.QWidget):
                 else "N/A"
             )
             drawdown = (
-                f"{snapshot.drawdown.value} {snapshot.drawdown.currency}"
+                f"{format_money(snapshot.drawdown.value)} {snapshot.drawdown.currency}"
                 if snapshot.drawdown is not None
                 and snapshot.drawdown.value is not None
                 else "N/A"
@@ -231,7 +233,7 @@ class HistoryPage(QtWidgets.QWidget):
         self.journal_table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             pnl = (
-                f"{row.pnl_amount} {row.pnl_currency}"
+                f"{format_money(row.pnl_amount)} {row.pnl_currency}"
                 if row.pnl_amount is not None and row.pnl_currency is not None
                 else "N/A"
             )
@@ -326,7 +328,7 @@ class HistoryPage(QtWidgets.QWidget):
                     if snapshot.profit_factor is not None
                     else "N/A"
                 ),
-                f"{snapshot.max_drawdown} · "
+                f"{format_money(snapshot.max_drawdown)} · "
                 f"{', '.join(snapshot.uncertainty_codes) or 'aucune'}",
             )
             for column, value in enumerate(values):

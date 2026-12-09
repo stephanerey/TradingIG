@@ -378,6 +378,8 @@ def test_research_dashboard_preserves_order_and_attested_position_intent(tmp_pat
     assert dashboard.decisions[0].risk_decision_id == "risk:second"
     assert dashboard.decisions[0].order_id == "order:second"
     assert all(row.state == ProposalState.CLOSED for row in dashboard.proposals)
+    assert all(not row.scanner_origin for row in dashboard.proposals)
+    assert all(row.risk_audit is None for row in dashboard.decisions)
 
 
 def test_historical_context_is_point_in_time_and_expires(tmp_path) -> None:

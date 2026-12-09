@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import cast
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -12,6 +11,7 @@ from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.common import Amount
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.utils.money import format_money
 from trading_ig_assistant.utils.redaction import mask_identifier
 
 
@@ -416,9 +416,8 @@ class AccountHeader(QtWidgets.QFrame):
 def _format_amount(amount: Amount | None) -> str:
     if amount is None or amount.value is None:
         return "N/A"
-    value: Decimal = amount.value
     marker = "~" if amount.estimate else ""
-    return f"{marker}{format(value, 'f')} {amount.currency.upper()}"
+    return f"{marker}{format_money(amount.value)} {amount.currency.upper()}"
 
 
 def _media_icon(kind: str) -> QtGui.QIcon:

@@ -21,6 +21,8 @@ from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredential
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+from trading_ig_assistant.domain.risk import ExposureState
+from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
@@ -82,6 +84,7 @@ class PageRouter(QtCore.QObject):
         self._macro_ai_key_present = False
         self._ig_market_data_status = ("disconnected", "disconnected")
         self._scanner_generation: int | None = None
+        self._paper_preview_exposures: tuple[ExposureState, ...] = ()
         self._stream_state = "disconnected"
         self._stream_subscribed = 0
         self._stream_total = 0
@@ -146,6 +149,15 @@ class PageRouter(QtCore.QObject):
                 watchlist.set_market_context(
                     self._chart_environment,
                     self._chart_account_id,
+                )
+                rest_status, stream_status = self._ig_market_data_status
+                watchlist.set_scanner_status(
+                    generation_id=self._scanner_generation,
+                    rest_status=rest_status,
+                    stream_status=stream_status,
+                )
+                watchlist.paper_ticket_preparation.draft.set_open_exposures(
+                    self._paper_preview_exposures
                 )
                 watchlist.paper_submission_requested.connect(self.paper_submission_requested)
                 watchlist.macro_open_requested.connect(lambda: self.open_page("macro"))
@@ -277,6 +289,11 @@ class PageRouter(QtCore.QObject):
             dashboard.set_scanner_status(
                 generation_id=generation_id, rest_status=rest_status, stream_status=stream_status
             )
+        watchlist = self._pages.get("watchlist")
+        if isinstance(watchlist, WatchlistPage):
+            watchlist.set_scanner_status(
+                generation_id=generation_id, rest_status=rest_status, stream_status=stream_status
+            )
         macro = self._pages.get("macro")
         if isinstance(macro, MacroPage):
             macro.set_market_data_status(rest_status=rest_status, stream_status=stream_status)
@@ -302,6 +319,18 @@ class PageRouter(QtCore.QObject):
         macro = self._pages.get("macro")
         if isinstance(macro, MacroPage):
             macro.set_scanner_snapshot(snapshot)
+
+    def set_paper_preview_exposures(self, exposures: tuple[ExposureState, ...]) -> None:
+        self._paper_preview_exposures = exposures
+        watchlist = self._pages.get("watchlist")
+        if isinstance(watchlist, WatchlistPage):
+            watchlist.paper_ticket_preparation.draft.set_open_exposures(exposures)
+
+    def confirms_scanner_origin(self, submission: PaperTicketSubmission) -> bool:
+        watchlist = self._pages.get("watchlist")
+        return (
+            isinstance(watchlist, WatchlistPage) and watchlist.confirms_scanner_origin(submission)
+        )
 
     def apply_chart_update(self, value: object) -> None:
         from trading_ig_assistant.domain.market_data import ChartCandleUpdate

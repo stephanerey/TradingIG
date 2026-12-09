@@ -117,6 +117,7 @@
 - `src/trading_ig_assistant/domain/positions.py`
 - `src/trading_ig_assistant/domain/products.py`
 - `src/trading_ig_assistant/domain/proposal_lifecycle.py`
+- `src/trading_ig_assistant/domain/proposal_risk_audit.py`
 - `src/trading_ig_assistant/domain/replay.py`
 - `src/trading_ig_assistant/domain/replay_validation.py`
 - `src/trading_ig_assistant/domain/research_experiment.py`
@@ -271,6 +272,7 @@
 - `src/trading_ig_assistant/utils/__init__.py`
 - `src/trading_ig_assistant/utils/ids.py`
 - `src/trading_ig_assistant/utils/logging_config.py`
+- `src/trading_ig_assistant/utils/money.py`
 - `src/trading_ig_assistant/utils/redaction.py`
 - `src/trading_ig_assistant/utils/time.py`
 

@@ -43,6 +43,11 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/scanner_observation.py` : état avant soumission pour le
   tableau de bord, construit avec le signal exact, sa validité et le flux
   actif. Le routeur impose la génération courante du compte.
+- `ui/pages/paper_ticket_preparation.py`, `ui/ticket_view.py` : adoption
+  explicite d’un candidat exact et revue du ticket de simulation. Le
+  journal rattache les décisions et les faits de risque au signal attesté.
+- `domain/proposal_risk_audit.py`, `utils/money.py` : preuves numériques de
+  la décision et présentation des montants à deux décimales.
 - `app/projections/paper_history*.py` : journal Paper append-only expurgé pour l'UI, sans payload interne ni mélange Paper/broker.
 - `app/projections/paper_ticket.py` : contrôle préalable strict d'un produit catalogue exact avant préparation Paper; binding configuré, cotation live fraîche, métadonnées produit et devise attestée sont obligatoires, sans inférence par libellé.
 - `app/projections/macro*.py`, `app/qt_macro_context_controller.py` : collecte RSS Fed/BCE uniquement sur action explicite; appel OpenAI consultatif distinct, borné, lancé seulement après aperçu et consentement à usage unique, sans exécution automatique.

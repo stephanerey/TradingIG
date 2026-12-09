@@ -22,12 +22,14 @@ from trading_ig_assistant.domain.market_history import (
     MarketDataIssueKind,
 )
 from trading_ig_assistant.domain.proposal_lifecycle import (
+    SCANNER_PROPOSAL_ORIGIN,
     ProposalCorrelationRecord,
     ProposalCorrelationType,
     ProposalState,
     ProposalTransition,
     TradeProposalRecord,
 )
+from trading_ig_assistant.domain.proposal_risk_audit import read_proposal_risk_audit
 from trading_ig_assistant.domain.research_experiment import (
     ResearchExperimentRecord,
     ResearchResultRecord,
@@ -141,6 +143,7 @@ def project_research_dashboard(
                 reason_codes=latest.reason_codes,
                 created_at_utc=proposal.created_at_utc,
                 signal_id=proposal.signal_id,
+                scanner_origin=SCANNER_PROPOSAL_ORIGIN in proposal.provenance,
             )
         )
     for proposal_id, records in correlations.items():
@@ -195,6 +198,12 @@ def project_research_dashboard(
             risk_decision_id=transition.risk_decision_id,
             order_id=transition.order_id,
             position_id=transition.position_id,
+            risk_audit=(
+                read_proposal_risk_audit(transition.provenance)
+                if transition.risk_decision_id is not None
+                and transition.to_state in {ProposalState.QUALIFIED, ProposalState.BLOCKED}
+                else None
+            ),
         )
         for transition in reversed(ordered_transitions)
         if transition.proposal_id in by_id

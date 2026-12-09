@@ -1,5 +1,15 @@
 # CURRENT_STATE.md — TradingIG
 
+## Du signal au ticket simulé — 2026-12-09
+
+Le suivi de la simulation explique le stade du signal sélectionné. Dans
+**Valeurs suivies → Analyse technique**, le double-clic sur le candidat
+du produit exact ouvre le ticket de simulation et évalue ses conditions.
+Le ticket reprend le sens, les niveaux et la fenêtre du signal. Le
+journal donne le signal source et les faits chiffrés du risque lorsque
+la soumission les atteste. Les montants affichés ont deux décimales.
+[Vérification](codex/tasks/2026-12-09_signal-proposal/verification.md)
+
 ## Signaux du Scanner dans le tableau de bord — 2026-12-09
 
 **Tableau de bord → Suivi simulation** montre l’état courant des marchés

@@ -276,9 +276,9 @@ def test_v2_header_exposes_read_only_environment_controls_without_auto(tmp_path)
     assert "DEMO" in window.account_header.account_label.text()
     assert "CFD" in window.account_header.account_label.text()
     assert "BARRIÈRES & OPTIONS" in window.account_header.account_combo.itemText(1)
-    assert window.account_header.balance_card.value.text() == "10000.0 EUR"
-    assert window.account_header.available_card.value.text() == "9250.5 EUR"
-    assert window.account_header.pnl_card.value.text() == "-249.5 EUR"
+    assert window.account_header.balance_card.value.text() == "10000.00 EUR"
+    assert window.account_header.available_card.value.text() == "9250.50 EUR"
+    assert window.account_header.pnl_card.value.text() == "-249.50 EUR"
     assert window.account_header.pnl_card.value.property("state") == "loss"
     assert window.account_header.connect_button.text() == ""
     assert window.account_header.connect_button.icon().isNull() is False
@@ -429,7 +429,7 @@ def test_account_header_labels_environment_and_account_family_for_live_projectio
     assert header.environment_combo.currentData() == "live"
     assert header.connect_button.text() == ""
     assert header.connect_button.icon().isNull() is False
-    assert header.pnl_card.value.text() == "125.0 EUR"
+    assert header.pnl_card.value.text() == "125.00 EUR"
     assert header.pnl_card.value.property("state") == "profit"
 
     header.close()

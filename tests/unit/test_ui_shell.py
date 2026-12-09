@@ -685,6 +685,7 @@ def test_main_window_controls_selected_position_inside_local_paper_session() -> 
     app.processEvents()
 
     assert portfolio.positions_table.item(0, 7).text() == "100"
+    assert portfolio.positions_table.item(0, 6).text() == "-1.00"
     assert "PAPER_STOP_CONFIRMED" in portfolio.action_result.text()
     assert portfolio.journal_table.rowCount() == 3
 
@@ -696,6 +697,12 @@ def test_main_window_controls_selected_position_inside_local_paper_session() -> 
     assert not portfolio.close_position_button.isEnabled()
     assert "PAPER_POSITION_CLOSED:manual" in portfolio.action_result.text()
     assert portfolio.journal_table.rowCount() == 4
+    realized_amounts = [
+        portfolio.journal_table.item(row, 4).text()
+        for row in range(portfolio.journal_table.rowCount())
+        if portfolio.journal_table.item(row, 5).text() == "EUR"
+    ]
+    assert realized_amounts == ["-1.00"]
     window.close()
     app.processEvents()
 

@@ -257,11 +257,11 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     account_binding_note = "Opening orders in this pilot will use this DEMO account."
     assert account_binding_note in seen[0][1]
     assert "Take-profit limit distance 25 points" in seen[0][1]
-    assert "Indicative gross gain at the limit 12.5 EUR" in seen[0][1]
+    assert "Indicative gross gain at the limit 12.50 EUR" in seen[0][1]
     assert panel.positions.horizontalHeaderItem(5).text() == "Limit"
     assert panel.positions.item(0, 5).text() == "150"
     assert "Estimated loss including spread and slippage 7.50 EUR" in seen[0][1]
-    assert "Available risk limit 10 EUR" in seen[0][1]
+    assert "Available risk limit 10.00 EUR" in seen[0][1]
     assert "private-account-id" not in seen[0][1]
     assert panel.positions.rows[0].position_id != "private-broker-deal"
 

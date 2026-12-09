@@ -68,6 +68,7 @@ from trading_ig_assistant.services.strategy_lab_dataset_service import (
     StrategyLabDatasetUnavailable,
 )
 from trading_ig_assistant.services.technical_strategy_service import TrendFollowStrategy
+from trading_ig_assistant.utils.money import format_money
 
 if TYPE_CHECKING:
     from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortem
@@ -476,7 +477,7 @@ def _print_report(
         print("Échantillon exploratoire complet.")
     costs = report.assumptions
     print(
-        f"Hypothèses : {costs.initial_equity} {currency} de capital, "
+        f"Hypothèses : {format_money(costs.initial_equity)} {currency} de capital, "
         f"{costs.cash_per_point} {currency}/point, spread {costs.spread_points} pts, "
         f"glissement {costs.slippage_points_per_side} pts/côté, "
         f"commission {costs.fee_per_unit_per_side} {currency}/unité/côté."
@@ -498,8 +499,10 @@ def _print_report(
         metrics = result.metrics
         decisions = Counter(str(item.status) for item in result.decisions)
         directions = getattr(comparison, result.variant.value)
-        pnl = f"{metrics.net_pnl:+.2f} {currency}" if metrics.trade_count else "—"
-        drawdown = f"{metrics.max_drawdown:.2f} {currency}" if metrics.trade_count else "—"
+        pnl = drawdown = "—"
+        if metrics.trade_count:
+            pnl = f"{format_money(metrics.net_pnl, signed=True)} {currency}"
+            drawdown = f"{format_money(metrics.max_drawdown)} {currency}"
         print(
             f"{_VARIANT_LABELS[result.variant.value]} | "
             f"{directions.buy}/{directions.sell}/{directions.wait} | "
@@ -557,7 +560,7 @@ def _print_post_mortem(report: ReplayPostmortem) -> None:
             f"{_VARIANT_LABELS[summary.variant.value]} · "
             f"{overlapping} entrées écartées pour chevauchement · "
             f"{unobserved_closures} pour clôture précédente non reçue · "
-            f"commissions des clôtures {fees:.2f} {report.currency}."
+            f"commissions des clôtures {format_money(fees)} {report.currency}."
         )
 
     relevant_rows = tuple(
@@ -599,8 +602,8 @@ def _print_post_mortem(report: ReplayPostmortem) -> None:
                     f"attente {_delay_seconds(trade.entry_delay)} s · "
                     f"sortie {trade.closed_at_utc.isoformat()} à {trade.exit_price} "
                     f"({exit_label}) · "
-                    f"commissions {fees:.2f} {report.currency} · "
-                    f"net {trade.net_pnl:+.2f} {report.currency}"
+                    f"commissions {format_money(fees)} {report.currency} · "
+                    f"net {format_money(trade.net_pnl, signed=True)} {report.currency}"
                 )
                 if trade.uncertainty_codes:
                     flags = ", ".join(
@@ -736,7 +739,7 @@ def _run_capacity_example() -> int:
     currency = results[0].currency
     print("Portefeuille en simulation locale · Données fictives")
     print(
-        f"Capital initial {assumptions.initial_equity} {currency} · "
+        f"Capital initial {format_money(assumptions.initial_equity)} {currency} · "
         f"Montant {assumptions.cash_per_point} {currency}/point · "
         f"Spread {assumptions.spread_points} pts · "
         f"Glissement {assumptions.slippage_points_per_side} pts/côté · "
@@ -747,11 +750,13 @@ def _run_capacity_example() -> int:
         "| PnL net réalisé | Drawdown réalisé"
     )
     for result in results:
-        pnl = f"{result.net_pnl:+.2f} {currency}" if result.closed_count else "—"
-        drawdown = f"{result.max_drawdown:.2f} {currency}" if result.closed_count else "—"
+        pnl = drawdown = "—"
+        if result.closed_count:
+            pnl = f"{format_money(result.net_pnl, signed=True)} {currency}"
+            drawdown = f"{format_money(result.max_drawdown)} {currency}"
         print(
             f"{result.position_cap} | {result.peak_open_positions} | "
-            f"{result.peak_open_risk_amount:.2f} {currency} | {result.executed_count} | "
+            f"{format_money(result.peak_open_risk_amount)} {currency} | {result.executed_count} | "
             f"{result.closed_count} | {pnl} | {drawdown}"
         )
         for leg in result.legs:
@@ -760,11 +765,12 @@ def _run_capacity_example() -> int:
                 position = trade.position
                 close_time = position.closed_at_utc
                 reason = position.exit_reason
-                assert close_time is not None and reason is not None
+                net_pnl = position.realized_pnl
+                assert close_time is not None and reason is not None and net_pnl is not None
                 print(
                     f"  {market} · entrée à {position.opened_at_utc:%H:%M:%S} UTC · "
                     f"clôture à {close_time:%H:%M:%S} UTC ({_EXIT_LABELS[reason.value]}) · "
-                    f"net {position.realized_pnl:+.2f} {currency}."
+                    f"net {format_money(net_pnl, signed=True)} {currency}."
                 )
             for outcome in leg.decisions:
                 if RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT.value not in outcome.reason_codes:
@@ -774,7 +780,7 @@ def _run_capacity_example() -> int:
                 print(
                     f"  {market} · plafond global atteint à {attempted_at:%H:%M:%S} UTC · "
                     f"{outcome.open_exposure_count}/{result.position_cap} places occupées · "
-                    f"{outcome.open_risk_amount:.2f} {currency} de risque engagé."
+                    f"{format_money(outcome.open_risk_amount)} {currency} de risque engagé."
                 )
     return 0
 

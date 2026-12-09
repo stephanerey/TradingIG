@@ -15,6 +15,7 @@ from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM, P
 from trading_ig_assistant.app.projections.research_dashboard import (
     PositionReviewVM,
     ProposalWatchVM,
+    RecentDecisionVM,
     ResearchDashboardVM,
 )
 from trading_ig_assistant.app.projections.scanner_observation import (
@@ -25,6 +26,7 @@ from trading_ig_assistant.domain.journal import PnlStatus
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.utils.money import format_money
 
 _UNKNOWN = "—"
 _STATE_FILTERS = {
@@ -165,7 +167,9 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         scanner_header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
         self.scanner_status = QtWidgets.QLabel()
         self.scanner_status.setWordWrap(True)
+        self.scanner_status.setTextFormat(QtCore.Qt.PlainText)
         self.scanner_status.setProperty("role", "muted")
+        self.scanner_table.selectionModel().currentRowChanged.connect(self._refresh_scanner_stage)
         scanner_panel.layout().addWidget(self.scanner_status)
         layout.addWidget(scanner_panel)
 
@@ -206,10 +210,10 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._proposals_heading, self.proposal_table, proposals = self._table(self._proposal_model)
         self._positions_heading, self.position_table, positions = self._table(self._position_model)
         for section in (proposals, positions):
-            section.setMinimumHeight(96)
+            section.setMinimumHeight(112)
         for table in (self.proposal_table, self.position_table):
             table.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
-            table.setMinimumHeight(56)
+            table.setMinimumHeight(72)
             table.horizontalHeader().setFixedHeight(26)
         proposal_header = self.proposal_table.horizontalHeader()
         for column, width in enumerate((126, 105, 120, 130, 123, 123)):
@@ -306,7 +310,6 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         tr = self._language.text
         self._scanner_heading.setText(tr("monitor.scanner.heading"))
         self.scanner_table.setAccessibleName(tr("monitor.scanner.heading"))
-        self.scanner_status.setText(tr("monitor.scanner.empty"))
         self._proposals_heading.setText(tr("monitor.proposals"))
         self._positions_heading.setText(tr("monitor.positions"))
         self._detail_heading.setText(tr("monitor.transitions"))
@@ -328,7 +331,39 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         if table.maximumHeight() != table_height:
             table.setFixedHeight(table_height)
         table.setVisible(bool(rows))
-        self.scanner_status.setVisible(not rows)
+        self._refresh_scanner_stage()
+
+    def _refresh_scanner_stage(self) -> None:
+        tr = self._language.text
+        rows = self._scanner_observations
+        index = self.scanner_table.currentIndex().row()
+        if not rows:
+            message = tr("monitor.scanner.empty")
+        elif 0 <= index < len(rows):
+            row = rows[index]
+            message = tr("monitor.scanner.stage_summary").format(
+                market=row.name, stage=self._scanner_stage(row), reason=self._scanner_reason(row)
+            )
+        else:
+            message = ""
+        if message != self.scanner_status.text():
+            self.scanner_status.setText(message)
+        self.scanner_status.setVisible(bool(message))
+
+    def _scanner_stage(self, row: ScannerObservationRow) -> str:
+        tr = self._language.text
+        if row.state is ScannerObservationState.CANDIDATE:
+            return tr("monitor.scanner.stage.candidate")
+        if row.state is ScannerObservationState.WATCH:
+            return tr("monitor.scanner.stage.watch")
+        if row.state in {
+            ScannerObservationState.EXPIRED,
+            ScannerObservationState.CONFLICT,
+            ScannerObservationState.RESTRICTED,
+            ScannerObservationState.WAIT,
+        }:
+            return tr("monitor.scanner.stage.not_qualified")
+        return tr("monitor.scanner.stage.waiting")
 
     def _scanner_table_row(self, row: ScannerObservationRow) -> _TableRow:
         tr = self._language.text
@@ -378,7 +413,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def _scanner_details(self, row: ScannerObservationRow, reason: str) -> str:
         tr = self._language.text
-        details = [f"{row.name} · {row.reference_epic}", reason]
+        details = [f"{row.name} · {row.reference_epic}", reason, self._scanner_stage(row)]
         if row.evaluated_at_utc is not None:
             details.append(tr("monitor.scanner.evaluated").format(time=_time(row.evaluated_at_utc)))
         signal = row.signal
@@ -609,9 +644,11 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                         expiry=_time(proposal.expires_at_utc),
                     ),
                     tr("monitor.reference").format(proposal=proposal.proposal_id),
-                    "",
                 )
             )
+            if proposal.scanner_origin and proposal.signal_id:
+                lines.append(tr("monitor.scanner_origin").format(signal=proposal.signal_id))
+            lines.append("")
             for transition in reversed(snapshot.decisions):
                 if transition.proposal_id != proposal.proposal_id:
                     continue
@@ -621,6 +658,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 lines.append(f"{_time(transition.occurred_at_utc)} · {state} · {reason}")
                 if codes:
                     lines.append(f"    {codes}")
+                lines.extend(self._risk_lines(transition))
                 if transition.position_id:
                     lines.append(
                         tr("monitor.position_reference").format(position=transition.position_id)
@@ -628,6 +666,31 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         text = "\n".join(lines) if lines else tr("monitor.no_selection")
         if self.detail_text.toPlainText() != text:
             self.detail_text.setPlainText(text)
+
+    def _risk_lines(self, transition: RecentDecisionVM) -> list[str]:
+        audit = transition.risk_audit
+        if audit is None:
+            return []
+        tr = self._language.text
+        lines: list[str] = []
+        if audit.estimated_loss is not None or audit.budget is not None:
+            lines.append(
+                tr("monitor.risk_amounts").format(
+                    loss=_money(audit.estimated_loss, audit.currency),
+                    budget=_money(audit.budget, audit.currency),
+                )
+            )
+        exposure = audit.exposure
+        if exposure is not None:
+            lines.append(
+                tr("monitor.risk_capacity").format(
+                    used=exposure.global_used,
+                    limit=exposure.global_limit,
+                    market_used=exposure.underlying_used,
+                    market_limit=exposure.underlying_limit,
+                )
+            )
+        return lines
 
     def _reasons(self, codes: tuple[str, ...]) -> str:
         tr = self._language.text
@@ -665,8 +728,12 @@ def _number(value: Decimal | None) -> str:
     return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
 
 
-def _pnl(value: Decimal | None, currency: str | None, *, estimated: bool = False) -> str:
+def _money(value: Decimal | None, currency: str | None, *, signed: bool = False) -> str:
     if value is None or not currency:
         return _UNKNOWN
-    prefix = "≈ " if estimated else ""
-    return f"{prefix}{value:+.2f} {currency}"
+    return f"{format_money(value, signed=signed)} {currency}"
+
+
+def _pnl(value: Decimal | None, currency: str | None, *, estimated: bool = False) -> str:
+    rendered = _money(value, currency, signed=True)
+    return f"≈ {rendered}" if estimated and rendered != _UNKNOWN else rendered

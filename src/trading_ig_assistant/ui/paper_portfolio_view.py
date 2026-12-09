@@ -13,6 +13,7 @@ from trading_ig_assistant.services.paper_session import (
     PaperOrderRecord,
     PaperPositionSnapshot,
 )
+from trading_ig_assistant.utils.money import format_money
 
 
 class PaperPortfolioWidget(QtWidgets.QWidget):
@@ -236,7 +237,7 @@ class PaperPortfolioWidget(QtWidgets.QWidget):
                 _decimal(position.quantity),
                 _decimal(position.entry_price),
                 _decimal(snapshot.mark_price),
-                _decimal(snapshot.net_pnl),
+                _money(snapshot.net_pnl),
                 _decimal(position.current_stop),
                 _decimal(position.target),
                 _decimal(position.knockout),
@@ -269,7 +270,7 @@ class PaperPortfolioWidget(QtWidgets.QWidget):
                 _simulation_label(event.event_type),
                 event.instrument_id or "",
                 event.correlation_id,
-                _decimal(event.pnl_amount),
+                _money(event.pnl_amount),
                 event.pnl_currency or "",
             )
             _set_row(self.journal_table, row, values)
@@ -299,6 +300,10 @@ def _decimal(value: Decimal | None) -> str:
     if value is None:
         return "—"
     return format(value.quantize(Decimal("0.0001")), "f").rstrip("0").rstrip(".") or "0"
+
+
+def _money(value: Decimal | None) -> str:
+    return format_money(value) if value is not None else "—"
 
 
 def _simulation_label(value: str) -> str:

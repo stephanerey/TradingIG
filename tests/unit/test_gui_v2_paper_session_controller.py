@@ -25,7 +25,16 @@ from trading_ig_assistant.domain.market_data import (
     opaque_ig_account_ref,
 )
 from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuote
-from trading_ig_assistant.domain.risk import AccountRiskState, PortfolioRiskSnapshot
+from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
+from trading_ig_assistant.domain.risk import (
+    AccountRiskState,
+    PortfolioRiskSnapshot,
+    RiskExposureFacts,
+)
+from trading_ig_assistant.persistence.paper_session_codec import (
+    decode_paper_session_state,
+    encode_paper_session_state,
+)
 from trading_ig_assistant.persistence.repositories import PaperSessionSnapshotRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.paper_session import (
@@ -79,6 +88,7 @@ def _paper_submission(
     intent_id: str = "gui-v2-paper-submit",
     product_id: str = "IX.D.CAC.IMF.IP",
     underlying_id: str = "FRANCE_40",
+    scanner_strategy_id: str | None = None,
 ) -> PaperTicketSubmission:
     quote = PaperQuote(
         product_id=product_id,
@@ -105,6 +115,9 @@ def _paper_submission(
         knockout=None,
         expires_at_utc=at + timedelta(minutes=15),
         assumptions=assumptions,
+        signal_id=f"{scanner_strategy_id}:{product_id}:{at.isoformat()}"
+        if scanner_strategy_id is not None
+        else None,
     )
     return PaperTicketSubmission(
         ticket=ticket,
@@ -125,6 +138,7 @@ def _paper_submission(
         risk_settings=resolve_risk_settings(),
         quote=quote,
         assumptions=assumptions,
+        scanner_strategy_id=scanner_strategy_id,
         price_evidence=PriceEvidence(
             identity=QuoteIdentity(
                 product_epic=quote.product_id,
@@ -326,7 +340,11 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
             ("us-tech", "IX.D.NASDAQ.IFM.IP", "US_TECH_100"),
         ):
             draft = _paper_submission(
-                NOW, intent_id=intent, product_id=product, underlying_id=underlying
+                NOW,
+                intent_id=intent,
+                product_id=product,
+                underlying_id=underlying,
+                scanner_strategy_id="breakout" if intent == "us-tech" else None,
             )
             settings = replace(
                 draft.risk_settings,
@@ -341,6 +359,21 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
         refused = next(row for row in proposals if row.state == "blocked")
         assert refused.instrument_id == "IX.D.NASDAQ.IFM.IP"
         assert refused.reason_codes == ("global_exposure_limit",)
+        assert refused.scanner_origin
+        assert refused.strategy_id == "breakout"
+        assert refused.signal_id == f"breakout:{refused.instrument_id}:{NOW.isoformat()}"
+        assert all(not row.scanner_origin for row in proposals if row != refused)
+        risk = next(
+            row.risk_audit
+            for row in window.router._research_dashboard_snapshot.decisions
+            if row.proposal_id == refused.proposal_id and row.decision == "blocked"
+        )
+        assert risk == ProposalRiskAudit(
+            currency="EUR",
+            budget=Decimal("10"),
+            estimated_loss=Decimal("3.75"),
+            exposure=RiskExposureFacts(2, 2, 0, 1),
+        )
         refused_row = next(
             row
             for row in range(proposal_model.rowCount())
@@ -391,6 +424,22 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
             )
         ]
         assert chronology == sorted(chronology)
+
+        # A later close cannot alter the recorded proof of 2/2 at refusal time.
+        restored = ResearchReadModelService(SQLiteStore(database_path)).dashboard(
+            environment="demo", account_id=account_id
+        )
+        assert refused in restored.proposals
+        assert any(row.risk_audit == risk for row in restored.decisions)
+        checkpoint = encode_paper_session_state(controller.session.checkpoint_state())
+        restored_orders = decode_paper_session_state(checkpoint).orders
+        assert restored_orders[-1].submission.scanner_strategy_id == "breakout"
+        for order in checkpoint["orders"]:
+            order["submission"].pop("scanner_strategy_id")
+        assert all(
+            order.submission.scanner_strategy_id is None
+            for order in decode_paper_session_state(checkpoint).orders
+        )
 
         window._activate_watchlist_context("demo", "GUI-V2-OTHER-ACCOUNT")
         assert proposal_model.rowCount() == 0

@@ -21,6 +21,7 @@ from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
 from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
 from trading_ig_assistant.ui.pages.simulation_monitoring_panel import SimulationMonitoringPanel
+from trading_ig_assistant.utils.money import format_money
 
 
 class DashboardPage(QtWidgets.QWidget):
@@ -486,7 +487,7 @@ def _amount(amount: Amount | None) -> str:
     if amount is None or amount.value is None:
         return "N/A"
     marker = "~" if amount.estimate else ""
-    return f"{marker}{format(amount.value, 'f')} {amount.currency.upper()}"
+    return f"{marker}{format_money(amount.value)} {amount.currency.upper()}"
 
 
 def _period_pnl(snapshot: DashboardVM, period: PnlPeriod) -> str:

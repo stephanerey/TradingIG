@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.paper_ticket import PaperTicketPreparationVM
+from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.products import (
     AssetClass,
@@ -222,7 +225,24 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         self.back_button.setVisible(True)
         self.draft.setVisible(True)
 
+    def open_scanner_draft(
+        self,
+        signal: ScannerSignalVM,
+        current_candidate: Callable[[], ScannerSignalVM | None],
+    ) -> bool:
+        snapshot = self._snapshot
+        if (
+            snapshot is None or snapshot.availability is not Availability.READY
+            or snapshot.product_epic != signal.product_epic
+        ):
+            return False
+        self.draft.use_scanner_signal(signal, current_candidate)
+        self._open_draft()
+        self.draft.evaluate_proposal()
+        return True
+
     def _close_draft(self) -> None:
+        self.draft.clear_scanner_signal()
         self.draft.setVisible(False)
         self.back_button.setVisible(False)
         self.table.setVisible(True)

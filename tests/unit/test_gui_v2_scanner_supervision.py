@@ -142,6 +142,14 @@ def test_scanner_supervision_follows_the_matching_feed_and_retires_an_expired_si
         router.set_scanner_snapshot(active)
         _wait_for(lambda: "Achat à examiner" in cell(1))
         assert "78" in cell(2)
+        france_index = next(
+            model.index(index, 0)
+            for index in range(model.rowCount())
+            if model.index(index, 0).data() == france.name
+        )
+        panel.scanner_table.setCurrentIndex(france_index)
+        assert "Valeurs suivies → Analyse technique" in panel.scanner_status.text()
+        assert "contrôle le prix et le risque" in panel.scanner_status.text()
         details = _market_cells(model, france.name, QtCore.Qt.ToolTipRole)[0]
         assert france.reference_epic in details and "trend_follow" in details and "UTC" in details
         assert panel.proposal_table.model().rowCount() == 0
@@ -176,6 +184,7 @@ def test_scanner_supervision_follows_the_matching_feed_and_retires_an_expired_si
         )
         router.set_scanner_snapshot(blocked)
         _wait_for(lambda: "Contexte du marché indisponible" in cell(-1))
+        assert "Signal écarté au stade du Scanner" in panel.scanner_status.text()
         assert "Achat à examiner" not in cell(1)
         router.set_scanner_snapshot(active)
         _wait_for(lambda: "Achat à examiner" in cell(1))

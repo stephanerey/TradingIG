@@ -16,6 +16,8 @@ from trading_ig_assistant.app.projections.research_dashboard import (
 )
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 from trading_ig_assistant.domain.positions import PaperPosition
+from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
+from trading_ig_assistant.domain.risk import RiskExposureFacts
 from trading_ig_assistant.services.paper_session import LOCAL_PAPER_ACCOUNT, PaperPositionSnapshot
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
@@ -90,6 +92,38 @@ def _cell_texts(table: QtWidgets.QTableView, row: int) -> list[str]:
 def _select(table: QtWidgets.QTableView, row: int) -> None:
     table.setCurrentIndex(table.model().index(row, 0))
     table.selectRow(row)
+
+
+def test_linked_scanner_proposal_shows_its_actual_risk_review_and_source(monitoring):
+    page, panel, language = monitoring
+    proposal = replace(
+        _proposal("local-proposal-linked", state="blocked"),
+        signal_id="scanner-breakout-001",
+        scanner_origin=True,
+    )
+    audit = ProposalRiskAudit(
+        currency="EUR",
+        budget=Decimal("15"),
+        estimated_loss=Decimal("3.5"),
+        exposure=RiskExposureFacts(2, 2, 0, 1),
+    )
+    blocked = replace(
+        _decision(proposal, "blocked", "global_exposure_limit"), risk_audit=audit
+    )
+    detected = _decision(proposal, "detected", "LOCAL_SIMULATION_PROPOSAL_DETECTED")
+    snapshot = ResearchDashboardVM(NOW, (proposal,), (), (blocked, detected))
+    page.set_research_snapshot(snapshot)
+
+    detail = panel.detail_text.toPlainText()
+    assert "Signal d’origine scanner-breakout-001" in detail
+    assert "Plafond global atteint" in detail
+    assert "Perte estimée 3.50 EUR · Budget 15.00 EUR" in detail
+    assert "Positions au contrôle 2/2 · Marché 0/1" in detail
+
+    language.set_locale("en_US")
+    page.retranslate_ui()
+    assert "Source signal scanner-breakout-001" in panel.detail_text.toPlainText()
+    assert "Positions at review 2/2" in panel.detail_text.toPlainText()
 
 
 def test_monitoring_tracks_the_same_proposal_with_complete_history_and_translates(monitoring):

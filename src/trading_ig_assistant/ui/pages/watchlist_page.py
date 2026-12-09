@@ -18,6 +18,10 @@ from trading_ig_assistant.app.projections.scanner import (
     ScannerSignalVM,
     ScannerVM,
 )
+from trading_ig_assistant.app.projections.scanner_observation import (
+    ScannerObservationState,
+    project_scanner_observations,
+)
 from trading_ig_assistant.domain.analysis import (
     AnalysisCandle,
     DataState,
@@ -44,6 +48,7 @@ from trading_ig_assistant.services.indicator_service import (
     macd_series,
     rsi_series,
 )
+from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.chart_view import (
     ChartIndicatorPanel,
     ChartOverlayLevel,
@@ -71,6 +76,8 @@ class WatchlistPage(QtWidgets.QWidget):
         super().__init__()
         self._language = language
         self._snapshot: ScannerVM | None = None
+        self._scanner_generation: int | None = None
+        self._scanner_feed = ("disconnected", "disconnected")
         self._macro_snapshot: MacroVM | None = None
         self._selected_epic: str | None = None
         self._selected_product: ProductRowVM | None = None
@@ -312,6 +319,10 @@ class WatchlistPage(QtWidgets.QWidget):
 
         self.set_environment(environment)
         self._account_ref = opaque_ig_account_ref(account_id)
+        self.paper_ticket_preparation.draft.set_expected_price_scope(
+            self._environment if self._environment in {"DEMO", "LIVE"} else None,
+            self._account_ref,
+        )
         self._refresh_paper_ticket()
 
     def select_catalogue_product(
@@ -624,6 +635,84 @@ class WatchlistPage(QtWidgets.QWidget):
             )
         )
 
+    def set_scanner_status(
+        self, *, generation_id: int | None, rest_status: str, stream_status: str
+    ) -> None:
+        self._scanner_generation = generation_id
+        self._scanner_feed = (rest_status, stream_status)
+
+    def _current_scanner_candidate(self) -> ScannerSignalVM | None:
+        snapshot = self._snapshot
+        binding = self._selected_product_binding
+        if (
+            snapshot is None or binding is None
+            or snapshot.generation_id != self._scanner_generation
+        ):
+            return None
+        row = next(
+            (item for item in snapshot.rows if item.reference_epic == binding.reference_epic),
+            None,
+        )
+        if row is None:
+            return None
+        rest_status, stream_status = self._scanner_feed
+        (observation,) = project_scanner_observations(
+            replace(snapshot, rows=(row,)), now_utc=datetime.now(UTC),
+            rest_status=rest_status, stream_status=stream_status,
+        )
+        signal = observation.signal
+        if (
+            observation.state is not ScannerObservationState.CANDIDATE
+            or signal is None or signal.product_epic != self._selected_epic
+            or any(
+                level is None or not level.is_finite() or level <= 0
+                for level in (
+                    signal.entry_low, signal.entry_high, signal.invalidation, signal.target
+                )
+            )
+        ):
+            return None
+        return signal
+
+    def _adopt_scanner_signal(self, row: int, _column: int) -> None:
+        candidate = self._current_scanner_candidate()
+        if (
+            candidate is None or not 0 <= row < len(self._current_signal_rows)
+            or candidate != self._current_signal_rows[row]
+        ):
+            self.technical_detail.appendPlainText(
+                self._language.text("watchlist.scanner_proposal.unavailable")
+            )
+            return
+        self._refresh_paper_ticket()
+        if self.paper_ticket_preparation.open_scanner_draft(
+            candidate, self._current_scanner_candidate
+        ):
+            self.tabs.setCurrentWidget(self.trade_plan_panel)
+        else:
+            self.technical_detail.appendPlainText(
+                self._language.text("watchlist.scanner_proposal.quote")
+            )
+
+    def confirms_scanner_origin(self, submission: PaperTicketSubmission) -> bool:
+        signal = self._current_scanner_candidate()
+        evidence = submission.price_evidence
+        intent = submission.ticket.intent
+        return (
+            signal is not None and signal.signal_id == intent.signal_id
+            and signal.strategy_id == submission.scanner_strategy_id
+            and signal.product_epic == intent.product_id
+            and signal.side == intent.direction.value.lower()
+            and signal.invalidation == intent.requested_stop
+            and signal.target == intent.requested_target
+            and signal.valid_until_utc == intent.expires_at_utc
+            and signal.entry_low is not None and signal.entry_high is not None
+            and signal.entry_low <= submission.ticket.entry_price <= signal.entry_high
+            and evidence is not None
+            and evidence.identity.environment.upper() == self._environment
+            and evidence.identity.account_ref == self._account_ref
+        )
+
     def _build_technical_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
@@ -655,6 +744,7 @@ class WatchlistPage(QtWidgets.QWidget):
         layout.addWidget(self.indicator_table)
         self.technical_table = QtWidgets.QTableWidget(0, 8)
         self.technical_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.technical_table.cellDoubleClicked.connect(self._adopt_scanner_signal)
         self.technical_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.technical_table.setAlternatingRowColors(True)
         self.technical_table.setMinimumWidth(0)
@@ -1041,6 +1131,10 @@ class WatchlistPage(QtWidgets.QWidget):
             )
         )
         self._configure_overlay_controls(signal)
+        if signal == self._current_scanner_candidate():
+            self.technical_detail.appendPlainText(
+                self._language.text("watchlist.scanner_proposal.hint")
+            )
         self._apply_selected_signal_overlay()
 
     def _populate_signal_overlay_combo(

@@ -1,0 +1,22 @@
+schema_version: 1
+task_id: "2026-12-09_signal-proposal"
+status: verified
+objective: "Expliquer le passage d’un signal attesté à un ticket de simulation et conserver ses faits de risque."
+scope:
+  allowed: ["ticket local", "projection du Scanner", "journal existant", "format des montants"]
+  excluded: ["ordre IG", "exécution automatique", "migration SQLite", "modification des seuils"]
+requirements: ["SR Method 4.1", "produit exact", "validité attestée", "faits de risque authentiques", "deux décimales"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/ui/ticket_view.py"
+  - "src/trading_ig_assistant/ui/pages/watchlist_page.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/domain/proposal_risk_audit.py"
+  - "src/trading_ig_assistant/services/risk_engine.py"
+  - "src/trading_ig_assistant/utils/money.py"
+verification:
+  status: pass
+  checks: ["ticket corrélé", "risque 2/2", "archive SQLite", "Windows Qt", "régression"]
+next_action: "Évaluer la qualité des raisons techniques et macro sur une séance suivie."
+stop_reason: null

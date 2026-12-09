@@ -176,6 +176,70 @@ def test_product_role_remains_exact_epic_for_stream_scope() -> None:
     language.close()
 
 
+def test_watchlist_adopts_exact_scanner_candidate_and_rechecks_entry_and_scope() -> None:
+    from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
+    from trading_ig_assistant.app.projections.scanner_projection import empty_scanner_projection
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+
+    app = _application()
+    language = LanguageManager("fr_FR")
+    watchlist = WatchlistPage(language, product_market_bindings=(_binding(),))
+    now = datetime.now(UTC)
+    product = _product(received_at=now)
+    signal = ScannerSignalVM(
+        "breakout:exact", product.epic, "breakout", "buy", "ready",
+        Decimal("8120"), Decimal("8122"), Decimal("8118"), Decimal("8130"),
+        None, None, (), ("TREND_CONFIRMED",), ("test:closed-candle",),
+        now, now + timedelta(minutes=5),
+    )
+    scanner = empty_scanner_projection(1, now)
+    market = next(row for row in scanner.rows if row.reference_epic == _binding().reference_epic)
+    candidate = replace(
+        market, recommendation="candidate", strategy_signals=(signal,),
+        selected_signal_id=signal.signal_id, evaluated_at_utc=now,
+        observed_candles=24, reason_codes=("TREND_CONFIRMED",),
+    )
+    try:
+        watchlist.set_market_context("DEMO", "GUI-V2-TEST-ACCOUNT")
+        watchlist.set_tracked_products((product,))
+        watchlist.set_scanner_status(generation_id=1, rest_status="connected", stream_status="live")
+        watchlist.set_scanner_snapshot(replace(scanner, rows=(candidate,)))
+        preparation = watchlist.paper_ticket_preparation
+        emitted = []
+        preparation.paper_submission_requested.connect(emitted.append)
+        watchlist.technical_table.cellDoubleClicked.emit(0, 0)
+        draft = preparation.draft
+        assert watchlist.tabs.currentWidget() is watchlist.trade_plan_panel
+        assert not emitted
+        first = draft.last_submission
+        assert draft.last_outcome_approved and first is not None
+        assert first.scanner_strategy_id == "breakout"
+        assert first.ticket.intent.signal_id == signal.signal_id
+        assert first.ticket.intent.expires_at_utc == signal.valid_until_utc
+        assert first.ticket.intent.requested_stop == Decimal("8118")
+        assert "Budget risque en EUR: 10.00" in draft.summary.toPlainText()
+        draft.request_paper_execution()
+        assert len(emitted) == 1
+        assert emitted[0].ticket.intent.intent_id == first.ticket.intent.intent_id
+        assert watchlist.confirms_scanner_origin(emitted[0])
+
+        preparation.set_snapshot(build_paper_ticket_preparation(
+            product=replace(product, bid=Decimal("8123"), offer=Decimal("8124")),
+            binding=_binding(), evaluated_at_utc=datetime.now(UTC),
+            environment="DEMO", account_ref=ACCOUNT_REF,
+        ))
+        draft.evaluate_proposal()
+        assert "hors de la zone du signal" in draft.summary.toPlainText()
+        assert not draft.execute_button.isEnabled()
+        watchlist.set_scanner_status(generation_id=2, rest_status="connected", stream_status="live")
+        assert not watchlist.confirms_scanner_origin(emitted[0])
+    finally:
+        watchlist.close()
+        language.close()
+        app.processEvents()
+
+
 def test_router_requests_details_only_for_an_exact_configured_binding() -> None:
     from trading_ig_assistant.app.config import AppConfig
     from trading_ig_assistant.ui.i18n.language_manager import LanguageManager

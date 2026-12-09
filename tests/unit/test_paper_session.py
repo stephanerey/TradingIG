@@ -381,9 +381,12 @@ def test_paper_session_checkpoint_round_trip_restores_open_risk_and_can_close() 
 
     payload = encode_paper_session_state(session.checkpoint_state())
     transported = json.loads(json.dumps(payload))
+    transported_state = decode_paper_session_state(transported)
+    assert opened.outcome.risk_decision.exposure is not None
+    assert transported_state.orders[0].outcome.risk_decision == opened.outcome.risk_decision
     restored_clock = [NOW + timedelta(minutes=2)]
     restored = PaperSessionService.from_checkpoint_state(
-        decode_paper_session_state(transported),
+        transported_state,
         now_provider=lambda: restored_clock[0],
     )
 
@@ -418,6 +421,9 @@ def test_paper_checkpoint_uses_decimal_text_and_rejects_unknown_format() -> None
 
     assert payload["positions"][0]["entry_price"] == "101.1"
     assert "api_key" not in json.dumps(payload).lower()
+    payload["orders"][0]["outcome"]["risk_decision"].pop("exposure")
+    prior_checkpoint = decode_paper_session_state(payload)
+    assert prior_checkpoint.orders[0].outcome.risk_decision.exposure is None
     payload["format_version"] = 2
     with pytest.raises(ValueError, match="Unsupported"):
         decode_paper_session_state(payload)

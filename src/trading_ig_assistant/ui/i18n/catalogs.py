@@ -769,6 +769,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "paper.open_succeeded": "Position ouverte dans la session de simulation locale.",
         "paper.open_invalid": "Soumission de simulation invalide.",
+        "paper.scanner_changed": "Le signal du Scanner a changé. Réexaminez la proposition.",
         "paper.open_stale": "Ouverture simulée refusée : la cotation a expiré.",
         "paper.open_expired": "Ouverture simulée refusée : le brouillon a expiré.",
         "paper.open_failed": "Ouverture simulée refusée : {detail}",
@@ -1299,6 +1300,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "monitor.detail": "{product} · {strategy} · Détectée {detected} · Valide jusqu’au {expiry}",
         "monitor.reference": "Proposition {proposal}",
+        "monitor.scanner_origin": "Signal d’origine {signal}",
+        "monitor.risk_amounts": "    Perte estimée {loss} · Budget {budget}",
+        "monitor.risk_capacity": (
+            "    Positions au contrôle {used}/{limit} · Marché {market_used}/{market_limit}"
+        ),
         "monitor.position_reference": "    Position {position}",
         "monitor.no_selection": "Sélectionnez une proposition ou une position liée.",
         "monitor.column.market": "Marché",
@@ -1306,6 +1312,17 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.column.technical": "Note tech.",
         "monitor.scanner.heading": "Signaux du Scanner · avant soumission",
         "monitor.scanner.empty": "En attente des données du Scanner.",
+        "monitor.scanner.stage_summary": "{market} · {reason}\n{stage}",
+        "monitor.scanner.stage.candidate": (
+            "Dans Valeurs suivies → Analyse technique, double-cliquez sur le signal "
+            "pour préparer le ticket. Le ticket contrôle le prix et le risque."
+        ),
+        "monitor.scanner.stage.watch": "Signal à surveiller. Proposition en attente.",
+        "monitor.scanner.stage.not_qualified": "Signal écarté au stade du Scanner.",
+        "monitor.scanner.stage.waiting": "Analyse requise avant la préparation d’une proposition.",
+        "watchlist.scanner_proposal.hint": "Double-cliquez sur le signal pour préparer le ticket.",
+        "watchlist.scanner_proposal.unavailable": "Ce signal ne peut pas servir à une proposition.",
+        "watchlist.scanner_proposal.quote": "Attendez une cotation utilisable pour ce produit.",
         "monitor.scanner.state.disconnected": "Hors connexion",
         "monitor.scanner.state.feed_unavailable": "Flux indisponible",
         "monitor.scanner.state.paused": "En pause",
@@ -2139,6 +2156,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "paper.open_succeeded": "Position opened in the local simulation session.",
         "paper.open_invalid": "Invalid simulation submission.",
+        "paper.scanner_changed": "The Scanner signal has changed. Review the proposal again.",
         "paper.open_stale": "Simulated opening refused: the quote has expired.",
         "paper.open_expired": "Simulated opening refused: the draft has expired.",
         "paper.open_failed": "Simulated opening refused: {detail}",
@@ -2651,6 +2669,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "monitor.detail": "{product} · {strategy} · Detected {detected} · Valid until {expiry}",
         "monitor.reference": "Proposal {proposal}",
+        "monitor.scanner_origin": "Source signal {signal}",
+        "monitor.risk_amounts": "    Estimated loss {loss} · Budget {budget}",
+        "monitor.risk_capacity": (
+            "    Positions at review {used}/{limit} · Market {market_used}/{market_limit}"
+        ),
         "monitor.position_reference": "    Position {position}",
         "monitor.no_selection": "Select a proposal or a linked position.",
         "monitor.column.market": "Market",
@@ -2658,6 +2681,17 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.column.technical": "Tech. score",
         "monitor.scanner.heading": "Scanner signals · before submission",
         "monitor.scanner.empty": "Waiting for Scanner data.",
+        "monitor.scanner.stage_summary": "{market} · {reason}\n{stage}",
+        "monitor.scanner.stage.candidate": (
+            "In Watchlist → Technical analysis, double-click the signal to prepare the ticket. "
+            "The ticket checks the product, price and risk."
+        ),
+        "monitor.scanner.stage.watch": "Signal to monitor. Proposal on hold.",
+        "monitor.scanner.stage.not_qualified": "Filtered out at the Scanner stage.",
+        "monitor.scanner.stage.waiting": "Analysis required before preparing a proposal.",
+        "watchlist.scanner_proposal.hint": "Double-click the signal to prepare the proposal.",
+        "watchlist.scanner_proposal.unavailable": "This signal is unavailable for a proposal.",
+        "watchlist.scanner_proposal.quote": "Wait for a usable quote for this product.",
         "monitor.scanner.state.disconnected": "Disconnected",
         "monitor.scanner.state.feed_unavailable": "Feed unavailable",
         "monitor.scanner.state.paused": "Paused",

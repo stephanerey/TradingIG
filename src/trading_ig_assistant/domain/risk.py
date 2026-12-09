@@ -161,11 +161,29 @@ class RiskRequest:
 
 
 @dataclass(frozen=True)
+class RiskExposureFacts:
+    """Exposure slots compared with their limits during an opening decision."""
+
+    global_used: int
+    global_limit: int
+    underlying_used: int
+    underlying_limit: int
+
+    def __post_init__(self) -> None:
+        counts = (self.global_used, self.global_limit, self.underlying_used, self.underlying_limit)
+        if min(counts) < 0:
+            raise ValueError("exposure counts and limits must not be negative")
+        if self.underlying_used > self.global_used:
+            raise ValueError("underlying exposure cannot exceed global exposure")
+
+
+@dataclass(frozen=True)
 class RiskDecision:
     status: RiskDecisionStatus
     reasons: tuple[RiskRejectionReason, ...] = ()
     budget_reference: Decimal | None = None
     estimated_loss_reference: Decimal | None = None
+    exposure: RiskExposureFacts | None = None
 
     @property
     def approved(self) -> bool:

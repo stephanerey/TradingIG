@@ -215,7 +215,7 @@ def test_dashboard_page_renders_read_only_paper_rows_and_honest_na() -> None:
     )
     assert "snapshot" in page.equity_history_message.text().lower()
     assert page._kpis["win_rate"].value.text() == "100.00%"
-    assert page._kpis["drawdown"].value.text() == "0 EUR"
+    assert page._kpis["drawdown"].value.text() == "0.00 EUR"
     assert len(page.performance_plot.getPlotItem().items) == 1
 
     page.performance_mode.setCurrentIndex(page.performance_mode.findData("percent"))

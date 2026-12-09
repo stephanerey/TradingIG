@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
+SCANNER_PROPOSAL_ORIGIN = "proposal-origin:scanner-v1"
+
 
 class ProposalState(StrEnum):
     DETECTED = "detected"

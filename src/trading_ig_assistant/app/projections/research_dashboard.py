@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
+
 
 @dataclass(frozen=True)
 class ProposalWatchVM:
@@ -17,6 +19,7 @@ class ProposalWatchVM:
     reason_codes: tuple[str, ...]
     created_at_utc: datetime | None = None
     signal_id: str | None = None
+    scanner_origin: bool = False
 
     def __post_init__(self) -> None:
         if not all(
@@ -68,6 +71,7 @@ class RecentDecisionVM:
     risk_decision_id: str | None = None
     order_id: str | None = None
     position_id: str | None = None
+    risk_audit: ProposalRiskAudit | None = None
 
     def __post_init__(self) -> None:
         if not all(value.strip() for value in (self.decision_id, self.proposal_id, self.decision)):
