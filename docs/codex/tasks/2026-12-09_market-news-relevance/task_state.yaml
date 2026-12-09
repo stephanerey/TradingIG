@@ -1,0 +1,21 @@
+schema_version: 1
+task_id: "2026-12-09_market-news-relevance"
+status: verified
+objective: "Rendre pertinente et explicable la note d’actualité par marché."
+scope:
+  allowed: ["flux publics", "tri par marché", "analyse OpenAI manuelle et confirmée", "GUI V2"]
+  excluded: ["appel automatique", "ordre", "modification du Scanner", "note prédictive de rentabilité"]
+requirements: ["SR Method 4.1", "publication authentique", "provenance citée", "confirmation unique", "portée temporelle"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/adapters/official_market_watch.py"
+  - "src/trading_ig_assistant/services/market_news_relevance.py"
+  - "src/trading_ig_assistant/services/market_news_analysis.py"
+  - "src/trading_ig_assistant/app/qt_market_watch_controller.py"
+  - "src/trading_ig_assistant/ui/pages/market_sentiment_panel.py"
+verification:
+  status: pass
+  checks: ["sources réelles", "fenêtres de veille", "OpenAI simulé", "GUI Windows", "régression"]
+next_action: "Constater une première analyse confirmée par l’opérateur avec sa configuration OpenAI."
+stop_reason: null

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_sentiment import (
+    SENTIMENT_HORIZONS,
     SENTIMENT_POLICY_VERSION,
     MarketSentiment,
     SentimentEvidence,
@@ -22,16 +23,13 @@ from trading_ig_assistant.services.market_intelligence_service import (
     canonicalize_source_url,
     normalize_headline,
 )
+from trading_ig_assistant.services.market_news_relevance import market_news_relevance_rank
 
 __all__ = ["GDP_BACKGROUND_LIFETIME", "SENTIMENT_POLICY_VERSION", "score_market_sentiment"]
 
 FED_HOLD_BEFORE = timedelta(minutes=30)
 FED_HOLD_AFTER = timedelta(minutes=15)
 GDP_BACKGROUND_LIFETIME = timedelta(days=120)
-_HORIZONS = {
-    SentimentHorizon.INTRADAY: timedelta(hours=6),
-    SentimentHorizon.DAY: timedelta(hours=24),
-}
 _FED_HOST = "www.federalreserve.gov"
 _EIA_HOST = "www.eia.gov"
 _EUROSTAT_GDP_PATH = "/eurostat/databrowser/view/namq_10_gdp/default/table"
@@ -134,7 +132,7 @@ def score_market_sentiment(
 
     if as_of_utc.tzinfo is None or as_of_utc.utcoffset() != UTC.utcoffset(as_of_utc):
         raise ValueError("market sentiment evaluation must use UTC")
-    duration = _HORIZONS[horizon]
+    duration = SENTIMENT_HORIZONS[horizon]
     relevant = tuple(
         item for item in items if market in item.markets and item.observed_at_utc <= as_of_utc
     )
@@ -234,6 +232,10 @@ def _directional_evidence(
             if item.gdp_release is None
             and item.scheduled_at_utc is None
             and item.scheduled_date is None
+            and (
+                market not in (CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40)
+                or market_news_relevance_rank(market, item) > 0
+            )
         ),
         key=lambda item: (
             item.observed_at_utc,

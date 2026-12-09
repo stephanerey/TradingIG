@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_watch import WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
-SENTIMENT_POLICY_VERSION = "sentiment-watch-v2"
+if TYPE_CHECKING:
+    from trading_ig_assistant.services.market_news_analysis import MarketNewsAssessment
+
+
+SENTIMENT_POLICY_VERSION = "sentiment-watch-v3"
 
 
 class SentimentHorizon(StrEnum):
     INTRADAY = "intraday"
     DAY = "day"
+    WEEK = "week"
+
+
+SENTIMENT_HORIZONS = {
+    SentimentHorizon.INTRADAY: timedelta(hours=6),
+    SentimentHorizon.DAY: timedelta(hours=24),
+    SentimentHorizon.WEEK: timedelta(days=7),
+}
 
 
 @dataclass(frozen=True)
@@ -44,3 +57,11 @@ class MarketSentiment:
     policy_version: str = SENTIMENT_POLICY_VERSION
     calendar_covered: bool = False
     background: SentimentEvidence | None = None
+
+
+@dataclass(frozen=True)
+class MarketNewsAnalysisState:
+    market: CanonicalUnderlyingId
+    horizon: SentimentHorizon
+    status: str
+    assessment: MarketNewsAssessment | None = None

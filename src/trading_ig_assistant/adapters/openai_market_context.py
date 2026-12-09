@@ -104,27 +104,35 @@ class OpenAIResponsesMarketContextProvider:
             self._config.model,
             self._config.max_output_tokens,
         )
-        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        if len(body) > self._config.max_request_bytes:
-            raise OpenAIContextProviderError("OpenAI context request exceeds its size limit")
-        headers = {
-            "Authorization": f"Bearer {self._config.api_key.reveal()}",
-            "Content-Type": "application/json",
-            "User-Agent": "TradingIG-context/0.1",
-        }
-        try:
-            response = self._transport(
-                self._config.endpoint,
-                headers,
-                body,
-                self._config.timeout_seconds,
-                self._config.max_response_bytes,
-            )
-            return _parse_response(response, self._config.max_response_bytes)
-        except OpenAIContextProviderError:
-            raise
-        except Exception as exc:
-            raise OpenAIContextProviderError("OpenAI context request failed") from exc
+        return request_openai_responses_json(self._config, payload, transport=self._transport)
+
+
+def request_openai_responses_json(
+    config: OpenAIContextProviderConfig,
+    payload: Mapping[str, object],
+    *,
+    transport: ResponsesTransport | None = None,
+) -> Mapping[str, object]:
+    """Send a bounded structured request to the pinned Responses endpoint."""
+
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(body) > config.max_request_bytes:
+        raise OpenAIContextProviderError("OpenAI context request exceeds its size limit")
+    headers = {
+        "Authorization": f"Bearer {config.api_key.reveal()}",
+        "Content-Type": "application/json",
+        "User-Agent": "TradingIG-context/0.1",
+    }
+    send = transport or _fetch_response
+    try:
+        response = send(
+            config.endpoint, headers, body, config.timeout_seconds, config.max_response_bytes
+        )
+        return _parse_response(response, config.max_response_bytes)
+    except OpenAIContextProviderError:
+        raise
+    except Exception as exc:
+        raise OpenAIContextProviderError("OpenAI context request failed") from exc
 
 
 def _request_payload(
@@ -328,12 +336,19 @@ def _parse_response(
     if len(texts) != 1:
         raise OpenAIContextProviderError("OpenAI returned ambiguous structured output")
     try:
-        parsed = json.loads(texts[0])
-    except json.JSONDecodeError as exc:
+        parsed = json.loads(texts[0], object_pairs_hook=_unique_json_object)
+    except ValueError as exc:
         raise OpenAIContextProviderError("OpenAI structured output is invalid JSON") from exc
     if not isinstance(parsed, Mapping):
         raise OpenAIContextProviderError("OpenAI structured output is not an object")
     return parsed
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("JSON object contains duplicate fields")
+    return fields
 
 
 def _is_sequence(value: object) -> bool:

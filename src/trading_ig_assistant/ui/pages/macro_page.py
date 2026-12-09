@@ -237,6 +237,15 @@ class MacroPage(QtWidgets.QWidget):
                     rest_status=rest_status, stream_status=stream_status
                 )
             controller.snapshot_changed.connect(self.sentiment_panel.set_watch_snapshot)
+            if hasattr(controller, "news_analysis_changed"):
+                self.sentiment_panel.news_analysis_requested.connect(controller.prepare_news_analysis)
+                self.sentiment_panel.news_analysis_confirmed.connect(controller.start_news_analysis)
+                self.sentiment_panel.news_analysis_discarded.connect(controller.discard_news_analysis)
+                controller.news_analysis_preview_ready.connect(
+                    self.sentiment_panel.set_news_analysis_preview
+                )
+                controller.news_analysis_changed.connect(self.sentiment_panel.set_news_analysis_state)
+                self.sentiment_panel.enable_news_analysis()
             self.market_watch_panel = MarketWatchPanel(self._language, controller)
             self.sentiment_panel.watch_requested.connect(self._open_market_watch)
             self.tabs.addTab(self.market_watch_panel, self._language.text("watch.tab"))

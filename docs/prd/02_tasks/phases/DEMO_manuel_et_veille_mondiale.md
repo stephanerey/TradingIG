@@ -160,3 +160,10 @@ Le France 40 affiche également un **contexte de fond France**, alimenté par
 le PIB réel trimestriel d’Eurostat. La valeur est multipliée par 50, arrondie
 et plafonnée à ±20 points. Le caractère trimestriel et la date de mise à jour
 sont visibles dans la vue. [Source du PIB](https://ec.europa.eu/eurostat/databrowser/view/namq_10_gdp/default/table?lang=fr)
+
+**Analyser l’actualité** propose un aperçu des titres récents et une
+interprétation OpenAI confirmée pour le marché sélectionné. Les horizons
+disponibles sont 6 h, 24 h et le recul de 7 jours. Pour les indices français
+et allemand, les flux conjoncturels Insee et Eurostat apportent des annonces
+publiques horodatées. Les agrégats régionaux restent contextuels lorsqu’ils
+ne fournissent pas de donnée pour le marché visé.

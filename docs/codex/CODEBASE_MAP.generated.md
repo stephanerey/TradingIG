@@ -159,6 +159,8 @@
 - `src/trading_ig_assistant/services/market_intelligence_scheduler.py`
 - `src/trading_ig_assistant/services/market_intelligence_service.py`
 - `src/trading_ig_assistant/services/market_navigation_catalog_service.py`
+- `src/trading_ig_assistant/services/market_news_analysis.py`
+- `src/trading_ig_assistant/services/market_news_relevance.py`
 - `src/trading_ig_assistant/services/market_scanner_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_replay_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_service.py`

@@ -1,5 +1,17 @@
 # CURRENT_STATE.md — TradingIG
 
+## Pertinence de la note d’actualité — 2026-12-09
+
+- Le France 40 reçoit les publications conjoncturelles de l’Insee, et les
+  indices européens reçoivent les indicateurs Eurostat horodatés. Les
+  communiqués institutionnels génériques quittent la liste par marché.
+- **Macro / IA → Note par marché → Analyser l’actualité** prépare un aperçu de
+  titres publics qualifiés à 6 h, 24 h ou 7 jours. Une confirmation lance un
+  appel OpenAI borné. L’interprétation citée expire dans la session et
+  l’application calcule les contributions.
+- Le contrôle Windows a utilisé les vraies sources et un retour OpenAI
+  simulé. [Vérification du lot](codex/tasks/2026-12-09_market-news-relevance/verification.md)
+
 ## Note d’actualité par marché — 2026-12-08
 
 - **Macro / IA → Note par marché** expose la note technique du Scanner,

@@ -12,6 +12,8 @@ from trading_ig_assistant.adapters.official_market_watch import (
     COUNCIL_NEWS_URL,
     EUROSTAT_CALENDAR_REFERENCE,
     EUROSTAT_CALENDAR_URL,
+    EUROSTAT_EURO_INDICATORS_URL,
+    INSEE_CONJONCTURE_URL,
     WHITE_HOUSE_ACTIONS_URL,
     _SameSourceRedirect,
     official_market_watch_sources,
@@ -19,6 +21,7 @@ from trading_ig_assistant.adapters.official_market_watch import (
 from trading_ig_assistant.adapters.official_rss_news import FetchedDocument, RssFetcher
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_watch import WatchSource
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 NOW = datetime(2026, 12, 8, 17, tzinfo=UTC)
 DECEMBER_FED = "https://www.federalreserve.gov/newsevents/2026-december.htm"
@@ -72,8 +75,8 @@ def _fed_row(time: str, title: str, day: str) -> str:
 def test_official_market_watch_registers_public_independent_source_intervals() -> None:
     sources = official_market_watch_sources()
 
-    assert len({source.source_id for source in sources}) == len(sources) == 12
-    assert sum(source.kind == "official" for source in sources) == 8
+    assert len({source.source_id for source in sources}) == len(sources) == 14
+    assert sum(source.kind == "official" for source in sources) == 10
     assert sum(source.kind == "calendar" for source in sources) == 4
     assert all(not source.uses_credits for source in sources)
     assert all(
@@ -82,6 +85,98 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
         if source.kind == "official"
     )
     assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
+
+
+def test_insee_keeps_dated_french_industrial_news_and_excludes_generic_items() -> None:
+    relevant = "En octobre 2026, la production manufacturière augmente fortement (+2,2 %)"
+    irrelevant = "Statistiques locales sur les résidences secondaires"
+    date_tag = "<pubDate>Fri, 04 Dec 2026 07:45:00 GMT</pubDate>"
+    body = _rss(
+        f"<item><title>{relevant}</title>"
+        f"<link>https://www.insee.fr/fr/statistiques/9180144</link>{date_tag}</item>"
+        f"<item><title>{irrelevant}</title>"
+        f"<link>https://www.insee.fr/fr/statistiques/9180145</link>{date_tag}</item>"
+    )
+    source = _source(
+        "insee-conjoncture-rss",
+        _document(INSEE_CONJONCTURE_URL, "application/rss+xml;charset=UTF-8", body),
+    )
+
+    (item,) = source.poll(NOW).items
+
+    assert item.title == relevant
+    assert item.published_at_utc == datetime(2026, 12, 4, 7, 45, tzinfo=UTC)
+    assert item.updated_at_utc is None
+    assert item.category is ContextCategory.GROWTH
+    assert "insee-conjoncture" in item.tags
+    assert item.markets == (CanonicalUnderlyingId.FRANCE_40,)
+
+
+def _indicator_atom(*, times: str, host: str = "ec.europa.eu") -> str:
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+        "<title>GDP up by 0.4% and employment stable in the euro area</title>"
+        '<link rel="self" href="https://ec.europa.eu/eurostat/feeds"/>'
+        f'<link rel="alternate" href="https://{host}/eurostat/product?code=2-07122026-ap"/>'
+        "<id>2-07122026-ap</id>"
+        f"{times}<summary>Third-party text is not retained.</summary></entry></feed>"
+    )
+
+
+def test_eurostat_atom_distinguishes_publication_from_revision() -> None:
+    body = _indicator_atom(
+        times="<published>2026-12-07T10:00:00Z</published>"
+        "<updated>2026-12-07T15:00:00+01:00</updated>"
+    )
+    source = _source(
+        "eurostat-euro-indicators-atom",
+        _document(EUROSTAT_EURO_INDICATORS_URL, "application/atom+xml;charset=UTF-8", body),
+    )
+
+    (item,) = source.poll(NOW).items
+
+    assert item.published_at_utc == datetime(2026, 12, 7, 10, tzinfo=UTC)
+    assert item.updated_at_utc == datetime(2026, 12, 7, 14, tzinfo=UTC)
+    assert item.source_url == "https://ec.europa.eu/eurostat/product?code=2-07122026-ap"
+    assert item.markets == (CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40)
+    assert item.category is ContextCategory.GROWTH
+    assert item.tags == ("europe", "eurostat-indicator")
+
+
+def test_eurostat_updated_only_never_invents_publication() -> None:
+    source = _source(
+        "eurostat-euro-indicators-atom",
+        _document(
+            EUROSTAT_EURO_INDICATORS_URL,
+            "application/atom+xml",
+            _indicator_atom(times="<updated>2026-12-07T14:00:00Z</updated>"),
+        ),
+    )
+    (item,) = source.poll(NOW).items
+
+    assert item.published_at_utc is None
+    assert item.updated_at_utc == datetime(2026, 12, 7, 14, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("times", "host"),
+    [
+        ("<published>2026-12-09T10:00:00Z</published>", "ec.europa.eu"),
+        ("<published>2026-12-07T10:00:00</published>", "ec.europa.eu"),
+        ("<published>2026-12-07T10:00:00Z</published>", "example.net"),
+    ],
+)
+def test_eurostat_atom_rejects_untrusted_time_or_link(times: str, host: str) -> None:
+    source = _source(
+        "eurostat-euro-indicators-atom",
+        _document(
+            EUROSTAT_EURO_INDICATORS_URL,
+            "application/atom+xml",
+            _indicator_atom(times=times, host=host),
+        ),
+    )
+    with pytest.raises(ValueError):
+        source.poll(NOW)
 
 
 def test_bank_of_england_rss_keeps_exact_time_and_official_link() -> None:

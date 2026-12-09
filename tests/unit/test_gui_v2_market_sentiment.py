@@ -7,13 +7,19 @@ from PyQt5 import QtGui, QtWidgets
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
 from trading_ig_assistant.domain.context_sources import ContextCategory
-from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
+from trading_ig_assistant.domain.macro_context import DirectionalBias
+from trading_ig_assistant.domain.market_sentiment import MarketNewsAnalysisState, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
     WatchItem,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.market_news_analysis import (
+    MarketNewsAnalysisRequest,
+    MarketNewsAssessment,
+    MarketNewsEvidence,
+)
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.market_sentiment_panel import MarketSentimentPanel
@@ -292,6 +298,159 @@ def test_technical_note_uses_transport_status_to_explain_wait_for_candles():
     assert technical.detail.text() == "0/24 bougies clôturées"
     panel.set_scanner_snapshot(replace(scanner, rows=(replace(no_candles, observed_candles=6),)))
     assert technical.detail.text() == "6/24 bougies clôturées"
+    panel.close()
+    language.close()
+    app.processEvents()
+
+
+def _news_preview() -> MarketNewsAnalysisRequest:
+    item = WatchItem(
+        "fr-growth",
+        "Industrial production in France rose in October",
+        "Insee",
+        "https://www.insee.fr/fr/statistiques/1234567",
+        ContextCategory.GROWTH,
+        NOW - timedelta(minutes=5),
+        published_at_utc=NOW - timedelta(minutes=10),
+        markets=(FRANCE,),
+    )
+    return MarketNewsAnalysisRequest(
+        FRANCE,
+        SentimentHorizon.WEEK,
+        (item,),
+        NOW,
+        NOW + timedelta(hours=1),
+        "test-model",
+        600,
+        "fr",
+    )
+
+
+def test_news_preview_requires_consent_for_the_selected_market_and_horizon() -> None:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    panel.enable_news_analysis()
+    panel.show()
+    requested = []
+    accepted = []
+    discarded = []
+    panel.news_analysis_requested.connect(lambda *args: requested.append(args))
+    panel.news_analysis_confirmed.connect(accepted.append)
+    panel.news_analysis_discarded.connect(discarded.append)
+    request = _news_preview()
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    panel.horizon_combo.setCurrentIndex(panel.horizon_combo.findData(SentimentHorizon.WEEK.value))
+
+    panel.news_analysis_button.click()
+    assert requested == [(FRANCE.value, SentimentHorizon.WEEK.value, "fr_FR")]
+    assert not accepted
+    assert panel.horizon_combo.currentText() == "Contexte récent · 7 j"
+
+    panel.set_news_analysis_preview(request)
+    dialog = panel._news_preview
+    assert dialog is not None
+    assert not panel.news_analysis_button.isEnabled()
+    assert request.items[0].title in dialog.facts.toPlainText()
+    assert "Publication 2026-12-08 18:30 UTC" in dialog.facts.toPlainText()
+    assert "Réception 2026-12-08 18:35 UTC" in dialog.facts.toPlainText()
+    assert dialog.cancel_button.isDefault()
+    dialog.cancel_button.click()
+    assert discarded == [request]
+    assert not accepted
+
+    panel.set_news_analysis_preview(request)
+    panel._news_preview.confirm_button.click()
+    assert accepted == [request]
+
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    panel.set_news_analysis_preview(request)
+    assert panel._news_preview is None
+    assert discarded == [request, request]
+    assert accepted == [request]
+    panel.close()
+    language.close()
+    app.processEvents()
+
+
+def test_news_assessment_updates_the_primary_cards_without_leaking_to_another_scope(
+    monkeypatch,
+) -> None:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    panel.enable_news_analysis()
+    watch = _watch()
+    panel.set_watch_snapshot(watch)
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    horizon = SentimentHorizon.WEEK
+    panel.horizon_combo.setCurrentIndex(panel.horizon_combo.findData(horizon.value))
+    request = _news_preview()
+    proof = MarketNewsEvidence(
+        item=request.items[0],
+        contribution=15,
+        reason_code="growth",
+        fact_excerpt="Industrial production in France rose",
+        bias=DirectionalBias.BULLISH,
+    )
+    news = MarketNewsAssessment(
+        market=FRANCE,
+        horizon=horizon,
+        score=15,
+        bias=DirectionalBias.BULLISH,
+        impact="low",
+        confidence="medium",
+        evidence=(proof,),
+        contradictory=False,
+        as_of_utc=NOW,
+        evaluated_at_utc=NOW + timedelta(seconds=1),
+        expires_at_utc=NOW + timedelta(hours=1),
+        model=request.model,
+    )
+
+    panel.set_news_analysis_state(MarketNewsAnalysisState(FRANCE, horizon, "busy"))
+    assert not panel.news_analysis_button.isEnabled()
+    assert "OpenAI analyse" in panel.news_analysis_status.text()
+    panel.set_news_analysis_state(MarketNewsAnalysisState(FRANCE, horizon, "ready", news))
+    assert panel.news_analysis_button.isEnabled()
+    assert panel._metrics["sentiment"].title.text() == "Note d’actualité · IA"
+    assert panel._metrics["sentiment"].value.text() == "+15 / 100"
+    assert panel._metrics["impact"].value.text() == "Faible"
+    assert panel._metrics["confidence"].value.text() == "Modérée"
+    assert "Faits cités 1" in panel.news_analysis_status.text()
+    assert panel.evidence_table.item(0, 3).text() == "+15"
+    assert proof.fact_excerpt in panel.detail.text()
+    assert "Activité et croissance" in panel.evidence_table.item(0, 4).text()
+    opened = []
+    monkeypatch.setattr(
+        QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString())
+    )
+    panel.open_source.click()
+    assert opened == [proof.item.source_url]
+
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    assert panel._metrics["sentiment"].title.text() == "Note d’actualité"
+    assert panel._metrics["sentiment"].value.text() != "+15 / 100"
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    assert panel._metrics["sentiment"].value.text() == "+15 / 100"
+
+    contradictory = replace(
+        news, score=None, bias=DirectionalBias.UNKNOWN, confidence="low", contradictory=True
+    )
+    panel.set_news_analysis_state(MarketNewsAnalysisState(FRANCE, horizon, "ready", contradictory))
+    assert "se contredisent" in panel.news_analysis_status.text()
+    assert panel._metrics["sentiment"].title.text() == "Note d’actualité · IA"
+    assert panel._metrics["sentiment"].value.text() == "Inconnu"
+
+    expired = tuple(
+        replace(item, as_of_utc=news.expires_at_utc) if item.market is FRANCE else item
+        for item in watch.sentiments
+    )
+    panel.set_watch_snapshot(replace(watch, sentiments=expired))
+    assert "périmée" in panel.news_analysis_status.text()
+    assert panel._metrics["sentiment"].value.text() == "Inconnu"
+    panel.set_news_analysis_state(MarketNewsAnalysisState(FRANCE, horizon, "no_evidence"))
+    assert "Aucune actualité qualifiée" in panel.news_analysis_status.text()
     panel.close()
     language.close()
     app.processEvents()

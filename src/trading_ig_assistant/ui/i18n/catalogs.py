@@ -15,6 +15,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.horizon": "Horizon",
         "sentiment.horizon.intraday": "Intrajournalier · 6 h",
         "sentiment.horizon.day": "Journée · 24 h",
+        "sentiment.horizon.week": "Contexte récent · 7 j",
         "sentiment.as_of": "Évalué le {stamp}",
         "sentiment.metric.technical": "Note technique",
         "sentiment.metric.sentiment": "Note d’actualité",
@@ -60,6 +61,54 @@ CATALOGS: dict[str, dict[str, str]] = {
             "trimestrielle du PIB, dans la limite de ±20. La note d’actualité couvre les "
             "annonces qualifiées sur l’horizon sélectionné."
         ),
+        "sentiment.news.action": "Analyser l’actualité",
+        "sentiment.news.action_hint": "Prépare un aperçu des titres qualifiés pour ce marché.",
+        "sentiment.news.metric": "Note d’actualité · IA",
+        "sentiment.news.evidence": "Actualités examinées par l’IA",
+        "sentiment.news.fact": "Passage cité « {fact} »",
+        "sentiment.news.local_score": "Règles locales {score}/100",
+        "sentiment.news.status.idle": "Aperçu des titres qualifiés avant chaque appel OpenAI.",
+        "sentiment.news.status.ready": "Faits cités {count} · {model} · jusqu’au {until}",
+        "sentiment.news.status.busy": "OpenAI analyse les titres approuvés.",
+        "sentiment.news.status.no_evidence": (
+            "Aucune actualité qualifiée pour ce marché et cet horizon. "
+            "Actualisez la veille ou essayez un horizon plus long."
+        ),
+        "sentiment.news.status.no_key": "Configurez OpenAI dans Paramètres pour lancer l’analyse.",
+        "sentiment.news.status.failed": "Analyse indisponible. Réessayez depuis un nouvel aperçu.",
+        "sentiment.news.status.expired": "Analyse périmée. Préparez un nouvel aperçu.",
+        "sentiment.news.status.inconclusive": (
+            "Les faits sélectionnés ne dégagent pas de biais exploitable · {model}"
+        ),
+        "sentiment.news.status.conflicting": "Les faits cités se contredisent · {model}",
+        "sentiment.news.preview.title": "Aperçu de l’analyse d’actualité",
+        "sentiment.news.preview.context": (
+            "{market} · {horizon} · {model}\n"
+            "Données au {stamp} · environ {estimate} jetons en entrée · {maximum} en sortie max."
+        ),
+        "sentiment.news.preview.facts": "Titres et dates transmis à OpenAI",
+        "sentiment.news.preview.headline": (
+            "{number}. {title}\n{source} · Publication {published} · Réception {received}"
+        ),
+        "sentiment.news.preview.notice": (
+            "La confirmation autorise un appel OpenAI pouvant être facturé. "
+            "La demande contient les métadonnées publiques des titres et le marché sélectionné."
+        ),
+        "sentiment.news.preview.send": "Envoyer à OpenAI",
+        "sentiment.news.preview.cancel": "Annuler",
+        "sentiment.news.reason.growth": "Activité et croissance",
+        "sentiment.news.reason.prices": "Prix et inflation",
+        "sentiment.news.reason.rates": "Taux et politique monétaire",
+        "sentiment.news.reason.earnings": "Résultats d’entreprise",
+        "sentiment.news.reason.energy": "Prix ou approvisionnement énergétique",
+        "sentiment.news.reason.trade": "Commerce et chaînes d’approvisionnement",
+        "sentiment.news.reason.financial_stability": "Stabilité financière",
+        "sentiment.news.reason.geopolitics": "Risque géopolitique",
+        "sentiment.news.reason.insufficient": "Titre trop peu précis",
+        "sentiment.news.reason.irrelevant": "Lien avec le marché insuffisant",
+        "sentiment.news.reason.mixed": "Effets opposés",
+        "sentiment.news.reason.duplicate": "Même effet déjà compté",
+        "sentiment.news.reason.regional_context": "Indicateur régional, contexte seulement",
         "sentiment.no_direction": "Preuves directionnelles insuffisantes",
         "sentiment.discordant": "Preuves contradictoires",
         "sentiment.risk": "Risque événementiel · {level}",
@@ -1223,6 +1272,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.horizon": "Horizon",
         "sentiment.horizon.intraday": "Intraday · 6 h",
         "sentiment.horizon.day": "Day · 24 h",
+        "sentiment.horizon.week": "Recent context · 7 days",
         "sentiment.as_of": "Assessed {stamp}",
         "sentiment.metric.technical": "Technical score",
         "sentiment.metric.sentiment": "News score",
@@ -1266,6 +1316,54 @@ CATALOGS: dict[str, dict[str, str]] = {
             "growth, capped at ±20. The news score uses qualified releases over the "
             "selected horizon."
         ),
+        "sentiment.news.action": "Analyze market news",
+        "sentiment.news.action_hint": "Preview eligible headlines for this market.",
+        "sentiment.news.metric": "News score · AI",
+        "sentiment.news.evidence": "Headlines reviewed by AI",
+        "sentiment.news.fact": "Quoted passage “{fact}”",
+        "sentiment.news.local_score": "Local rules {score}/100",
+        "sentiment.news.status.idle": "Preview eligible headlines before each OpenAI request.",
+        "sentiment.news.status.ready": "Cited facts {count} · {model} · until {until}",
+        "sentiment.news.status.busy": "OpenAI is reviewing the approved headlines.",
+        "sentiment.news.status.no_evidence": (
+            "No eligible news for this market and horizon. "
+            "Refresh the watch or try a longer horizon."
+        ),
+        "sentiment.news.status.no_key": "Configure OpenAI in Settings to run the analysis.",
+        "sentiment.news.status.failed": "Analysis unavailable. Try again from a new preview.",
+        "sentiment.news.status.expired": "Analysis expired. Prepare a new preview.",
+        "sentiment.news.status.inconclusive": (
+            "The selected facts suggest no usable bias · {model}"
+        ),
+        "sentiment.news.status.conflicting": "The cited facts conflict · {model}",
+        "sentiment.news.preview.title": "Market news analysis preview",
+        "sentiment.news.preview.context": (
+            "{market} · {horizon} · {model}\n"
+            "Data as of {stamp} · about {estimate} input tokens · {maximum} output tokens max."
+        ),
+        "sentiment.news.preview.facts": "Headlines and dates sent to OpenAI",
+        "sentiment.news.preview.headline": (
+            "{number}. {title}\n{source} · Published {published} · Received {received}"
+        ),
+        "sentiment.news.preview.notice": (
+            "Confirming allows one OpenAI request that may incur charges. "
+            "The request contains public headline metadata and the selected market."
+        ),
+        "sentiment.news.preview.send": "Send to OpenAI",
+        "sentiment.news.preview.cancel": "Cancel",
+        "sentiment.news.reason.growth": "Activity and growth",
+        "sentiment.news.reason.prices": "Prices and inflation",
+        "sentiment.news.reason.rates": "Rates and monetary policy",
+        "sentiment.news.reason.earnings": "Company earnings",
+        "sentiment.news.reason.energy": "Energy prices or supply",
+        "sentiment.news.reason.trade": "Trade and supply chains",
+        "sentiment.news.reason.financial_stability": "Financial stability",
+        "sentiment.news.reason.geopolitics": "Geopolitical risk",
+        "sentiment.news.reason.insufficient": "Headline lacks detail",
+        "sentiment.news.reason.irrelevant": "Limited relevance to this market",
+        "sentiment.news.reason.mixed": "Opposing effects",
+        "sentiment.news.reason.duplicate": "Same effect already counted",
+        "sentiment.news.reason.regional_context": "Regional indicator for context",
         "sentiment.no_direction": "Insufficient directional evidence",
         "sentiment.discordant": "Conflicting evidence",
         "sentiment.risk": "Event risk · {level}",

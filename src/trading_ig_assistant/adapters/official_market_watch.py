@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from html.parser import HTMLParser
+from unicodedata import combining, normalize
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -26,16 +27,29 @@ from trading_ig_assistant.adapters.official_rss_news import (
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 BLS_CALENDAR_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
 BEA_CALENDAR_URL = "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics"
 EUROSTAT_CALENDAR_URL = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=2"
 EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
+INSEE_CONJONCTURE_URL = "https://www.insee.fr/fr/flux/3"
+_EUROSTAT_PORTLET = "estatsearchportlet_WAR_estatsearchportlet_INSTANCE_OaTpFrwlabNK"
+EUROSTAT_EURO_INDICATORS_URL = (
+    "https://ec.europa.eu/eurostat/web/main/news/euro-indicators"
+    f"?p_p_id={_EUROSTAT_PORTLET}&p_p_lifecycle=2&p_p_state=normal&p_p_mode=view"
+    "&p_p_resource_id=atom&p_p_cacheability=cacheLevelPage"
+    f"&_{_EUROSTAT_PORTLET}_pageNumber=1&_{_EUROSTAT_PORTLET}_pageSize=11"
+    f"&_{_EUROSTAT_PORTLET}_sort=lastUpdateDate&_{_EUROSTAT_PORTLET}_collection=CAT_PREREL"
+)
 BOE_NEWS_URL = "https://www.bankofengland.co.uk/rss/news"
 BOJ_NEWS_URL = "https://www.boj.or.jp/en/rss/whatsnew.xml"
 COUNCIL_NEWS_URL = "https://www.consilium.europa.eu/en/rss/pressreleases.ashx"
 EIA_NEWS_URL = "https://www.eia.gov/rss/todayinenergy.xml"
 WHITE_HOUSE_ACTIONS_URL = "https://www.whitehouse.gov/presidential-actions/feed/"
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_EUROSTAT_INDICATORS = "eurostat-euro-indicators-atom"
+_INSEE_CONJONCTURE = "insee-conjoncture-rss"
 _FED_HOST = "www.federalreserve.gov"
 _FED_CALENDAR = f"https://{_FED_HOST}/newsevents"
 _RSS_INTERVAL = 300
@@ -45,6 +59,43 @@ _MAX_DOCUMENT_BYTES = 500_000
 _MAX_ITEMS = 50
 _USER_AGENT = "TradingIG-context/0.1"
 _EASTERN = "America/New_York"
+_INDICATOR_TERMS = (
+    (ContextCategory.GROWTH, ("gdp", "gross domestic product", "pib")),
+    (
+        ContextCategory.INFLATION,
+        (
+            "inflation",
+            "consumer prices",
+            "producer prices",
+            "prix a la consommation",
+            "prix de production",
+            "ipch",
+        ),
+    ),
+    (
+        ContextCategory.EMPLOYMENT,
+        ("employment", "unemployment", "chomage", "emploi salarie"),
+    ),
+    (
+        ContextCategory.GROWTH,
+        (
+            "trade in goods",
+            "retail trade",
+            "industrial production",
+            "services production",
+            "production manufacturiere",
+            "production industrielle",
+            "production dans les services",
+            "consommation des menages",
+            "confiance des menages",
+            "climat des affaires",
+            "chiffre d affaires",
+            "volume des ventes",
+            "balance commerciale",
+            "trade balance",
+        ),
+    ),
+)
 _MONTHS = (
     "january",
     "february",
@@ -84,6 +135,17 @@ class _ExtendedFeed:
 
 def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple[WatchSource, ...]:
     fetch = fetcher or _fetch_document
+    insee = OfficialRssNewsProvider(
+        RssFeedConfig(
+            provider_id=_INSEE_CONJONCTURE,
+            feed_url=INSEE_CONJONCTURE_URL,
+            source_name="Insee — Conjoncture",
+            category=ContextCategory.OTHER,
+            allowed_hosts=("www.insee.fr",),
+            max_payload_bytes=_MAX_DOCUMENT_BYTES,
+        ),
+        fetcher=fetch,
+    )
     boe = OfficialRssNewsProvider(
         RssFeedConfig(
             provider_id="boe-news-rss",
@@ -118,6 +180,20 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
     )
     return (
         eurostat_fr_gdp_source(fetcher=fetch),
+        _news_source(
+            insee,
+            "Insee — Conjoncture",
+            tags=("france", "insee-conjoncture"),
+            markets=(CanonicalUnderlyingId.FRANCE_40,),
+            classify=_indicator_category,
+        ),
+        WatchSource(
+            _EUROSTAT_INDICATORS,
+            "Eurostat — Euro indicators news",
+            "official",
+            _RSS_INTERVAL,
+            lambda now: _poll_eurostat_indicators(fetch, now),
+        ),
         _news_source(
             federal_reserve_monetary_news_provider(fetcher=fetch), "Federal Reserve Board"
         ),
@@ -187,27 +263,106 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
 
 
 def _news_source(
-    provider: OfficialRssNewsProvider, name: str, *, tags: tuple[str, ...] = ()
+    provider: OfficialRssNewsProvider,
+    name: str,
+    *,
+    tags: tuple[str, ...] = (),
+    markets: tuple[CanonicalUnderlyingId, ...] = (),
+    classify: Callable[[str], ContextCategory | None] | None = None,
 ) -> WatchSource:
     def poll(now: datetime) -> WatchResult:
-        items = provider.fetch_news(as_of_utc=now)
-        return WatchResult(
-            items=tuple(
+        rows = []
+        for item in provider.fetch_news(as_of_utc=now):
+            category = classify(item.headline) if classify is not None else item.category
+            if category is None:
+                continue
+            rows.append(
                 WatchItem(
                     item_id=item.item_id,
                     title=item.headline,
                     source=item.source,
                     source_url=item.source_url,
-                    category=item.category,
+                    category=category,
                     observed_at_utc=item.observed_at_utc,
                     published_at_utc=item.published_at_utc,
                     tags=(*item.tags, *tags),
+                    markets=markets,
                 )
-                for item in items
             )
-        )
+        return WatchResult(items=tuple(rows))
 
     return WatchSource(provider.provider_id, name, "official", _RSS_INTERVAL, poll)
+
+
+def _poll_eurostat_indicators(fetch: RssFetcher, now: datetime) -> WatchResult:
+    document = _fetch(fetch, EUROSTAT_EURO_INDICATORS_URL, {"application/atom+xml"})
+    if b"<!DOCTYPE" in document.body.upper():
+        raise ValueError("unexpected Eurostat Atom document type")
+    feed = ElementTree.fromstring(document.body)
+    if feed.tag != f"{_ATOM}feed":
+        raise ValueError("Eurostat response does not contain an Atom feed")
+    rows: dict[str, WatchItem] = {}
+    for entry in feed.findall(f"{_ATOM}entry"):
+        title = _display_title(entry.findtext(f"{_ATOM}title", ""))
+        category = _indicator_category(title)
+        if category is None:
+            continue
+        link = next(
+            (
+                node.get("href", "")
+                for node in entry.findall(f"{_ATOM}link")
+                if node.get("rel", "alternate") == "alternate"
+            ),
+            "",
+        )
+        _require_https_host(link, "ec.europa.eu")
+        if not urlsplit(link).path.startswith("/eurostat/"):
+            raise ValueError("expected an official Eurostat indicator link")
+        updated = _atom_time(entry.findtext(f"{_ATOM}updated"))
+        published = _atom_time(entry.findtext(f"{_ATOM}published"))
+        if (
+            (published is None and updated is None)
+            or (published is not None and published > now)
+            or (
+                updated is not None
+                and (updated > now or (published is not None and updated < published))
+            )
+        ):
+            raise ValueError("Eurostat indicator gives invalid source timestamps")
+        item_id = _stable_id(_EUROSTAT_INDICATORS, entry.findtext(f"{_ATOM}id") or link)
+        rows[item_id] = WatchItem(
+            item_id=item_id,
+            title=title,
+            source="Eurostat — Euro indicators news",
+            source_url=link,
+            category=category,
+            observed_at_utc=now,
+            published_at_utc=published,
+            updated_at_utc=updated,
+            tags=("europe", "eurostat-indicator"),
+            markets=(CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40),
+        )
+    ordered = sorted(
+        rows.values(),
+        key=lambda item: (item.published_at_utc or item.updated_at_utc or now, item.item_id),
+        reverse=True,
+    )
+    return WatchResult(items=tuple(ordered[:_MAX_ITEMS]))
+
+
+def _atom_time(value: str | None) -> datetime | None:
+    return _aware_utc(datetime.fromisoformat(value)) if value else None
+
+
+def _indicator_category(title: str) -> ContextCategory | None:
+    stripped = "".join(
+        character for character in normalize("NFKD", title.casefold()) if not combining(character)
+    )
+    text = " " + re.sub(r"[^a-z0-9]+", " ", stripped).strip() + " "
+    for category, terms in _INDICATOR_TERMS:
+        if any(f" {term} " in text for term in terms):
+            return category
+    return None
 
 
 def _extended_source(config: _ExtendedFeed, fetch: RssFetcher) -> WatchSource:

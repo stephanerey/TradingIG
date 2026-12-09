@@ -17,7 +17,11 @@ from zoneinfo import ZoneInfo
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.journal import JournalEvent
-from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.market_sentiment import (
+    SENTIMENT_HORIZONS,
+    MarketSentiment,
+    SentimentHorizon,
+)
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
@@ -197,6 +201,12 @@ class MarketWatchService:
         return MarketWatchSnapshot(
             running, busy, discovery_enabled, events, sources, error, sentiments
         )
+
+    def news_analysis_items(self, *, as_of_utc: datetime) -> tuple[WatchItem, ...]:
+        with self._lock:
+            history = tuple(event for stream in self._history.values() for event in stream)
+        _, items = _recent_items(history, as_of_utc, for_scoring=True)
+        return tuple(items)
 
     def prepare_replay_history(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime
@@ -457,7 +467,7 @@ def _recent_items(
     calendar, news = [], []
     today = now.astimezone(_CALENDAR_ZONE).date()
     min_scheduled = now - timedelta(hours=1) if for_scoring else now
-    max_news_age = timedelta(days=1 if for_scoring else 7)
+    max_news_age = SENTIMENT_HORIZONS[SentimentHorizon.WEEK]
     for key, event in selected.items():
         fields = event.payload
         scheduled = _read_datetime(fields["scheduled_at"])

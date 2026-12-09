@@ -886,7 +886,8 @@ def run_gui_v2() -> int:
                 ),
             ),
             JournalEventRepository(candle_store),
-        )
+        ),
+        openai_key_reader=lambda: enabled_api_key("openai"),
     )
     intelligence_runtime = MarketIntelligenceRuntime(
         official_providers=official_news_providers,

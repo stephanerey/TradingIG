@@ -1,0 +1,74 @@
+"""Rank market-related facts independently of their potential direction."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from trading_ig_assistant.domain.context_sources import ContextCategory as Category
+from trading_ig_assistant.domain.market_watch import WatchItem
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId as Market
+from trading_ig_assistant.services.market_intelligence_service import normalize_headline
+
+_EU_INDICES = {Market.FRANCE_40, Market.GERMANY_40}
+_ECONOMY = {Category.GROWTH, Category.EMPLOYMENT, Category.INFLATION, Category.RATES}
+_MACRO_TITLE = re.compile(
+    r"\b(?:gdp|pib|inflation|unemploy\w*|emploi|chomage|prix|production|conjoncture|"
+    r"trade|commerce|retail|pouvoir d achat|employment|consumer confidence|"
+    r"consumer prices|deficit|public debt|balance des paiements|investissement)\b"
+)
+_ECB_POLICY = re.compile(
+    r"\b(?:monetary policy (?:decisions?|statement)|interest rates?|"
+    r"policy rates?|deposit facility rate|financial (?:conditions|stability))\b"
+)
+_EU_MATERIAL = re.compile(
+    r"\b(?:tariffs?|customs dut(?:y|ies)|energy supply|natural gas|oil imports?|"
+    r"bank capital|single market barriers|export controls?|trade agreement)\b"
+)
+_GENERIC_GOLD = {Category.CENTRAL_BANK, Category.INFLATION, Category.RATES, Category.FX}
+_GENERAL_US_TECH = {
+    Category.GROWTH,
+    Category.EMPLOYMENT,
+    Category.INFLATION,
+    Category.RATES,
+    Category.CENTRAL_BANK,
+}
+
+
+def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
+    if (
+        market not in item.markets
+        or item.gdp_release is not None
+        or item.scheduled_at_utc is not None
+        or item.scheduled_date is not None
+        or item.source_url is None
+    ):
+        return 0
+
+    url = urlsplit(item.source_url)
+    title = normalize_headline(item.title)
+    if market in _EU_INDICES:
+        host = url.hostname
+        if host == "www.insee.fr" and url.path.startswith("/fr/statistiques/"):
+            direct = item.category in _ECONOMY or bool(_MACRO_TITLE.search(title))
+            return 3 if market is Market.FRANCE_40 and direct else 0
+        if host == "ec.europa.eu":
+            return (
+                2
+                if (
+                    "/products-euro-indicators/w/" in url.path
+                    or (url.path == "/eurostat/product" and "eurostat-indicator" in item.tags)
+                )
+                else 0
+            )
+        if host == "www.ecb.europa.eu" and url.path.startswith("/press/"):
+            return 2 if _ECB_POLICY.search(title) else 0
+        if host == "www.consilium.europa.eu":
+            return 1 if _EU_MATERIAL.search(title) else 0
+        return 0
+
+    if market is Market.US_CRUDE:
+        return 2 if item.category is Category.ENERGY else 0
+    if market is Market.SPOT_GOLD:
+        return 2 if item.category in _GENERIC_GOLD else 0
+    return 2 if item.category in _GENERAL_US_TECH else 0
