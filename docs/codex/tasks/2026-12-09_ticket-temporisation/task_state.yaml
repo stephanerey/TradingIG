@@ -1,0 +1,24 @@
+schema_version: 1
+task_id: "2026-12-09_ticket-temporisation"
+status: verified
+objective: "Temporiser le ticket issu du Scanner et réévaluer son signal avant ouverture manuelle en simulation."
+scope:
+  allowed: ["veille locale", "projection Scanner", "ticket Qt de simulation", "tests hors ligne"]
+  excluded: ["ordres IG", "appel IA automatique", "nouvelles sources"]
+requirements: ["SR Method 4.1", "produit exact", "preuves après la fenêtre", "confirmation manuelle"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/projections/scanner_context.py"
+  - "src/trading_ig_assistant/app/projections/scanner_ticket_review.py"
+  - "src/trading_ig_assistant/ui/i18n/catalogs.py"
+  - "src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/ui/pages/watchlist_page.py"
+  - "src/trading_ig_assistant/ui/shell/page_router.py"
+  - "src/trading_ig_assistant/ui/ticket_view.py"
+verification:
+  status: pass
+  checks: ["temporisation Fed", "réévaluation Qt", "confirmation et contexte", "Windows Qt", "régression"]
+next_action: "Observer la réévaluation d’un ticket sur une séance suivie."
+stop_reason: null

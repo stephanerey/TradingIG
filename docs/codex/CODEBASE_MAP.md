@@ -45,6 +45,10 @@ docs/prd/                              # PRD produit et addendum GUI V2
   actif. Le routeur impose la génération courante du compte.
 - `app/projections/scanner_context.py` : lecture intrajournalière des
   preuves de la veille appliquées aux filtres consultatifs du replay.
+- `app/projections/scanner_ticket_review.py` : échéance de la temporisation
+  et réévaluation du candidat exact après la fenêtre. `ui/shell/page_router.py`
+  transmet les notes de la veille à `ui/pages/watchlist_page.py`, qui suit
+  le brouillon actif et vérifie son origine à la confirmation.
 - `ui/pages/paper_ticket_preparation.py`, `ui/ticket_view.py` : adoption
   explicite d’un candidat exact et revue du ticket de simulation. Le
   journal rattache les décisions et les faits de risque au signal attesté.

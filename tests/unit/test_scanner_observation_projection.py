@@ -16,6 +16,7 @@ from trading_ig_assistant.app.projections.scanner_projection import (
     merge_scanner_candle_progress,
     merge_scanner_reference_quote,
 )
+from trading_ig_assistant.app.projections.scanner_ticket_review import review_scanner_ticket
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
@@ -299,6 +300,187 @@ def test_expiring_news_evidence_does_not_remove_an_attested_fed_hold():
     assert result.assessment.score is None and not result.assessment.evidence
     assert result.assessment.next_event is meeting
     assert result.calendar_reason == "CALENDAR_HOLD"
+
+
+def _ticket_observation(signal: ScannerSignalVM, at: datetime):
+    market = _gold_candidate()
+    return _project(
+        replace(
+            market,
+            strategy_signals=(signal,),
+            selected_signal_id=signal.signal_id,
+            evaluated_at_utc=at,
+        ),
+        time=at,
+    )
+
+
+def test_ticket_waits_after_origin_expiry_and_requires_a_new_closed_candle_and_context():
+    origin = _gold_candidate().strategy_signals[0]
+    meeting = _meeting(NOW + timedelta(minutes=20))
+    incoming = _sentiment(meeting, _rates())
+    hold_end = NOW + timedelta(minutes=35)
+    result = review_scanner_ticket(
+        origin,
+        _ticket_observation(origin, NOW),
+        market=GOLD,
+        assessment=incoming,
+        hold_until_utc=None,
+        now_utc=NOW,
+    )
+    assert result.signal is None and result.reason_code == "CALENDAR_HOLD"
+    assert result.hold_until_utc == hold_end
+    assert result.calendar_event is meeting
+
+    restored_evidence_pending = review_scanner_ticket(
+        origin,
+        None,
+        market=GOLD,
+        assessment=None,
+        hold_until_utc=result.hold_until_utc,
+        now_utc=hold_end - timedelta(seconds=1),
+    )
+    assert restored_evidence_pending.reason_code == "CALENDAR_HOLD"
+    assert restored_evidence_pending.reevaluate_at_utc == hold_end
+    assert restored_evidence_pending.calendar_event is None
+
+    before_release = hold_end - timedelta(seconds=1)
+    stale = replace(
+        origin,
+        signal_id="before-release",
+        generated_at_utc=before_release,
+        valid_until_utc=hold_end + timedelta(minutes=5),
+    )
+    after_release_report = _sentiment(meeting, _rates(), at=hold_end)
+    result = review_scanner_ticket(
+        origin,
+        _ticket_observation(stale, hold_end),
+        market=GOLD,
+        assessment=after_release_report,
+        hold_until_utc=hold_end,
+        now_utc=hold_end,
+    )
+    assert result.reason_code == "SCANNER_FRESH_SIGNAL_REQUIRED" and result.signal is None
+
+    fresh = replace(stale, signal_id="after-release", generated_at_utc=hold_end)
+    observation = _ticket_observation(fresh, hold_end)
+    result = review_scanner_ticket(
+        origin,
+        observation,
+        market=GOLD,
+        assessment=_sentiment(_rates(), at=before_release),
+        hold_until_utc=hold_end,
+        now_utc=hold_end,
+    )
+    assert result.reason_code == "CALENDAR_COVERAGE_UNKNOWN" and result.signal is None
+    result = review_scanner_ticket(
+        origin,
+        observation,
+        market=GOLD,
+        assessment=after_release_report,
+        hold_until_utc=hold_end,
+        now_utc=hold_end,
+    )
+    assert result.reason_code == "SCANNER_READY" and result.signal is fresh
+
+
+def test_ticket_retains_latest_overlapping_hold_without_a_current_signal():
+    origin = _gold_candidate().strategy_signals[0]
+    meeting = _meeting(NOW + timedelta(minutes=20))
+    conference = replace(
+        meeting,
+        item_id="conference",
+        title="FOMC Press Conference",
+        scheduled_at_utc=NOW + timedelta(minutes=40),
+    )
+    now = NOW + timedelta(minutes=15)
+    result = review_scanner_ticket(
+        origin,
+        None,
+        market=GOLD,
+        assessment=_sentiment(meeting, conference, _rates(), at=now),
+        hold_until_utc=NOW + timedelta(minutes=35),
+        now_utc=now,
+    )
+    assert result.signal is None and result.reason_code == "CALENDAR_HOLD"
+    assert result.hold_until_utc == NOW + timedelta(minutes=55)
+    assert result.calendar_event is meeting
+
+
+@pytest.mark.parametrize(
+    "changed", ({"side": "sell"}, {"strategy_id": "other"}, {"product_epic": "other"})
+)
+def test_ticket_does_not_switch_product_strategy_or_direction_after_a_hold(changed):
+    origin = _gold_candidate().strategy_signals[0]
+    candidate = replace(
+        origin,
+        signal_id="new",
+        generated_at_utc=NOW,
+        **changed,
+    )
+    result = review_scanner_ticket(
+        origin,
+        _ticket_observation(candidate, NOW),
+        market=GOLD,
+        assessment=_sentiment(_rates()),
+        hold_until_utc=NOW,
+        now_utc=NOW,
+    )
+    assert result.signal is None and result.reason_code == "SCANNER_SIGNAL_CHANGED"
+
+
+@pytest.mark.parametrize(
+    "levels",
+    (
+        {"entry_low": None},
+        {"entry_high": Decimal("0")},
+        {"entry_low": Decimal("10"), "entry_high": Decimal("9")},
+        {"invalidation": Decimal("NaN")},
+        {"target": Decimal("Infinity")},
+    ),
+)
+def test_ticket_rejects_replacement_without_valid_levels(levels):
+    origin = _gold_candidate().strategy_signals[0]
+    candidate = replace(origin, signal_id="new", generated_at_utc=NOW, **levels)
+    result = review_scanner_ticket(
+        origin,
+        _ticket_observation(candidate, NOW),
+        market=GOLD,
+        assessment=_sentiment(_rates()),
+        hold_until_utc=NOW,
+        now_utc=NOW,
+    )
+    assert result.signal is None and result.reason_code == "SCANNER_LEVELS_UNAVAILABLE"
+
+
+def test_ticket_does_not_change_an_ordinary_signal_or_pass_unaligned_news():
+    origin = _gold_candidate().strategy_signals[0]
+    replacement = replace(origin, signal_id="different-current", generated_at_utc=NOW)
+    result = review_scanner_ticket(
+        origin,
+        _ticket_observation(replacement, NOW),
+        market=GOLD,
+        assessment=_sentiment(_rates()),
+        hold_until_utc=None,
+        now_utc=NOW,
+    )
+    assert result.signal is None and result.reason_code == "SCANNER_SIGNAL_CHANGED"
+
+    observed = _ticket_observation(origin, NOW)
+    for assessment, reason in (
+        (_sentiment(_rates("raises")), "NEWS_OPPOSES_TECHNICAL"),
+        (_sentiment(), "NEWS_EVIDENCE_UNKNOWN"),
+        (None, "CALENDAR_COVERAGE_UNKNOWN"),
+    ):
+        result = review_scanner_ticket(
+            origin,
+            observed,
+            market=GOLD,
+            assessment=assessment,
+            hold_until_utc=None,
+            now_utc=NOW,
+        )
+        assert result.signal is None and result.reason_code == reason
 
 
 def test_missing_wrong_future_and_stale_assessments_remain_unknown():

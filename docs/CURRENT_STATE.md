@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Temporisation du ticket issu du Scanner — 2026-12-09
+
+Le double-clic dans **Valeurs suivies → Analyse technique** prépare le
+ticket à partir du candidat sélectionné. Une attente calendrier affiche
+son échéance et conserve le brouillon dans la session. À l’échéance, le
+ticket se réévalue automatiquement avec un nouveau signal du même
+instrument, de la même stratégie et du même sens, une cotation récente
+et le contexte intrajournalier recalculé. L’ouverture reste soumise aux
+contrôles de risque et à la confirmation manuelle.
+[Vérification](codex/tasks/2026-12-09_ticket-temporisation/verification.md)
+
 ## Calendrier et actualité sur les signaux — 2026-12-09
 
 **Tableau de bord → Suivi simulation** explique l’effet consultatif du

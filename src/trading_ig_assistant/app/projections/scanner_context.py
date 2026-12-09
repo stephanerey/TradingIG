@@ -57,7 +57,7 @@ def project_scanner_context(
     except ValueError:
         return None
 
-    current, next_review = _current_assessment(assessment, market, now_utc)
+    current, next_review = current_scanner_assessment(assessment, market, now_utc)
     technical = ConsultativeDirection(signal.side)
     context = (
         current if current is not None else score_market_sentiment(market, (), as_of_utc=now_utc)
@@ -70,9 +70,10 @@ def project_scanner_context(
     )
 
 
-def _current_assessment(
+def current_scanner_assessment(
     assessment: MarketSentiment | None, market: CanonicalUnderlyingId, now: datetime
 ) -> tuple[MarketSentiment | None, datetime | None]:
+    """Use published evidence only until it or its earliest decision boundary expires."""
     if (
         assessment is None
         or assessment.horizon is not SentimentHorizon.INTRADAY

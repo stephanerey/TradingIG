@@ -22,6 +22,7 @@ from trading_ig_assistant.ui.ticket_view import PaperTicketWidget
 
 class PaperTicketPreparationWidget(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
+    scanner_draft_closed = QtCore.pyqtSignal()
 
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
@@ -63,6 +64,8 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
             self._close_draft()
         if snapshot.availability is Availability.READY:
             self._configure_draft(snapshot)
+        elif self.draft.scanner_signal is not None:
+            self.draft.set_quote(None)
         else:
             self._close_draft()
             self._draft_product_key = None
@@ -220,6 +223,7 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         snapshot = self._snapshot
         if snapshot is None or snapshot.availability is not Availability.READY:
             return
+        self.status.setVisible(self.draft.scanner_signal is None)
         self.table.setVisible(False)
         self.prepare_button.setVisible(False)
         self.back_button.setVisible(True)
@@ -229,6 +233,8 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         self,
         signal: ScannerSignalVM,
         current_candidate: Callable[[], ScannerSignalVM | None],
+        *,
+        context_blocker: Callable[[], str | None] | None = None,
     ) -> bool:
         snapshot = self._snapshot
         if (
@@ -236,17 +242,33 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
             or snapshot.product_epic != signal.product_epic
         ):
             return False
-        self.draft.use_scanner_signal(signal, current_candidate)
+        self.draft.use_scanner_signal(signal, current_candidate, context_blocker=context_blocker)
         self._open_draft()
         self.draft.evaluate_proposal()
         return True
 
+    def refresh_scanner_draft(
+        self,
+        signal: ScannerSignalVM | None = None,
+        *,
+        message: str | None = None,
+    ) -> bool:
+        return self.draft.refresh_scanner_signal(signal, message=message)
+
+    def close_scanner_draft(self) -> None:
+        if self.draft.scanner_signal is not None:
+            self._close_draft()
+
     def _close_draft(self) -> None:
+        scanner_draft = self.draft.scanner_signal is not None
         self.draft.clear_scanner_signal()
         self.draft.setVisible(False)
+        self.status.show()
         self.back_button.setVisible(False)
         self.table.setVisible(True)
         self.prepare_button.setVisible(True)
+        if scanner_draft:
+            self.scanner_draft_closed.emit()
 
     def show_submission_result(self, record: object) -> None:
         from trading_ig_assistant.services.paper_session import PaperOrderRecord

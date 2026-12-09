@@ -160,6 +160,7 @@ class PageRouter(QtCore.QObject):
                     rest_status=rest_status,
                     stream_status=stream_status,
                 )
+                watchlist.set_market_sentiments(self._market_sentiments)
                 watchlist.paper_ticket_preparation.draft.set_open_exposures(
                     self._paper_preview_exposures
                 )
@@ -342,6 +343,9 @@ class PageRouter(QtCore.QObject):
         dashboard = self._pages.get("dashboard")
         if isinstance(dashboard, DashboardPage):
             dashboard.set_market_sentiments(self._market_sentiments)
+        watchlist = self._pages.get("watchlist")
+        if isinstance(watchlist, WatchlistPage):
+            watchlist.set_market_sentiments(self._market_sentiments)
 
     def confirms_scanner_origin(self, submission: PaperTicketSubmission) -> bool:
         watchlist = self._pages.get("watchlist")

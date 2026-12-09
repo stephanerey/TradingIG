@@ -1342,6 +1342,24 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watchlist.scanner_proposal.hint": "Double-cliquez sur le signal pour préparer le ticket.",
         "watchlist.scanner_proposal.unavailable": "Ce signal ne peut pas servir à une proposition.",
         "watchlist.scanner_proposal.quote": "Attendez une cotation utilisable pour ce produit.",
+        "watchlist.scanner_proposal.calendar_hold": "Attente du calendrier jusqu’au {until}.",
+        "watchlist.scanner_proposal.event_hold": "{title} · Attente jusqu’au {until}.",
+        "watchlist.scanner_proposal.post_announcement_quote": (
+            "En attente d’une cotation reçue après la fenêtre d’attente."
+        ),
+        "watchlist.scanner_proposal.scanner_levels_unavailable": (
+            "Le nouveau signal ne fournit pas de zone, de stop et d’objectif utilisables."
+        ),
+        "monitor.scanner.stage.candidate_wait": (
+            "Dans Valeurs suivies → Analyse technique, double-cliquez sur le signal pour suivre "
+            "sa réévaluation dans le ticket."
+        ),
+        "watchlist.scanner_proposal.scanner_fresh_signal_required": (
+            "En attente d’un signal valide sur une nouvelle bougie clôturée."
+        ),
+        "watchlist.scanner_proposal.scanner_signal_changed": (
+            "Le sens ou la stratégie du signal a changé. Sélectionnez de nouveau le signal."
+        ),
         "monitor.scanner.state.disconnected": "Hors connexion",
         "monitor.scanner.state.feed_unavailable": "Flux indisponible",
         "monitor.scanner.state.paused": "En pause",
@@ -2730,6 +2748,24 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watchlist.scanner_proposal.hint": "Double-click the signal to prepare the proposal.",
         "watchlist.scanner_proposal.unavailable": "This signal is unavailable for a proposal.",
         "watchlist.scanner_proposal.quote": "Wait for a usable quote for this product.",
+        "watchlist.scanner_proposal.calendar_hold": "Calendar wait until {until}.",
+        "watchlist.scanner_proposal.event_hold": "{title} · Wait until {until}.",
+        "watchlist.scanner_proposal.post_announcement_quote": (
+            "Waiting for a quote received after the wait window."
+        ),
+        "watchlist.scanner_proposal.scanner_levels_unavailable": (
+            "The new signal lacks a usable entry zone, stop and target."
+        ),
+        "monitor.scanner.stage.candidate_wait": (
+            "In Watchlist → Technical analysis, double-click the signal to follow its reassessment "
+            "in the ticket."
+        ),
+        "watchlist.scanner_proposal.scanner_fresh_signal_required": (
+            "Waiting for a valid signal from a new closed candle."
+        ),
+        "watchlist.scanner_proposal.scanner_signal_changed": (
+            "The signal direction or strategy changed. Select the signal again."
+        ),
         "monitor.scanner.state.disconnected": "Disconnected",
         "monitor.scanner.state.feed_unavailable": "Feed unavailable",
         "monitor.scanner.state.paused": "Paused",

@@ -40,6 +40,10 @@ DEFAULT_TARGET_DISTANCE = 12.0
 DEFAULT_MAXIMUM_KO_LOSS = 9.0
 
 
+class _ScannerTicketOnHold(ValueError):
+    """The Scanner proposal is waiting for its next review."""
+
+
 class PaperTicketWidget(QtWidgets.QScrollArea):
     """Build, evaluate and explicitly request a local Paper-only submission."""
 
@@ -66,7 +70,10 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self._open_exposures: tuple[ExposureState, ...] = ()
         self._scanner_signal: ScannerSignalVM | None = None
         self._fresh_scanner_candidate: Callable[[], ScannerSignalVM | None] | None = None
+        self._scanner_context_blocker: Callable[[], str | None] | None = None
+        self._scanner_wait_message: str | None = None
         self._scanner_intent: str | None = None
+        self._scanner_signal_replaced = False
         self._manual_fields: tuple[int, bool, float, float] | None = None
         self.last_ticket: TicketDraft | None = None
         self.last_submission: PaperTicketSubmission | None = None
@@ -101,6 +108,13 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self.product_status = QtWidgets.QLabel("Sélectionnez un produit.")
         self.product_status.setWordWrap(True)
         layout.addWidget(self.product_status)
+
+        self.scanner_status = QtWidgets.QLabel()
+        self.scanner_status.setObjectName("paperTicketScannerStatus")
+        self.scanner_status.setTextFormat(QtCore.Qt.PlainText)
+        self.scanner_status.setWordWrap(True)
+        self.scanner_status.hide()
+        layout.addWidget(self.scanner_status)
 
         form = QtWidgets.QFormLayout()
         form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
@@ -270,7 +284,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self._invalidate_evaluation()
         if product_changed:
             self.direction.setCurrentIndex(self.direction.findData(OrderDirection.BUY))
-        if product.min_size is not None and product.min_size > 0:
+        if self._scanner_signal is None and product.min_size is not None and product.min_size > 0:
             self.quantity.setValue(product.min_size)
         if product.ko_level is not None and product.ko_level > 0:
             self.knockout.setValue(product.ko_level)
@@ -289,30 +303,76 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self._open_exposures = exposures
         self._invalidate_evaluation()
 
+    @property
+    def scanner_signal(self) -> ScannerSignalVM | None:
+        return self._scanner_signal
+
     def use_scanner_signal(
         self,
         signal: ScannerSignalVM,
         current_candidate: Callable[[], ScannerSignalVM | None],
+        *,
+        context_blocker: Callable[[], str | None] | None = None,
     ) -> None:
         self.clear_scanner_signal()
-        assert signal.invalidation is not None and signal.target is not None
         self._manual_fields = (
             self.direction.currentIndex(), self.relative_levels.isChecked(),
             self.stop.value(), self.target.value(),
         )
-        self._scanner_signal = signal
         self._fresh_scanner_candidate = current_candidate
+        self._scanner_context_blocker = context_blocker
+        self._apply_scanner_signal(signal)
+
+    def refresh_scanner_signal(
+        self,
+        signal: ScannerSignalVM | None = None,
+        *,
+        message: str | None = None,
+    ) -> bool:
+        """Review the draft and optionally adopt the caller's fresh Scanner signal."""
+
+        current = self._scanner_signal
+        if current is None:
+            return False
+        if signal is not None and signal != current:
+            if (
+                signal.signal_id == current.signal_id
+                or signal.product_epic != current.product_epic
+                or signal.strategy_id != current.strategy_id
+                or signal.side != current.side
+                or signal.generated_at_utc <= current.generated_at_utc
+                or signal.valid_until_utc <= self._now_provider()
+                or signal.invalidation is None
+                or signal.target is None
+            ):
+                self._scanner_wait_message = "Le nouveau signal ne correspond pas au ticket."
+                self.evaluate_proposal()
+                return False
+            self._apply_scanner_signal(signal)
+            self._scanner_signal_replaced = True
+        self._scanner_wait_message = message
+        self.evaluate_proposal()
+        return True
+
+    def _apply_scanner_signal(self, signal: ScannerSignalVM) -> None:
+        assert signal.invalidation is not None and signal.target is not None
+        self._scanner_signal = signal
         self._scanner_intent = f"paper-ui-{uuid4().hex}"
         self.direction.setCurrentIndex(self.direction.findData(OrderDirection(signal.side.upper())))
         self.absolute_levels.setChecked(True)
         self.stop.setValue(float(signal.invalidation))
         self.target.setValue(float(signal.target))
         self._enable_scanner_fields(False)
+        self._invalidate_evaluation()
 
     def clear_scanner_signal(self) -> None:
         self._scanner_signal = None
         self._fresh_scanner_candidate = None
+        self._scanner_context_blocker = None
+        self._scanner_wait_message = None
         self._scanner_intent = None
+        self._scanner_signal_replaced = False
+        self._set_scanner_status(None)
         if self._manual_fields is not None:
             direction, relative, stop, target = self._manual_fields
             self._manual_fields = None
@@ -323,6 +383,10 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
             self.target.setValue(target)
             self._enable_scanner_fields(True)
             self._invalidate_evaluation()
+
+    def _set_scanner_status(self, message: str | None) -> None:
+        self.scanner_status.setText(message or "")
+        self.scanner_status.setVisible(message is not None)
 
     def _enable_scanner_fields(self, enabled: bool) -> None:
         for field in (
@@ -401,14 +465,16 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
 
     @QtCore.pyqtSlot()
     def evaluate_proposal(self) -> None:
-        self.last_ticket = None
-        self.last_submission = None
-        self.last_decision = None
-        self.last_outcome_approved = False
-        self.execute_button.setEnabled(False)
+        self._invalidate_evaluation()
         try:
             submission, decision, extra_rejections, ui_warnings = self._build_and_evaluate()
+        except _ScannerTicketOnHold as exc:
+            status = f"EN ATTENTE — {exc}"
+            self._set_scanner_status(status)
+            self.summary.setPlainText(status)
+            return
         except (TicketValidationError, ValueError) as exc:
+            self._set_scanner_status(None)
             origin = (
                 f"Signal du Scanner · {self._scanner_signal.signal_id}\n"
                 if self._scanner_signal is not None else ""
@@ -423,6 +489,10 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         rejection_codes = [_simulation_label(reason.value) for reason in decision.reasons]
         rejection_codes.extend(_simulation_label(reason) for reason in extra_rejections)
         self.last_outcome_approved = decision.approved and not extra_rejections
+        self._set_scanner_status(
+            "Signal réévalué après l’annonce. Confirmation manuelle requise."
+            if self._scanner_signal_replaced and self.last_outcome_approved else None
+        )
         self.execute_button.setEnabled(self._allow_execution and self.last_outcome_approved)
         status = "APPROUVÉ POUR SIMULATION UNIQUEMENT" if self.last_outcome_approved else "REFUSÉ"
         estimated_gain = (
@@ -502,6 +572,7 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
         self.paper_execution_requested.emit(self.last_submission)
 
     def show_execution_result(self, record: PaperOrderRecord) -> None:
+        self._set_scanner_status(None)
         result = record.outcome.execution_result
         if result.status is ExecutionStatus.CONFIRMED:
             detail = result.broker_reference or record.submission.ticket.intent.intent_id
@@ -528,6 +599,10 @@ class PaperTicketWidget(QtWidgets.QScrollArea):
     def _build_and_evaluate(
         self,
     ) -> tuple[PaperTicketSubmission, RiskDecision, list[str], list[str]]:
+        if self._scanner_signal is not None:
+            blocker = self._scanner_context_blocker() if self._scanner_context_blocker else None
+            if reason := blocker or self._scanner_wait_message:
+                raise _ScannerTicketOnHold(reason)
         product = self._product
         quote = self._quote
         if product is None:

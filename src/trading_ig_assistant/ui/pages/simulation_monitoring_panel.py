@@ -364,6 +364,8 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
     def _scanner_stage(self, row: ScannerObservationRow) -> str:
         tr = self._language.text
         if row.state is ScannerObservationState.CANDIDATE:
+            if row.context is not None and row.context.combined_direction.value == "wait":
+                return tr("monitor.scanner.stage.candidate_wait")
             return tr("monitor.scanner.stage.candidate")
         if row.state is ScannerObservationState.WATCH:
             return tr("monitor.scanner.stage.watch")
