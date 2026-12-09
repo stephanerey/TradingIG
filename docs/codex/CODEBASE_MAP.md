@@ -43,6 +43,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/scanner_observation.py` : état avant soumission pour le
   tableau de bord, construit avec le signal exact, sa validité et le flux
   actif. Le routeur impose la génération courante du compte.
+- `app/projections/scanner_context.py` : lecture intrajournalière des
+  preuves de la veille appliquées aux filtres consultatifs du replay.
 - `ui/pages/paper_ticket_preparation.py`, `ui/ticket_view.py` : adoption
   explicite d’un candidat exact et revue du ticket de simulation. Le
   journal rattache les décisions et les faits de risque au signal attesté.

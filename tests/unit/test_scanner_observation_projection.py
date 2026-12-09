@@ -6,6 +6,7 @@ import pytest
 
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerSignalVM
+from trading_ig_assistant.app.projections.scanner_context import SCANNER_CONTEXT_MAX_AGE
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
@@ -15,7 +16,13 @@ from trading_ig_assistant.app.projections.scanner_projection import (
     merge_scanner_candle_progress,
     merge_scanner_reference_quote,
 )
+from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_data import Quote
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.market_watch import WatchItem
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.historical_context_replay_service import ConsultativeDirection
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 NOW = datetime(2026, 12, 9, 15, tzinfo=UTC)
 DEADLINE = NOW + timedelta(minutes=3)
@@ -64,12 +71,14 @@ def _project(
     rest: str = "connected",
     stream: str = "live",
     paused: bool = False,
+    sentiments: tuple[MarketSentiment, ...] = (),
 ):
     return project_scanner_observations(
         replace(SNAPSHOT, rows=(row,), paused=paused),
         now_utc=time,
         rest_status=rest,
         stream_status=stream,
+        sentiments=sentiments,
     )[0]
 
 
@@ -173,3 +182,144 @@ def test_future_unselected_or_stale_evidence_cannot_be_promoted_to_a_fresh_signa
     expired = _project(_analyzed(strategy_signals=(SIGNAL, alternative)), time=DEADLINE)
     assert expired.state is ScannerObservationState.EXPIRED
     assert expired.signal is None
+
+
+GOLD = CanonicalUnderlyingId.SPOT_GOLD
+
+
+def _gold_candidate() -> ScannerMarketRowVM:
+    market = next(row for row in SNAPSHOT.rows if row.underlying_id == GOLD)
+    signal = replace(SIGNAL, signal_id="gold-signal", product_epic=market.reference_epic)
+    return _analyzed(market, strategy_signals=(signal,), selected_signal_id=signal.signal_id)
+
+
+def _meeting(scheduled_at: datetime) -> WatchItem:
+    return WatchItem(
+        "meeting",
+        "FOMC Meeting",
+        "Federal Reserve — FOMC",
+        "https://www.federalreserve.gov/newsevents/test.htm",
+        ContextCategory.CENTRAL_BANK,
+        NOW - timedelta(days=1),
+        scheduled_at_utc=scheduled_at,
+        tags=("fomc",),
+        markets=(GOLD,),
+    )
+
+
+def _rates(direction: str = "lowers", published_at: datetime = NOW) -> WatchItem:
+    return WatchItem(
+        direction,
+        f"Federal Reserve {direction} the target range for the federal funds rate",
+        "Federal Reserve",
+        f"https://www.federalreserve.gov/newsevents/pressreleases/monetary-{direction}.htm",
+        ContextCategory.CENTRAL_BANK,
+        published_at,
+        published_at_utc=published_at,
+        markets=(GOLD,),
+    )
+
+
+def _sentiment(*items: WatchItem, at: datetime = NOW) -> MarketSentiment:
+    return score_market_sentiment(GOLD, items, as_of_utc=at, calendar_covered=True)
+
+
+def test_fed_hold_temporizes_a_current_buy_despite_favorable_news():
+    meeting = _meeting(NOW + timedelta(minutes=20))
+    after_cut = _sentiment(meeting, _rates())
+    observed = _project(_gold_candidate(), sentiments=(after_cut,))
+    assert observed.state is ScannerObservationState.CANDIDATE
+    result = observed.context
+    assert result is not None and result.assessment is after_cut
+    assert result.technical_direction is ConsultativeDirection.BUY
+    assert result.calendar_direction is ConsultativeDirection.WAIT
+    assert result.combined_direction is ConsultativeDirection.WAIT
+    assert result.calendar_reason == result.news_reason == "CALENDAR_HOLD"
+    assert result.assessment.score == 35
+    assert result.assessment.next_event is meeting
+    assert result.assessment.hold_until_utc == NOW + timedelta(minutes=35)
+    assert observed.next_change_at_utc == NOW + SCANNER_CONTEXT_MAX_AGE
+
+
+@pytest.mark.parametrize(
+    ("articles", "expected_reason", "expected_final"),
+    [
+        ((_rates(),), "NEWS_CONFIRMS_TECHNICAL", ConsultativeDirection.BUY),
+        ((_rates("raises"),), "NEWS_OPPOSES_TECHNICAL", ConsultativeDirection.WAIT),
+        ((_rates(), _rates("raises")), "NEWS_CONTRADICTORY", ConsultativeDirection.WAIT),
+        ((), "NEWS_EVIDENCE_UNKNOWN", ConsultativeDirection.WAIT),
+    ],
+)
+def test_news_gate_runs_after_the_calendar(articles, expected_reason, expected_final):
+    row = _project(_gold_candidate(), sentiments=(_sentiment(*articles),))
+    assert row.context is not None
+    assert row.context.calendar_direction is ConsultativeDirection.BUY
+    assert row.context.calendar_reason == "CALENDAR_PASSED"
+    assert row.context.news_reason == expected_reason
+    assert row.context.combined_direction is expected_final
+
+
+def test_crossing_a_fed_boundary_requires_a_fresh_calendar_snapshot():
+    opening = NOW + timedelta(seconds=20)
+    meeting = _meeting(opening + timedelta(minutes=30))
+    prior = _sentiment(meeting, _rates())
+    current = _project(_gold_candidate(), sentiments=(prior,))
+    assert current.next_change_at_utc == opening
+    assert current.context is not None and current.context.combined_direction == "buy"
+
+    elapsed = _project(_gold_candidate(), time=opening, sentiments=(prior,)).context
+    assert elapsed is not None and elapsed.assessment is not None
+    assert elapsed.calendar_reason == "CALENDAR_COVERAGE_UNKNOWN"
+    assert elapsed.assessment.score == 35
+    refreshed = _sentiment(meeting, _rates(), at=opening)
+    assert _project(
+        _gold_candidate(), time=opening, sentiments=(refreshed,)
+    ).context.calendar_reason == ("CALENDAR_HOLD")
+
+    ending = _meeting(NOW - timedelta(minutes=15))
+    before = NOW - timedelta(seconds=1)
+    final_hold = _sentiment(ending, at=before)
+    candidate = _gold_candidate()
+    candidate = replace(candidate, evaluated_at_utc=before)
+    assert _project(candidate, time=before, sentiments=(final_hold,)).next_change_at_utc == NOW
+    elapsed = _project(candidate, sentiments=(final_hold,)).context
+    assert elapsed is not None and elapsed.assessment is not None
+    assert elapsed.calendar_reason == "CALENDAR_COVERAGE_UNKNOWN"
+    assert elapsed.assessment.hold_until_utc is None
+
+
+def test_expiring_news_evidence_does_not_remove_an_attested_fed_hold():
+    expires = NOW + timedelta(seconds=4)
+    news = _rates(published_at=expires - timedelta(hours=6))
+    meeting = _meeting(NOW + timedelta(minutes=20))
+    assessment = _sentiment(meeting, news)
+    assert _project(_gold_candidate(), sentiments=(assessment,)).next_change_at_utc == expires
+    result = _project(_gold_candidate(), time=expires, sentiments=(assessment,)).context
+    assert result is not None and result.assessment is not None
+    assert result.assessment.score is None and not result.assessment.evidence
+    assert result.assessment.next_event is meeting
+    assert result.calendar_reason == "CALENDAR_HOLD"
+
+
+def test_missing_wrong_future_and_stale_assessments_remain_unknown():
+    candidate = _gold_candidate()
+    covered = _sentiment(_rates())
+    future_receipt = _sentiment(_rates(), at=NOW + timedelta(seconds=1))
+    badly_timed_evidence = replace(future_receipt, as_of_utc=NOW - timedelta(seconds=1))
+    for assessment in (
+        None,
+        future_receipt,
+        badly_timed_evidence,
+        replace(covered, market=CanonicalUnderlyingId.FRANCE_40),
+        replace(covered, horizon=SentimentHorizon.DAY),
+        _sentiment(at=NOW - SCANNER_CONTEXT_MAX_AGE),
+    ):
+        row = _project(candidate, sentiments=(assessment,) if assessment is not None else ())
+        assert row.context is not None and row.context.assessment is None
+        assert row.context.calendar_reason == "CALENDAR_COVERAGE_UNKNOWN"
+        assert row.context.combined_direction == "wait"
+    for row in (
+        replace(candidate, context_safety_veto=True),
+        replace(candidate, recommendation="no_trade"),
+    ):
+        assert _project(row, sentiments=(covered,)).context is None

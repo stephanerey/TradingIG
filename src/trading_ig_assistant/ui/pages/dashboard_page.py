@@ -17,6 +17,7 @@ from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_observation import project_scanner_observations
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.domain.journal import PnlPeriod
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
 from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
@@ -35,6 +36,7 @@ class DashboardPage(QtWidgets.QWidget):
         self._scanner_snapshot: ScannerVM | None = None
         self._scanner_generation: int | None = None
         self._scanner_feed = ("disconnected", "disconnected")
+        self._market_sentiments: tuple[MarketSentiment, ...] = ()
         self._scanner_timer = QtCore.QTimer(self)
         self._scanner_timer.setSingleShot(True)
         self._scanner_timer.timeout.connect(self._refresh_scanner_observations)
@@ -183,6 +185,11 @@ class DashboardPage(QtWidgets.QWidget):
         self._scanner_snapshot = snapshot
         self._queue_scanner_refresh()
 
+    def set_market_sentiments(self, sentiments: tuple[MarketSentiment, ...]) -> None:
+        if sentiments != self._market_sentiments:
+            self._market_sentiments = sentiments
+            self._queue_scanner_refresh()
+
     def set_scanner_status(
         self, *, generation_id: int | None, rest_status: str, stream_status: str
     ) -> None:
@@ -214,7 +221,11 @@ class DashboardPage(QtWidgets.QWidget):
         now = datetime.now(UTC)
         rest_status, stream_status = self._scanner_feed
         rows = project_scanner_observations(
-            snapshot, now_utc=now, rest_status=rest_status, stream_status=stream_status
+            snapshot,
+            now_utc=now,
+            rest_status=rest_status,
+            stream_status=stream_status,
+            sentiments=self._market_sentiments,
         )
         self.simulation_monitoring.set_scanner_observations(rows)
         next_change = min(

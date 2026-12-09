@@ -13,12 +13,23 @@ from trading_ig_assistant.app.projections.scanner_projection import (
     empty_scanner_projection,
     merge_scanner_candle_progress,
 )
+from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
+from trading_ig_assistant.domain.market_watch import (
+    MarketWatchSnapshot,
+    WatchItem,
+    WatchResult,
+    WatchSource,
+    WatchSourceState,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.shell.page_router import PageRouter
 
 FRANCE_40 = CanonicalUnderlyingId.FRANCE_40.value
+GOLD = CanonicalUnderlyingId.SPOT_GOLD
 
 
 def _scanner_signal(
@@ -88,6 +99,181 @@ def _wait_for(check: Callable[[], bool], *, timeout: float = 4) -> None:
     while not check() and monotonic() < deadline:
         QtTest.QTest.qWait(20)
     assert check()
+
+
+def _fed_events(now: datetime) -> tuple[WatchItem, WatchItem]:
+    publication = WatchItem(
+        "fixture:fed-release",
+        "Federal Reserve lowers the target range for the federal funds rate",
+        "Federal Reserve",
+        "https://www.federalreserve.gov/newsevents/pressreleases/monetary-example.htm",
+        ContextCategory.CENTRAL_BANK,
+        now,
+        published_at_utc=now - timedelta(hours=1),
+        markets=(GOLD,),
+    )
+    conference = WatchItem(
+        "fixture:fed-conference",
+        "FOMC Press Conference",
+        "Federal Reserve",
+        "https://www.federalreserve.gov/newsevents/calendar.htm",
+        ContextCategory.CENTRAL_BANK,
+        now,
+        scheduled_at_utc=now.replace(second=0, microsecond=0) + timedelta(minutes=20),
+        tags=("fomc",),
+        markets=(GOLD,),
+    )
+    return publication, conference
+
+
+def _fed_watch(now: datetime, *events: WatchItem) -> MarketWatchSnapshot:
+    coverage = WatchSourceState(
+        "fed-fomc-calendar",
+        "Federal Reserve",
+        "calendar",
+        interval_seconds=3600,
+        status="available",
+        last_attempt_at_utc=now,
+        last_success_at_utc=now,
+        next_due_at_utc=now + timedelta(hours=1),
+    )
+    sentiment = score_market_sentiment(
+        GOLD,
+        events,
+        as_of_utc=now,
+        horizon=SentimentHorizon.INTRADAY,
+        calendar_covered=True,
+    )
+    return MarketWatchSnapshot(False, False, False, events, (coverage,), sentiments=(sentiment,))
+
+
+def test_scanner_supervision_shows_fed_wait_before_favorable_news_and_preserves_signal():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    stack = QtWidgets.QStackedWidget()
+    stack.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    language = LanguageManager("fr_FR")
+    router = PageRouter(stack, language)
+    now = datetime.now(UTC)
+    snapshot = empty_scanner_projection(11, now)
+    gold = next(row for row in snapshot.rows if row.underlying_id == GOLD.value)
+    france = next(row for row in snapshot.rows if row.underlying_id == FRANCE_40)
+    for market in (gold, france):
+        snapshot = _scanner_signal(
+            snapshot,
+            market.underlying_id,
+            evaluated_at=now,
+            valid_until=now + timedelta(minutes=5),
+        )
+    publication, conference = _fed_events(now)
+    assert conference.scheduled_at_utc is not None
+    hold_until = conference.scheduled_at_utc + timedelta(minutes=15)
+    emitted = []
+    router.paper_submission_requested.connect(emitted.append)
+
+    try:
+        router.set_market_watch_snapshot(_fed_watch(now, publication, conference))
+        router.set_market_data_status(
+            rest_status="connected", stream_status="live", generation_id=11
+        )
+        router.set_scanner_snapshot(snapshot)
+        router.open_page("dashboard")
+        page = stack.currentWidget()
+        assert isinstance(page, DashboardPage)
+        panel = page.simulation_monitoring
+        page.tabs.setCurrentWidget(panel)
+        stack.resize(1020, 720)
+        stack.show()
+        app.processEvents()
+        model = panel.scanner_table.model()
+        _wait_for(lambda: bool(_market_cells(model, gold.name)))
+
+        def select(name: str) -> None:
+            index = next(
+                model.index(row, 0) for row in range(model.rowCount())
+                if model.index(row, 0).data() == name
+            )
+            panel.scanner_table.setCurrentIndex(index)
+
+        select(gold.name)
+        _wait_for(lambda: "FOMC Press Conference" in panel.scanner_status.text())
+        assert "En attente" in panel.scanner_status.text()
+        assert "Federal Reserve" in panel.scanner_status.text()
+        assert hold_until.strftime("%H:%M") in panel.scanner_status.text()
+        assert "+29" in panel.scanner_status.text()
+        cells = _market_cells(model, gold.name)
+        assert "Achat à examiner" in cells[1]
+        assert cells[2] == "78/100"
+
+        select(france.name)
+        assert "FOMC Press Conference" not in panel.scanner_status.text()
+        assert "+29" not in panel.scanner_status.text()
+
+        select(gold.name)
+        router.set_market_watch_snapshot(_fed_watch(now, publication))
+        _wait_for(lambda: "Actualité alignée" in panel.scanner_status.text())
+        assert "FOMC Press Conference" not in panel.scanner_status.text()
+        assert "+29" in panel.scanner_status.text()
+
+        contrary = replace(
+            publication,
+            title="Federal Reserve raises the target range for the federal funds rate",
+        )
+        router.set_market_watch_snapshot(_fed_watch(now, contrary))
+        _wait_for(lambda: "-29" in panel.scanner_status.text())
+        assert "En attente" in panel.scanner_status.text()
+
+        future = now + timedelta(minutes=10)
+        router.set_market_watch_snapshot(
+            _fed_watch(future, replace(publication, observed_at_utc=future))
+        )
+        _wait_for(lambda: "-29" not in panel.scanner_status.text())
+        assert "+29" not in panel.scanner_status.text()
+        assert panel.proposal_table.model().rowCount() == 0
+        assert emitted == []
+    finally:
+        stack.close()
+        language.close()
+        app.processEvents()
+
+
+def test_scanner_supervision_loads_cached_watch_before_macro_without_polling(tmp_path):
+    from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+    from trading_ig_assistant.persistence.repositories import JournalEventRepository
+    from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+    from trading_ig_assistant.services.market_watch_service import MarketWatchService
+    from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    now = datetime.now(UTC)
+    _, conference = _fed_events(now)
+    polls = []
+
+    def fake_poll(at: datetime) -> WatchResult:
+        polls.append(at)
+        return WatchResult((conference,))
+
+    store = SQLiteStore(tmp_path / "scanner-watch.sqlite")
+    store.initialize()
+    journal = JournalEventRepository(store)
+    source = WatchSource("fed-fomc-calendar", "Federal Reserve", "calendar", 3600, fake_poll)
+    capture = MarketWatchService((source,), journal, now=lambda: now)
+    capture.collect(discovery_enabled=False, cancelled=lambda: False)
+    assert polls == [now]
+    polls.clear()
+
+    reader = MarketWatchService((source,), journal, now=lambda: now)
+    controller = MarketWatchController(reader)
+    snapshots = []
+    controller.snapshot_changed.connect(snapshots.append)
+    window = MainWindowV2(market_watch_controller=controller)
+    try:
+        _wait_for(lambda: bool(snapshots and snapshots[-1].events))
+        assert snapshots[-1].events[0].title == conference.title
+        assert window.router.current_key == "dashboard"
+        assert polls == []
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_scanner_supervision_follows_the_matching_feed_and_retires_an_expired_signal() -> None:

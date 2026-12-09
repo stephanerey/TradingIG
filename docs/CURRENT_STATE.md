@@ -1,5 +1,14 @@
 # CURRENT_STATE.md — TradingIG
 
+## Calendrier et actualité sur les signaux — 2026-12-09
+
+**Tableau de bord → Suivi simulation** explique l’effet consultatif du
+calendrier et de la note d’actualité intrajournalière de la veille sur
+un signal directionnel actuel. Le détail montre le motif, l’annonce
+et sa fenêtre d’attente lorsqu’elles sont attestées. Le tableau reprend
+les données déjà publiées par la veille.
+[Vérification](codex/tasks/2026-12-09_scanner-contexte/verification.md)
+
 ## Du signal au ticket simulé — 2026-12-09
 
 Le suivi de la simulation explique le stade du signal sélectionné. Dans

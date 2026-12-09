@@ -185,6 +185,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._bind_market_stream_controller()
         self._bind_paper_session_controller()
         self._bind_macro_context_controller()
+        if self._market_watch_controller is not None:
+            self._market_watch_controller.snapshot_changed.connect(
+                self.router.set_market_watch_snapshot
+            )
+            self._market_watch_controller.publish_current()
         self._bind_api_credentials_controller()
         self._restore_workspace_state()
         self._on_account_header(self._facade.read_account_header())

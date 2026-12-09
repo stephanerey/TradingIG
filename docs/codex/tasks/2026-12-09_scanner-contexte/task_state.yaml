@@ -1,0 +1,21 @@
+schema_version: 1
+task_id: "2026-12-09_scanner-contexte"
+status: verified
+objective: "Expliquer le résultat des filtres calendrier et actualité sur un signal actuel du Scanner."
+scope:
+  allowed: ["lecture veille locale", "projection consultative", "Qt", "validation hors ligne"]
+  excluded: ["ordre IG", "changement du ticket", "nouvelle source", "appel IA automatique"]
+requirements: ["SR Method 4.1", "marché exact", "horizon de six heures", "preuve temporelle", "FR et EN"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/projections/scanner_context.py"
+  - "src/trading_ig_assistant/app/projections/scanner_observation.py"
+  - "src/trading_ig_assistant/ui/pages/dashboard_page.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/ui/shell/main_window_v2.py"
+verification:
+  status: pass
+  checks: ["FOMC", "actualité opposée", "restauration locale", "Windows Qt", "régression"]
+next_action: "Vérifier la fréquence des décisions explicables sur une séance suivie."
+stop_reason: null

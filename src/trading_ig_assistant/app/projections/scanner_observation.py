@@ -13,7 +13,12 @@ from trading_ig_assistant.app.projections.scanner import (
     ScannerSignalVM,
     ScannerVM,
 )
+from trading_ig_assistant.app.projections.scanner_context import (
+    ScannerContextDecision,
+    project_scanner_context,
+)
 from trading_ig_assistant.domain.analysis import DataState, ScannerRecommendation, SignalSide
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 
 
 class ScannerObservationState(StrEnum):
@@ -44,6 +49,7 @@ class ScannerObservationRow:
     reason_codes: tuple[str, ...]
     signal: ScannerSignalVM | None = None
     next_change_at_utc: datetime | None = None
+    context: ScannerContextDecision | None = None
 
 
 def project_scanner_observations(
@@ -52,6 +58,7 @@ def project_scanner_observations(
     now_utc: datetime,
     rest_status: str,
     stream_status: str,
+    sentiments: tuple[MarketSentiment, ...] = (),
 ) -> tuple[ScannerObservationRow, ...]:
     if not _is_utc(now_utc):
         raise ValueError("scanner observation timestamps must use UTC")
@@ -62,7 +69,30 @@ def project_scanner_observations(
         state = ScannerObservationState.PAUSED
     elif stream_status != "live":
         state = ScannerObservationState.FEED_UNAVAILABLE
-    return tuple(_observation(row, now_utc, state) for row in snapshot.rows)
+    assessments = {
+        assessment.market: assessment
+        for assessment in sentiments
+        if assessment.horizon is SentimentHorizon.INTRADAY
+    }
+    return tuple(
+        _with_context(
+            _observation(row, now_utc, state), assessments.get(row.underlying_id), now_utc
+        )
+        for row in snapshot.rows
+    )
+
+
+def _with_context(
+    row: ScannerObservationRow, assessment: MarketSentiment | None, now: datetime
+) -> ScannerObservationRow:
+    context = project_scanner_context(row, assessment, now_utc=now)
+    if context is None:
+        return row
+    next_change = min(
+        (time for time in (row.next_change_at_utc, context.reevaluate_at_utc) if time is not None),
+        default=None,
+    )
+    return replace(row, context=context, next_change_at_utc=next_change)
 
 
 def _observation(

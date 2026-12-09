@@ -21,6 +21,8 @@ from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredential
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -84,6 +86,7 @@ class PageRouter(QtCore.QObject):
         self._macro_ai_key_present = False
         self._ig_market_data_status = ("disconnected", "disconnected")
         self._scanner_generation: int | None = None
+        self._market_sentiments: tuple[MarketSentiment, ...] = ()
         self._paper_preview_exposures: tuple[ExposureState, ...] = ()
         self._stream_state = "disconnected"
         self._stream_subscribed = 0
@@ -120,6 +123,7 @@ class PageRouter(QtCore.QObject):
                 )
                 if self._scanner_snapshot is not None:
                     dashboard.set_scanner_snapshot(self._scanner_snapshot)
+                dashboard.set_market_sentiments(self._market_sentiments)
                 if self._manual_demo_controller is not None:
                     self._manual_demo_controller.publish_current()
                 page = dashboard
@@ -325,6 +329,19 @@ class PageRouter(QtCore.QObject):
         watchlist = self._pages.get("watchlist")
         if isinstance(watchlist, WatchlistPage):
             watchlist.paper_ticket_preparation.draft.set_open_exposures(exposures)
+
+    @QtCore.pyqtSlot(object)
+    def set_market_watch_snapshot(self, snapshot: object) -> None:
+        if not isinstance(snapshot, MarketWatchSnapshot):
+            return
+        self._market_sentiments = (
+            () if snapshot.error else tuple(
+                item for item in snapshot.sentiments if item.horizon == SentimentHorizon.INTRADAY
+            )
+        )
+        dashboard = self._pages.get("dashboard")
+        if isinstance(dashboard, DashboardPage):
+            dashboard.set_market_sentiments(self._market_sentiments)
 
     def confirms_scanner_origin(self, submission: PaperTicketSubmission) -> bool:
         watchlist = self._pages.get("watchlist")

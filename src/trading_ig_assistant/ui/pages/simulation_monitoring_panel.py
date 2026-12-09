@@ -76,6 +76,16 @@ _SCANNER_BLOCKING_REASONS = (
     "execution_cost_input_missing",
     "below_watch_threshold",
 )
+_SCANNER_CONTEXT_REASONS = frozenset(
+    {
+        "CALENDAR_COVERAGE_UNKNOWN",
+        "NEWS_CONTRADICTORY",
+        "NEWS_EVIDENCE_UNKNOWN",
+        "NEWS_NEUTRAL",
+        "NEWS_CONFIRMS_TECHNICAL",
+        "NEWS_OPPOSES_TECHNICAL",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -341,8 +351,9 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             message = tr("monitor.scanner.empty")
         elif 0 <= index < len(rows):
             row = rows[index]
+            stage = "\n".join((*self._scanner_context_lines(row), self._scanner_stage(row)))
             message = tr("monitor.scanner.stage_summary").format(
-                market=row.name, stage=self._scanner_stage(row), reason=self._scanner_reason(row)
+                market=row.name, stage=stage, reason=self._scanner_reason(row)
             )
         else:
             message = ""
@@ -377,6 +388,14 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         reason = self._scanner_reason(row)
         score = _UNKNOWN if row.technical_score is None else f"{_number(row.technical_score)}/100"
         details = self._scanner_details(row, reason)
+        context = row.context
+        if context is not None:
+            if context.calendar_reason == "CALENDAR_HOLD":
+                reason = tr("monitor.scanner.context.hold_short")
+            elif context.combined_direction.value == "wait":
+                reason = tr("monitor.scanner.context.wait_short")
+            elif context.news_reason == "NEWS_CONFIRMS_TECHNICAL":
+                reason = tr("monitor.scanner.context.aligned_short")
         return _TableRow(row.underlying_id, None, (row.name, label, score, reason), details)
 
     def _scanner_reason(self, row: ScannerObservationRow) -> str:
@@ -414,6 +433,22 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
     def _scanner_details(self, row: ScannerObservationRow, reason: str) -> str:
         tr = self._language.text
         details = [f"{row.name} · {row.reference_epic}", reason, self._scanner_stage(row)]
+        details.extend(self._scanner_context_lines(row))
+        context = row.context
+        if context is not None and context.assessment is not None:
+            contribution = max(
+                (proof for proof in context.assessment.evidence if proof.contribution),
+                key=lambda proof: abs(proof.contribution or 0),
+                default=None,
+            )
+            if contribution is not None:
+                details.append(
+                    tr("monitor.scanner.context.contribution").format(
+                        title=contribution.item.title,
+                        source=contribution.item.source,
+                        count=contribution.contribution,
+                    )
+                )
         if row.evaluated_at_utc is not None:
             details.append(tr("monitor.scanner.evaluated").format(time=_time(row.evaluated_at_utc)))
         signal = row.signal
@@ -435,6 +470,66 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                     )
                 )
         return "\n".join(details)
+
+    def _scanner_context_lines(self, row: ScannerObservationRow) -> tuple[str, ...]:
+        context = row.context
+        if context is None:
+            return ()
+        tr = self._language.text
+        calendar = [
+            tr("monitor.scanner.context.calendar").format(
+                direction=tr(f"monitor.direction.{context.calendar_direction.value}")
+            )
+        ]
+        score_detail = tr("monitor.scanner.context.news_unknown")
+        assessment = context.assessment
+        if assessment is not None:
+            event = assessment.next_event
+            if event is not None:
+                if event.scheduled_at_utc is not None:
+                    when = event.scheduled_at_utc.strftime("%Y-%m-%d %H:%M UTC")
+                else:
+                    when = event.scheduled_date.isoformat() if event.scheduled_date else _UNKNOWN
+                calendar.append(
+                    tr("sentiment.next_event").format(
+                        title=event.title, date=when, source=event.source
+                    )
+                )
+            until = assessment.hold_until_utc
+            calendar.append(
+                tr(f"sentiment.timing.{assessment.timing}").format(
+                    until=until.strftime("%Y-%m-%d %H:%M UTC") if until else _UNKNOWN
+                )
+            )
+            if assessment.score is not None:
+                score = f"+{assessment.score}" if assessment.score > 0 else str(assessment.score)
+                score_detail = " · ".join(
+                    (
+                        tr("sentiment.on_100").format(score=score),
+                        tr(f"sentiment.bias.{assessment.bias.value}"),
+                    )
+                )
+            if assessment.contradictory:
+                score_detail += " · " + tr("sentiment.discordant")
+        elif context.calendar_reason == "CALENDAR_COVERAGE_UNKNOWN":
+            calendar.append(tr("sentiment.timing.unknown"))
+        combined = context.combined_direction.value
+        direction_key = (
+            f"monitor.scanner.watch.{combined}"
+            if row.state is ScannerObservationState.WATCH and combined in {"buy", "sell"}
+            else f"monitor.direction.{combined}"
+        )
+        result = tr("monitor.scanner.context.result").format(
+            technical=tr(f"monitor.direction.{context.technical_direction.value}"),
+            direction=tr(direction_key),
+        )
+        if context.news_reason in _SCANNER_CONTEXT_REASONS:
+            result += " · " + tr(f"monitor.scanner.context.reason.{context.news_reason.lower()}")
+        return (
+            result,
+            " · ".join(calendar),
+            tr("monitor.scanner.context.news").format(score=score_detail),
+        )
 
     def _refresh_filter_options(self) -> None:
         tr = self._language.text
