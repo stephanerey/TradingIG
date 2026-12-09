@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import re
 import sqlite3
 import sys
@@ -12,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from trading_ig_assistant import __version__
 from trading_ig_assistant.adapters.official_market_watch import official_market_watch_sources
@@ -33,6 +35,7 @@ from trading_ig_assistant.domain.replay import (
     ReplayExperimentConfig,
     ReplayPricePrecision,
 )
+from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
     MarketCandleRepository,
@@ -66,6 +69,9 @@ from trading_ig_assistant.services.strategy_lab_dataset_service import (
 )
 from trading_ig_assistant.services.technical_strategy_service import TrendFollowStrategy
 
+if TYPE_CHECKING:
+    from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortem
+
 _MINUTE = timedelta(minutes=1)
 _REFERENCE_EPICS = dict(INITIAL_IG_REFERENCE_EPICS)
 _VARIANT_LABELS = {
@@ -88,7 +94,9 @@ _REQUIRED_ARGUMENTS = {
     "slippage_points_per_side": "--slippage-points-per-side",
 }
 _DECISION_REASONS = {
+    "BRACKET_BREACHED_AT_OPEN": "stop ou objectif déjà franchi à l'ouverture",
     "CALENDAR_COVERAGE_UNKNOWN": "calendrier indisponible",
+    "CALENDAR_DATE_ONLY": "événement annoncé sans heure officielle",
     "CALENDAR_HOLD": "temporisation calendrier",
     "NEWS_CONTRADICTORY": "actualités contradictoires",
     "NEWS_EVIDENCE_UNKNOWN": "actualité directionnelle insuffisante",
@@ -96,11 +104,52 @@ _DECISION_REASONS = {
     "NO_LATER_OPEN_IN_SAMPLE": "plus d'ouverture disponible dans la période",
     "OPEN_CALENDAR_COVERAGE_UNKNOWN": "calendrier indisponible à l'ouverture",
     "OPEN_CALENDAR_HOLD": "temporisation à l'ouverture",
+    "OPEN_NEWS_CONTRADICTORY": "actualités contradictoires à l'ouverture",
     "OPEN_NEWS_EVIDENCE_UNKNOWN": "actualité insuffisante à l'ouverture",
+    "OPEN_NEWS_OPPOSES_TECHNICAL": "actualité opposée au signal à l'ouverture",
+    "OPEN_OUTSIDE_ENTRY_ZONE": "prix d'ouverture hors de la zone d'entrée",
     "POSITION_ALREADY_OPEN": "position déjà ouverte",
     "PRIOR_EXIT_NOT_YET_OBSERVED": "clôture précédente pas encore reçue",
+    "SIGNAL_EXPIRED_BEFORE_OPEN": "signal expiré avant l'ouverture",
+    "SIMULATED_ENTRY": "conditions d'entrée remplies",
+    "SIMULATION_ENTRY_REFUSED": "entrée refusée par le simulateur",
+    "SUPERSEDED_AT_OPEN": "signal remplacé par un signal plus récent",
+    "TECHNICAL_LEVELS_INVALID": "niveaux techniques incompatibles avec l'ouverture",
+    "TECHNICAL_LEVELS_UNAVAILABLE": "niveaux techniques indisponibles",
+    "TECHNICAL_SIGNAL_EXPIRED": "signal technique expiré",
     "TECHNICAL_WAIT": "aucun signal technique",
+    "UNOBSERVED_ENTRY_GAP": "données manquantes avant l'ouverture",
+    RiskRejectionReason.DAILY_LOSS_LIMIT.value: "plafond de perte journalière",
+    RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT.value: "plafond de positions simultanées",
+    RiskRejectionReason.PER_TRADE_LIMIT.value: "plafond de risque par trade",
+    RiskRejectionReason.UNDERLYING_EXPOSURE_LIMIT.value: "plafond de positions sur le marché",
 }
+_POST_MORTEM_STATUS = {
+    "wait": "attente",
+    "not_filled": "entrée non exécutée",
+    "risk_refused": "refus du risque",
+    "executed": "entrée simulée",
+}
+_SIGNAL_DIRECTION = {"buy": "achat", "sell": "vente", "wait": "attente", "flat": "neutre"}
+_EXIT_LABELS = {
+    "manual": "clôture de la simulation",
+    "stop": "stop",
+    "target": "objectif",
+    "knockout": "knock-out",
+}
+_EXECUTION_UNCERTAINTY = {
+    "FORCED_CLOSE_AT_SAMPLE_END": "clôture forcée en fin d'échantillon",
+    "INTRABAR_STOP_FIRST": "stop retenu car le stop et l'objectif ont été touchés",
+    "STOP_GAP_AT_OPEN": "saut de cours au-delà du stop à l'ouverture",
+    "UNOBSERVED_GAP": "cotations manquantes pendant la position",
+}
+_CAPACITY_EXAMPLE_MARKET_LABELS = {
+    CanonicalUnderlyingId.FRANCE_40: "France 40",
+    CanonicalUnderlyingId.GERMANY_40: "Allemagne 40",
+    CanonicalUnderlyingId.US_TECH_100: "US Tech 100",
+}
+_POST_MORTEM_DETAIL_LIMIT = 12
+
 _DATASET_REASONS = {
     "EMPTY_DATASET": "Aucune bougie STREAM attestée pour ce périmètre et cette période.",
     "DATASET_LIMIT_EXCEEDED": "La période dépasse la limite de bougies du replay.",
@@ -111,7 +160,22 @@ _DATASET_REASONS = {
 
 
 def configure_replay_economics_parser(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--example", action="store_true", help="Exemple fictif, autonome et local.")
+    examples = parser.add_mutually_exclusive_group()
+    examples.add_argument(
+        "--example", action="store_true", help="Exemple fictif, autonome et local."
+    )
+    examples.add_argument(
+        "--capacity-example", action="store_true", help="Exemple fictif des plafonds de positions."
+    )
+    parser.add_argument(
+        "--post-mortem", action="store_true", help="Détail des décisions et des entrées simulées."
+    )
+    parser.add_argument(
+        "--post-mortem-csv",
+        type=Path,
+        metavar="FICHIER",
+        help="Exporter toutes les décisions simulées dans un nouveau CSV local.",
+    )
     parser.add_argument("--database", type=Path, help="Base SQLite locale à lire.")
     parser.add_argument("--config", type=Path, help="Configuration locale du compte sélectionné.")
     parser.add_argument("--market", choices=tuple(_REFERENCE_EPICS), help="Référence du Scanner.")
@@ -135,10 +199,18 @@ def configure_replay_economics_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def replay_economics(args: argparse.Namespace) -> int:
+    extra = (*_REQUIRED_ARGUMENTS, "database", "config", "train_points", "validation_points")
+    if args.capacity_example:
+        if (
+            any(getattr(args, name) is not None for name in extra)
+            or args.post_mortem
+            or args.post_mortem_csv is not None
+        ):
+            return _error("--capacity-example est un scénario fixe et s'utilise seul.")
+        return _run_capacity_example()
     if args.example:
-        extra = (*_REQUIRED_ARGUMENTS, "database", "config", "train_points", "validation_points")
         if any(getattr(args, name) is not None for name in extra):
-            return _error("--example est un scénario fixe et s'utilise seul.")
+            return _error("--example est un scénario fixe, sans données locales ni réglages.")
     else:
         missing = [
             flag for dest, flag in _REQUIRED_ARGUMENTS.items() if getattr(args, dest) is None
@@ -237,7 +309,27 @@ def replay_economics(args: argparse.Namespace) -> int:
     except (ValueError, ArithmeticError):
         return _error("Données, partition ou hypothèses de simulation invalides.")
 
+    post_mortem = None
+    if args.post_mortem or args.post_mortem_csv is not None:
+        from trading_ig_assistant.services.replay_postmortem_service import build_replay_postmortem
+
+        try:
+            post_mortem = build_replay_postmortem(comparison, report, dataset)
+        except ValueError:
+            return _error("Les décisions et les exécutions ne peuvent pas être rapprochées.")
+        if args.post_mortem_csv is not None:
+            try:
+                _export_post_mortem(args.post_mortem_csv, post_mortem, synthetic=args.example)
+            except FileExistsError:
+                return _error("Le fichier CSV existe déjà. Choisissez un nouveau fichier.")
+            except OSError:
+                return _error("Impossible d'écrire le fichier CSV demandé.")
+
     _print_report(report, comparison, scope_label, currency, len(dataset.candles), args.example)
+    if args.post_mortem and post_mortem is not None:
+        _print_post_mortem(post_mortem)
+    if args.post_mortem_csv is not None:
+        print("Export post-mortem CSV écrit.")
     return 0
 
 
@@ -426,6 +518,265 @@ def _print_report(
                 for key, frequency in sorted(reasons.items())
             )
             print(f"  Motifs : {summary}")
+
+
+def _print_post_mortem(report: ReplayPostmortem) -> None:
+    print("\nPost-mortem de la simulation")
+    coverage = report.coverage
+    count = len(report.rows)
+    divergent = sum(row.changed for row in report.rows)
+    print(
+        f"{count} décisions · {divergent} avec un écart entre variantes · "
+        f"{coverage.calendar_covered_decisions}/{count} avec calendrier couvert "
+        f"dont {coverage.calendar_hold_decisions} en temporisation."
+    )
+    print(
+        f"Actualité directionnelle {coverage.news_directional_decisions}/{count} · "
+        f"Contradictions {coverage.contradictory_news_decisions} · "
+        f"Publications horodatées {coverage.timed_publications} · "
+        f"Lacunes de prix {coverage.price_gap_count} "
+        f"({coverage.missing_price_intervals} intervalles manquants)."
+    )
+    if coverage.maximum_publication_delay is not None:
+        print(
+            "Plus long délai de réception d'une publication "
+            f"{_delay_seconds(coverage.maximum_publication_delay)} s."
+        )
+    for summary in report.variants:
+        trades = tuple(
+            outcome.trade
+            for row in report.rows
+            for outcome in row.outcomes
+            if outcome.variant == summary.variant and outcome.trade is not None
+        )
+        fees = sum((trade.opening_fee + trade.closing_fee for trade in trades), Decimal(0))
+        reasons = dict(summary.reason_counts)
+        overlapping = reasons.get("POSITION_ALREADY_OPEN", 0)
+        unobserved_closures = reasons.get("PRIOR_EXIT_NOT_YET_OBSERVED", 0)
+        print(
+            f"{_VARIANT_LABELS[summary.variant.value]} · "
+            f"{overlapping} entrées écartées pour chevauchement · "
+            f"{unobserved_closures} pour clôture précédente non reçue · "
+            f"commissions des clôtures {fees:.2f} {report.currency}."
+        )
+
+    relevant_rows = tuple(
+        row
+        for row in report.rows
+        if row.changed
+        or any(
+            item.trade
+            or "POSITION_ALREADY_OPEN" in item.reason_codes
+            or "PRIOR_EXIT_NOT_YET_OBSERVED" in item.reason_codes
+            for item in row.outcomes
+        )
+    )
+    ordered = sorted(relevant_rows, key=lambda row: not any(item.trade for item in row.outcomes))
+    chosen = sorted(ordered[:_POST_MORTEM_DETAIL_LIMIT], key=lambda row: row.decision_at_utc)
+    print(
+        f"Détail affiché pour {len(chosen)}/{len(relevant_rows)} décisions "
+        "avec écart, entrée ou chevauchement."
+    )
+    for row in chosen:
+        signal = _SIGNAL_DIRECTION[row.signal_side.value]
+        print(
+            f"  {row.decision_at_utc.isoformat()} · {signal} · "
+            f"bougie source clôturée à {row.candle_closed_at_utc.isoformat()}"
+        )
+        for outcome in row.outcomes:
+            status = _POST_MORTEM_STATUS[outcome.status.value]
+            reasons = ", ".join(_DECISION_REASONS.get(code, code) for code in outcome.reason_codes)
+            label = _VARIANT_LABELS[outcome.variant.value]
+            print(f"    {label} · {status} · {reasons}")
+            if outcome.attempted_open_at_utc is not None and outcome.trade is None:
+                print(f"      tentative à {outcome.attempted_open_at_utc.isoformat()}")
+            trade = outcome.trade
+            if trade is not None:
+                fees = trade.opening_fee + trade.closing_fee
+                exit_label = _EXIT_LABELS[trade.exit_reason.value]
+                print(
+                    f"      entrée {trade.opened_at_utc.isoformat()} à {trade.entry_price} · "
+                    f"attente {_delay_seconds(trade.entry_delay)} s · "
+                    f"sortie {trade.closed_at_utc.isoformat()} à {trade.exit_price} "
+                    f"({exit_label}) · "
+                    f"commissions {fees:.2f} {report.currency} · "
+                    f"net {trade.net_pnl:+.2f} {report.currency}"
+                )
+                if trade.uncertainty_codes:
+                    flags = ", ".join(
+                        _EXECUTION_UNCERTAINTY.get(code, code) for code in trade.uncertainty_codes
+                    )
+                    print(f"      {flags}")
+
+
+def _export_post_mortem(destination: Path, report: ReplayPostmortem, *, synthetic: bool) -> None:
+    columns = (
+        "dataset_sha256",
+        "market",
+        "timeframe",
+        "price_basis",
+        "strategy",
+        "rules",
+        "synthetic",
+        "partition",
+        "signal_ref",
+        "candle_closed_at_utc",
+        "decision_at_utc",
+        "signal_side",
+        "data_state",
+        "signal_reasons",
+        "calendar_covered",
+        "calendar_timing",
+        "news_bias",
+        "news_score",
+        "variant",
+        "status",
+        "direction",
+        "reasons",
+        "attempted_open_at_utc",
+        "open_exposure_count",
+        "open_risk_amount",
+        "opening_cap",
+        "open_calendar_timing",
+        "open_news_bias",
+        "opened_at_utc",
+        "closed_at_utc",
+        "entry_price",
+        "exit_price",
+        "opening_fee",
+        "closing_fee",
+        "net_pnl",
+        "entry_delay_seconds",
+        "exit_reason",
+        "uncertainty",
+        "currency",
+    )
+    common = (
+        report.dataset_sha256,
+        report.market.value,
+        report.timeframe,
+        report.price_basis,
+        report.strategy_id,
+        report.rules_version,
+        int(synthetic),
+        "test" if report.test_partition is not None else "full",
+    )
+    with destination.open("x", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream, delimiter=";")
+        writer.writerow(columns)
+        for row in report.rows:
+            signal = (
+                sha256(f"{report.dataset_sha256}:{row.signal_id}".encode()).hexdigest(),
+                row.candle_closed_at_utc.isoformat(),
+                row.decision_at_utc.isoformat(),
+                row.signal_side.value,
+                row.data_state.value,
+                "|".join(row.signal_reason_codes),
+                int(row.context.calendar_covered),
+                row.context.timing,
+                row.context.bias.value,
+                row.context.score,
+            )
+            for outcome in row.outcomes:
+                opening = outcome.opening_context
+                outcome_values = (
+                    outcome.variant.value,
+                    outcome.status.value,
+                    outcome.direction.value,
+                    "|".join(outcome.reason_codes),
+                    _iso_utc(outcome.attempted_open_at_utc),
+                    outcome.open_exposure_count,
+                    outcome.open_risk_amount,
+                    outcome.opening_cap,
+                    opening.timing if opening is not None else None,
+                    opening.bias.value if opening is not None else None,
+                )
+                trade = outcome.trade
+                result = (
+                    (
+                        trade.opened_at_utc.isoformat(),
+                        trade.closed_at_utc.isoformat(),
+                        trade.entry_price,
+                        trade.exit_price,
+                        trade.opening_fee,
+                        trade.closing_fee,
+                        trade.net_pnl,
+                        _delay_seconds(trade.entry_delay),
+                        trade.exit_reason.value,
+                        "|".join(trade.uncertainty_codes),
+                    )
+                    if trade is not None
+                    else (None,) * 10
+                )
+                writer.writerow(
+                    _safe_csv_cell(value)
+                    for value in (*common, *signal, *outcome_values, *result, report.currency)
+                )
+
+
+def _safe_csv_cell(value: str | int | Decimal | None) -> str | int | Decimal | None:
+    if isinstance(value, str) and re.match(r"[\s\x00-\x1f\ufeff]*[=+@-]", value):
+        return "'" + value
+    return value
+
+
+def _iso_utc(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _delay_seconds(value: timedelta) -> Decimal:
+    return Decimal(value // timedelta(microseconds=1)) / 1_000_000
+
+
+def _run_capacity_example() -> int:
+    from trading_ig_assistant.services.replay_capacity_example import run_capacity_example
+
+    results = run_capacity_example()
+    assumptions = results[0].assumptions
+    currency = results[0].currency
+    print("Portefeuille en simulation locale · Données fictives")
+    print(
+        f"Capital initial {assumptions.initial_equity} {currency} · "
+        f"Montant {assumptions.cash_per_point} {currency}/point · "
+        f"Spread {assumptions.spread_points} pts · "
+        f"Glissement {assumptions.slippage_points_per_side} pts/côté · "
+        f"Commission {assumptions.fee_per_unit_per_side} {currency}/unité/côté."
+    )
+    print(
+        "Plafond | Pic de positions | Pic de risque engagé | Entrées | Clôtures "
+        "| PnL net réalisé | Drawdown réalisé"
+    )
+    for result in results:
+        pnl = f"{result.net_pnl:+.2f} {currency}" if result.closed_count else "—"
+        drawdown = f"{result.max_drawdown:.2f} {currency}" if result.closed_count else "—"
+        print(
+            f"{result.position_cap} | {result.peak_open_positions} | "
+            f"{result.peak_open_risk_amount:.2f} {currency} | {result.executed_count} | "
+            f"{result.closed_count} | {pnl} | {drawdown}"
+        )
+        for leg in result.legs:
+            market = _CAPACITY_EXAMPLE_MARKET_LABELS[leg.market]
+            for trade in leg.trades:
+                position = trade.position
+                close_time = position.closed_at_utc
+                reason = position.exit_reason
+                assert close_time is not None and reason is not None
+                print(
+                    f"  {market} · entrée à {position.opened_at_utc:%H:%M:%S} UTC · "
+                    f"clôture à {close_time:%H:%M:%S} UTC ({_EXIT_LABELS[reason.value]}) · "
+                    f"net {position.realized_pnl:+.2f} {currency}."
+                )
+            for outcome in leg.decisions:
+                if RiskRejectionReason.GLOBAL_EXPOSURE_LIMIT.value not in outcome.reason_codes:
+                    continue
+                attempted_at = outcome.attempted_open_at_utc
+                assert attempted_at is not None and outcome.open_risk_amount is not None
+                print(
+                    f"  {market} · plafond global atteint à {attempted_at:%H:%M:%S} UTC · "
+                    f"{outcome.open_exposure_count}/{result.position_cap} places occupées · "
+                    f"{outcome.open_risk_amount:.2f} {currency} de risque engagé."
+                )
+    return 0
 
 
 class _ReplayInputError(ValueError):

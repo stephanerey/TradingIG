@@ -184,8 +184,10 @@
 - `src/trading_ig_assistant/services/product_discovery_service.py`
 - `src/trading_ig_assistant/services/proposal_lifecycle_service.py`
 - `src/trading_ig_assistant/services/quote_candle_fallback_service.py`
+- `src/trading_ig_assistant/services/replay_capacity_example.py`
 - `src/trading_ig_assistant/services/replay_feed_service.py`
 - `src/trading_ig_assistant/services/replay_metrics_service.py`
+- `src/trading_ig_assistant/services/replay_postmortem_service.py`
 - `src/trading_ig_assistant/services/replay_strategy_service.py`
 - `src/trading_ig_assistant/services/replay_validation_service.py`
 - `src/trading_ig_assistant/services/research_experiment_service.py`

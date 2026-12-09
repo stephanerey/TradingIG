@@ -1,0 +1,20 @@
+schema_version: 1
+task_id: "2026-12-09_replay-postmortem"
+status: verified
+objective: "Expliquer les décisions du replay et vérifier les plafonds de positions sur un portefeuille fictif commun."
+scope:
+  allowed: ["post-mortem local", "export CSV", "lecture SQLite", "simulation de capacité"]
+  excluded: ["ordres IG", "automatisation GUI", "validation de performance réelle"]
+requirements: ["SR Method 4.1", "corrélation exacte", "réception horodatée", "capital partagé"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/replay_economics_cli.py"
+  - "src/trading_ig_assistant/services/market_sentiment_economics_service.py"
+  - "src/trading_ig_assistant/services/replay_capacity_example.py"
+  - "src/trading_ig_assistant/services/replay_postmortem_service.py"
+verification:
+  status: pass
+  checks: ["rapport et CSV", "portefeuille commun", "lecture locale réelle", "régression"]
+next_action: "Étendre la validation aux archives multi-marché et préparer la supervision R11-03."
+stop_reason: null

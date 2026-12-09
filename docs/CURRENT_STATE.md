@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Post-mortem du replay — 2026-12-09
+
+`replay-economics --example --post-mortem` relie les décisions des trois
+variantes à leurs attentes, refus et exécutions simulées. Le rapport donne
+les délais, prix, commissions et incertitudes observables. L’export
+`--post-mortem-csv` détaille chaque décision et chaque variante.
+`replay-economics --capacity-example` rejoue trois propositions fictives
+avec un capital commun et des plafonds séparés de 1, 2 et 3 positions.
+Le contrôle sur le France 40 archivé a expliqué 30 décisions sans entrée.
+[Vérification](codex/tasks/2026-12-09_replay-postmortem/verification.md)
+
 ## Simulation comparative — 2026-12-09
 
 La commande locale `replay-economics --example` compare la technique,

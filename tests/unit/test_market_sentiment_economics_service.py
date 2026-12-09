@@ -23,8 +23,10 @@ from trading_ig_assistant.domain.replay import (
 from trading_ig_assistant.domain.risk import RiskLimits
 from trading_ig_assistant.services.market_sentiment_economics_service import (
     REPLAY_OHLC_FILL_MODEL_VERSION,
+    PortfolioReplayLeg,
     ReplayEconomicsAssumptions,
     ReplayEconomicsStatus,
+    compare_portfolio_position_caps,
     simulate_market_sentiment_economics,
 )
 from trading_ig_assistant.services.market_sentiment_replay_service import (
@@ -134,7 +136,9 @@ def _sentiment(
     )
 
 
-def _comparison(dataset, strategy, callback=_sentiment, *, validation_plan=None):
+def _comparison(
+    dataset, strategy, callback=_sentiment, *, validation_plan=None, market=MARKET, currency="EUR"
+):
     config = ReplayExperimentConfig(
         experiment_id="SYNTHETIC",
         dataset_id=dataset.dataset_id,
@@ -143,7 +147,7 @@ def _comparison(dataset, strategy, callback=_sentiment, *, validation_plan=None)
         rules_version="v1",
         code_revision="fixture",
         management_mode="signal-only",
-        currency="EUR",
+        currency=currency,
         fill_model_version="not-used",
         price_precision=ReplayPricePrecision.OHLC_APPROXIMATION,
     )
@@ -151,10 +155,158 @@ def _comparison(dataset, strategy, callback=_sentiment, *, validation_plan=None)
         config,
         dataset,
         strategy,
-        market=MARKET,
+        market=market,
         sentiment_at=callback,
         validation_plan=validation_plan,
     )
+
+
+def _leg(
+    market,
+    values,
+    sides,
+    *,
+    receipts=(),
+    minutes=None,
+    currency="EUR",
+) -> PortfolioReplayLeg:
+    dataset = replace(
+        _dataset(values, receipts=receipts, minutes=minutes),
+        instrument_id=f"TEST-{market.value}",
+    )
+    comparison = _comparison(dataset, _Signals(sides), market=market, currency=currency)
+    return PortfolioReplayLeg(comparison, dataset)
+
+
+def test_portfolio_caps_share_equity_and_apply_costs_to_distinct_overlapping_positions() -> None:
+    plain = (100, 101, 99, 100)
+    target = (100, 108, 99, 100)
+    stop = (100, 101, 94, 100)
+    signals = {0: SignalSide.BUY}
+    legs = (
+        _leg(CanonicalUnderlyingId.US_TECH_100, (plain, plain, stop, plain), signals),
+        _leg(CanonicalUnderlyingId.GERMANY_40, (plain, plain, target, plain), signals),
+        _leg(MARKET, (plain, plain, target, plain), signals),
+    )
+
+    results = compare_portfolio_position_caps(legs, COSTS, sentiment_at=_sentiment)
+
+    assert results == compare_portfolio_position_caps(
+        tuple(reversed(legs)), COSTS, sentiment_at=_sentiment
+    )
+    assert [row.position_cap for row in results] == [1, 2, 3]
+    assert [row.net_pnl for row in results] == [
+        Decimal("9.8"),
+        Decimal("19.6"),
+        Decimal("9.4"),
+    ]
+    for row in results:
+        assert row.currency == "EUR"
+        assert row.assumptions == COSTS
+        assert row.executed_count == row.closed_count == row.peak_open_positions == row.position_cap
+        assert row.peak_open_notional == Decimal("201.4") * row.position_cap
+        assert row.peak_open_risk_amount > 0
+        # All exits are first observable together. Only the net affects the equity change.
+        assert row.max_drawdown == 0
+        attempts = tuple(leg.decisions[0] for leg in row.legs)
+        assert all(decision.attempted_open_at_utc == START + 2 * MINUTE for decision in attempts)
+        assert all(decision.opening_cap == row.position_cap for decision in attempts)
+        assert tuple(decision.open_exposure_count for decision in attempts) == tuple(
+            min(index, row.position_cap) for index in range(len(legs))
+        )
+        for decision in attempts[row.position_cap :]:
+            assert decision.status is ReplayEconomicsStatus.RISK_REFUSED
+            assert decision.reason_codes == ("global_exposure_limit",)
+            assert decision.open_risk_amount == row.peak_open_risk_amount
+    assert len({leg.trades[0].position.position_id for leg in results[-1].legs}) == len(legs)
+
+
+def test_portfolio_capacity_stays_occupied_until_cross_market_exit_receipt() -> None:
+    plain = (100, 101, 99, 100)
+    target = (100, 108, 99, 100)
+    legs = (
+        _leg(
+            MARKET,
+            (plain, plain, target, plain, plain),
+            {0: SignalSide.BUY},
+            receipts=tuple(
+                START + (index + 1) * MINUTE + timedelta(seconds=15) for index in range(5)
+            ),
+        ),
+        _leg(
+            CanonicalUnderlyingId.GERMANY_40,
+            (plain, plain, plain, plain, target),
+            {1: SignalSide.BUY, 2: SignalSide.BUY},
+        ),
+    )
+    (result,) = compare_portfolio_position_caps(
+        legs, COSTS, sentiment_at=_sentiment, position_caps=(1,)
+    )
+
+    first, second = result.legs
+    assert first.trades[0].position.closed_at_utc == START + 3 * MINUTE
+    blocked = second.decisions[1]
+    assert blocked.attempted_open_at_utc == START + 3 * MINUTE
+    assert blocked.reason_codes == ("global_exposure_limit",)
+    assert blocked.open_exposure_count == 1
+    opened = second.decisions[2]
+    assert opened.entry_at_utc == START + 4 * MINUTE
+    assert opened.open_exposure_count == 0
+    assert result.executed_count == result.closed_count == 2
+    assert result.peak_open_positions == 1
+
+
+def test_portfolio_opening_gap_updates_common_risk_before_same_time_entries() -> None:
+    plain = (100, 101, 99, 100)
+    gap = (90, 92, 88, 91)
+    legs = (
+        _leg(MARKET, (plain,) * 4, {1: SignalSide.BUY}),
+        _leg(
+            CanonicalUnderlyingId.GERMANY_40,
+            (plain, plain, plain, gap),
+            {0: SignalSide.BUY},
+        ),
+    )
+    assumptions = replace(COSTS, risk_limits=RiskLimits(daily_loss_fraction=Decimal("0.002")))
+
+    (result,) = compare_portfolio_position_caps(
+        legs, assumptions, sentiment_at=_sentiment, position_caps=(1,)
+    )
+
+    first, second = result.legs
+    rejected = first.decisions[1]
+    assert rejected.attempted_open_at_utc == START + 3 * MINUTE
+    assert rejected.open_exposure_count == 0
+    assert rejected.reason_codes == ("daily_loss_limit",)
+    (trade,) = second.trades
+    assert trade.position.closed_at_utc == rejected.attempted_open_at_utc
+    assert result.net_pnl == Decimal("-23.2")
+    assert result.max_drawdown == -result.net_pnl
+
+
+def test_portfolio_refuses_mismatched_currencies_references_and_timeline() -> None:
+    candles = ((100, 101, 99, 100),) * 4
+    first = _leg(MARKET, candles, {})
+    second_market = CanonicalUnderlyingId.GERMANY_40
+    for second, failure in (
+        (first, "distinct references"),
+        (_leg(second_market, candles, {}, currency="USD"), "common currency"),
+        (_leg(second_market, candles, {}, minutes=(0, 1, 3, 4)), "continuous M1"),
+        (_leg(second_market, candles, {}, minutes=(1, 2, 3, 4)), "continuous M1"),
+    ):
+        with pytest.raises(ValueError, match=failure):
+            compare_portfolio_position_caps(
+                (first, second), COSTS, sentiment_at=_sentiment, position_caps=(1,)
+            )
+    second = _leg(second_market, candles, {})
+    wrong_reference = replace(second.dataset, source="ALTERED")
+    with pytest.raises(ValueError, match="exact source candles"):
+        compare_portfolio_position_caps(
+            (first, PortfolioReplayLeg(second.comparison, wrong_reference)),
+            COSTS,
+            sentiment_at=_sentiment,
+            position_caps=(1,),
+        )
 
 
 def test_same_costs_and_adverse_ohlc_exit_for_all_three_variants() -> None:

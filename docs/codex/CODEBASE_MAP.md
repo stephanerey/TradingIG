@@ -63,6 +63,10 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `services/market_sentiment_economics_service.py`, `app/replay_economics_cli.py` :
   simulation locale en trois variantes, exécutions après réception, coûts
   explicites, protections et risque communs, rapport de console en lecture seule.
+- `services/replay_postmortem_service.py`, `services/replay_capacity_example.py` :
+  rapprochement entre décision, refus et exécution avec export local par la
+  commande existante. Le scénario de capacité vérifie les plafonds de 1, 2 et 3
+  sur le portefeuille partagé du moteur de simulation.
 - `app/projections/optimization*.py` : diagnostic local gouverné de l'aptitude du dataset; état `INSUFFICIENT_EVIDENCE`, blocages auditables et aucune proposition tant que versions/replay hors échantillon manquent.
 - `app/ui_facade.py` : frontière de lecture consommée par le shell V2.
 - `ui/shell/main_window_v2.py` : shell V2 opt-in, sans connecteur direct. Le bandeau compte utilise

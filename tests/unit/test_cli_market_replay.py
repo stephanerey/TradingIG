@@ -1,3 +1,4 @@
+import csv
 import io
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -153,3 +154,95 @@ def test_cli_replays_exact_local_series_in_read_only_mode(tmp_path, monkeypatch,
     assert main_module.main(_argv(config, database, basis="bid")) == 1
     assert "Aucune bougie STREAM attestée" in capsys.readouterr().err
     assert database.read_bytes() == before
+
+
+def test_cli_post_mortem_displays_divergences_and_exports_only_simulated_facts(
+    tmp_path, monkeypatch, capsys
+):
+    _block_live_services(monkeypatch)
+    destination = tmp_path / "post_mortem.csv"
+
+    assert (
+        main_module.main(
+            [
+                "replay-economics",
+                "--example",
+                "--post-mortem",
+                "--post-mortem-csv",
+                str(destination),
+            ]
+        )
+        == 0
+    )
+    displayed = capsys.readouterr().out
+    assert "Post-mortem de la simulation" in displayed
+    assert "avec un écart entre variantes" in displayed
+    assert "temporisation calendrier" in displayed
+    assert "conditions d'entrée remplies" in displayed
+    assert "commissions" in displayed
+    assert "Export post-mortem CSV écrit." in displayed
+    assert _ACCOUNT not in displayed
+    assert str(tmp_path) not in displayed
+
+    before = destination.read_bytes()
+    assert before.startswith(b"\xef\xbb\xbf")
+    with destination.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream, delimiter=";"))
+    assert len(rows) == 92 * 3
+    assert len({row["signal_ref"] for row in rows}) == 92
+    assert {row["synthetic"] for row in rows} == {"1"}
+    assert {row["partition"] for row in rows} == {"test"}
+    assert {row["price_basis"] for row in rows} == {"mid"}
+    assert all(len(row["dataset_sha256"]) == len(row["signal_ref"]) == 64 for row in rows)
+    closed = [row for row in rows if row["status"] == "executed"]
+    assert closed
+    assert all(
+        row["opened_at_utc"] and row["net_pnl"] and row["entry_delay_seconds"] for row in closed
+    )
+    assert all(not row["net_pnl"] for row in rows if row["status"] != "executed")
+    assert any(row["reasons"] == "POSITION_ALREADY_OPEN" for row in rows)
+    assert b"account_ref" not in before and b"position_id" not in before
+    assert _ACCOUNT.encode() not in before
+    assert b"https://" not in before
+
+    assert (
+        main_module.main(["replay-economics", "--example", "--post-mortem-csv", str(destination)])
+        == 1
+    )
+    assert "existe déjà" in capsys.readouterr().err
+    assert destination.read_bytes() == before
+
+
+def test_cli_csv_neutralizes_formulas_without_reformatting_signed_numbers():
+    from trading_ig_assistant.app.replay_economics_cli import _safe_csv_cell
+
+    assert _safe_csv_cell("  =SOMME(1)") == "'  =SOMME(1)"
+    assert _safe_csv_cell("\t@SOMME(1)") == "'\t@SOMME(1)"
+    assert _safe_csv_cell("\ufeff\x00+SOMME(1)") == "'\ufeff\x00+SOMME(1)"
+    assert _safe_csv_cell(Decimal("-12.50")) == Decimal("-12.50")
+    assert _safe_csv_cell(None) is None
+
+
+def test_cli_capacity_example_reports_cap_refusals_offline(tmp_path, monkeypatch, capsys):
+    _block_live_services(monkeypatch)
+    assert main_module.main(["replay-economics", "--capacity-example"]) == 0
+    captured = capsys.readouterr()
+    assert "Portefeuille en simulation locale · Données fictives" in captured.out
+    rows = [line for line in captured.out.splitlines() if line[:3] in {"1 |", "2 |", "3 |"}]
+    assert len(rows) == 3
+    cap_two = captured.out.split("\n2 | ", 1)[1].split("\n3 | ", 1)[0]
+    assert "France 40 · entrée à" in cap_two
+    assert "Allemagne 40 · entrée à" in cap_two
+    assert "clôture à 10:05:00 UTC (objectif)" in cap_two
+    assert "US Tech 100 · plafond global atteint à 10:02:00 UTC" in cap_two
+    assert "2/2 places occupées" in cap_two
+
+    destination = tmp_path / "report.csv"
+    assert (
+        main_module.main(
+            ["replay-economics", "--capacity-example", "--post-mortem-csv", str(destination)]
+        )
+        == 1
+    )
+    assert "s'utilise seul" in capsys.readouterr().err
+    assert not destination.exists()

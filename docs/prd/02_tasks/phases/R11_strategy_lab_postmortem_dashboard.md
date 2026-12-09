@@ -69,6 +69,12 @@ Objectif : analyser les propositions même lorsqu'aucun trade n'a été ouvert e
 
 ACCEPTATION R11-02 : scénario synthétique déterministe avec 3 propositions simultanées et limite de 2 positions : le motif de blocage et les transitions sont visibles ; les portefeuilles contrefactuels X=1/2/3 sont recalculés chronologiquement ; absence de double-comptage ou de profit fictif.
 
+Premier lot livré le 9 décembre 2026. Le post-mortem des trois variantes est
+consultable en console et exportable en CSV. Le cas de capacité vérifie les
+trois plafonds sur des bougies fictives alignées. Les rapports par régime et
+la validation multi-marché sur archives demandent une couverture plus longue.
+[Vérification du lot](../../../codex/tasks/2026-12-09_replay-postmortem/verification.md)
+
 ## R11-03 — DASHBOARD DE SUPERVISION (P0)
 Vision utilisateur à terme : ouvrir TradingIG et surveiller principalement deux fenêtres/panneaux, sans devoir consulter en permanence tous les onglets techniques.
 

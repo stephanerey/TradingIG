@@ -8,6 +8,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from functools import cache
+from heapq import heappop, heappush
 
 from trading_ig_assistant.domain.adapter_contracts import (
     AccountRef,
@@ -29,6 +31,7 @@ from trading_ig_assistant.domain.replay import (
 from trading_ig_assistant.domain.replay_validation import ReplayPartition, ReplayPartitionKind
 from trading_ig_assistant.domain.risk import (
     AccountRiskState,
+    ExposureState,
     PortfolioRiskSnapshot,
     ResolvedRiskSettings,
     RiskLimits,
@@ -97,6 +100,11 @@ class ReplayEconomicsDecision:
     reason_codes: tuple[str, ...]
     entry_at_utc: datetime | None = None
     position_id: str | None = None
+    attempted_open_at_utc: datetime | None = None
+    open_exposure_count: int | None = None
+    open_risk_amount: Decimal | None = None
+    opening_context: MarketSentiment | None = None
+    opening_cap: int | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +123,45 @@ class MarketSentimentEconomicsComparison:
     ends_at_utc: datetime
     test_partition: ReplayPartition | None
     variants: tuple[ReplayEconomicsResult, ...]
+
+
+@dataclass(frozen=True)
+class PortfolioReplayLeg:
+    comparison: MarketSentimentReplayComparison
+    dataset: ReplayDataset
+
+
+@dataclass(frozen=True)
+class PortfolioReplayLegResult:
+    market: CanonicalUnderlyingId
+    decisions: tuple[ReplayEconomicsDecision, ...]
+    trades: tuple[ReplayTradeEvidence, ...]
+
+
+@dataclass(frozen=True)
+class PortfolioReplayCapResult:
+    position_cap: int
+    currency: str
+    variant: ReplayEconomicsVariant
+    legs: tuple[PortfolioReplayLegResult, ...]
+    assumptions: ReplayEconomicsAssumptions
+    net_pnl: Decimal
+    max_drawdown: Decimal
+    peak_open_positions: int
+    peak_open_risk_amount: Decimal
+    peak_open_notional: Decimal
+
+    @property
+    def executed_count(self) -> int:
+        return sum(
+            decision.status is ReplayEconomicsStatus.EXECUTED
+            for leg in self.legs
+            for decision in leg.decisions
+        )
+
+    @property
+    def closed_count(self) -> int:
+        return sum(len(leg.trades) for leg in self.legs)
 
 
 @dataclass(frozen=True)
@@ -173,6 +220,26 @@ def simulate_market_sentiment_economics(
 ) -> MarketSentimentEconomicsComparison:
     """Apply identical prices, costs and limits for each consultative policy."""
 
+    dataset_sha256, bars, prices = _prepare_economics(comparison, dataset, assumptions)
+    results = tuple(
+        _run_variant(comparison, bars, prices, assumptions, variant, sentiment_at)
+        for variant in ReplayEconomicsVariant
+    )
+    return MarketSentimentEconomicsComparison(
+        assumptions=assumptions,
+        dataset_sha256=dataset_sha256,
+        starts_at_utc=bars[0].candle.timestamp_utc,
+        ends_at_utc=bars[-1].ends_at_utc,
+        test_partition=comparison.test_partition,
+        variants=results,
+    )
+
+
+def _prepare_economics(
+    comparison: MarketSentimentReplayComparison,
+    dataset: ReplayDataset,
+    assumptions: ReplayEconomicsAssumptions,
+) -> tuple[str, tuple[_Bar, ...], _Prices]:
     if comparison.config.replay_mode is not ReplayMode.POINT_IN_TIME_REPLAY:
         raise ValueError("economic simulation requires point-in-time decisions")
     if len(dataset.candles) > MAX_SENTIMENT_REPLAY_CANDLES:
@@ -193,18 +260,7 @@ def simulate_market_sentiment_economics(
     ):
         raise ValueError("economic assumptions must leave strictly positive executable prices")
 
-    results = tuple(
-        _run_variant(comparison, bars, prices, assumptions, variant, sentiment_at)
-        for variant in ReplayEconomicsVariant
-    )
-    return MarketSentimentEconomicsComparison(
-        assumptions=assumptions,
-        dataset_sha256=fingerprint.sha256,
-        starts_at_utc=bars[0].candle.timestamp_utc,
-        ends_at_utc=bars[-1].ends_at_utc,
-        test_partition=comparison.test_partition,
-        variants=results,
-    )
+    return fingerprint.sha256, bars, prices
 
 
 def _scope_bars(
@@ -309,17 +365,9 @@ def _run_variant(
         if index:
             portfolio.at_open(bar, has_gap=bar.gaps_so_far != bars[index - 1].gaps_so_far)
         if (candidate := schedule.get(index)) is not None:
-            decision = comparison.decisions[candidate]
-            direction = getattr(decision, variant.value)
-            veto = _opening_context_veto(
-                comparison.market, variant, direction, sentiment_at, bar.candle.timestamp_utc
+            audit[candidate] = _enter_at_open(
+                comparison, candidate, bar, portfolio, variant, sentiment_at
             )
-            if veto:
-                audit[candidate] = _audit(
-                    decision, direction, ReplayEconomicsStatus.NOT_FILLED, veto
-                )
-            else:
-                audit[candidate] = portfolio.enter(decision, direction, bar)
         portfolio.at_close(bar, is_last=index == len(bars) - 1)
 
     config = replace(
@@ -337,25 +385,58 @@ def _run_variant(
     )
 
 
+def _enter_at_open(
+    comparison: MarketSentimentReplayComparison,
+    candidate: int,
+    bar: _Bar,
+    portfolio: _VariantPortfolio,
+    variant: ReplayEconomicsVariant,
+    sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+) -> ReplayEconomicsDecision:
+    decision = comparison.decisions[candidate]
+    direction = getattr(decision, variant.value)
+    opened_at = bar.candle.timestamp_utc
+    ledger = portfolio.ledger
+    ledger.advance(opened_at)
+    open_count = ledger.open_exposure_count
+    open_risk = ledger.open_risk_amount
+    veto, context = _opening_context_veto(
+        comparison.market, variant, direction, sentiment_at, opened_at
+    )
+    row = (
+        _audit(decision, direction, ReplayEconomicsStatus.NOT_FILLED, veto)
+        if veto is not None
+        else portfolio.enter(decision, direction, bar)
+    )
+    return replace(
+        row,
+        attempted_open_at_utc=opened_at,
+        open_exposure_count=open_count,
+        open_risk_amount=open_risk,
+        opening_context=context,
+        opening_cap=ledger.risk_settings.limits.max_open_global,
+    )
+
+
 def _opening_context_veto(
     market: CanonicalUnderlyingId,
     variant: ReplayEconomicsVariant,
     direction: ConsultativeDirection,
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
     at_utc: datetime,
-) -> str | None:
+) -> tuple[str | None, MarketSentiment | None]:
     if variant is ReplayEconomicsVariant.TECHNICAL_ONLY:
-        return None
+        return None, None
     context = sentiment_at(market, at_utc)
     validate_replay_context(context, market, at_utc)
     calendar, calendar_reason, news, news_reason = evaluate_market_sentiment_guards(
         direction, context
     )
     if calendar is ConsultativeDirection.WAIT:
-        return f"OPEN_{calendar_reason}"
+        return f"OPEN_{calendar_reason}", context
     if variant is ReplayEconomicsVariant.CALENDAR_AND_NEWS and news is ConsultativeDirection.WAIT:
-        return f"OPEN_{news_reason}"
-    return None
+        return f"OPEN_{news_reason}", context
+    return None, context
 
 
 def _plan_entries(
@@ -416,6 +497,92 @@ def _audit(
     )
 
 
+class _ReplayLedger:
+    def __init__(
+        self,
+        account: AccountRef,
+        currency: str,
+        assumptions: ReplayEconomicsAssumptions,
+        limits: RiskLimits,
+    ) -> None:
+        self.account = account
+        self.currency = currency
+        self.initial_equity = assumptions.initial_equity
+        self.fills = PaperFillAssumptions(
+            fee_per_unit_per_side=assumptions.fee_per_unit_per_side,
+            slippage_points_per_side=assumptions.slippage_points_per_side,
+            model_version=REPLAY_OHLC_FILL_MODEL_VERSION,
+        )
+        self.broker = PaperBroker((account,), self.fills)
+        self.risk_engine = RiskEngine()
+        self.risk_settings = ResolvedRiskSettings(limits, ())
+        self._open: dict[str, tuple[PaperPosition, Decimal]] = {}
+        self._settlements: list[tuple[datetime, str, PaperPosition]] = []
+        self._daily_realized: dict[date, Decimal] = {}
+        self.realized = Decimal("0")
+        self._peak_realized = Decimal("0")
+        self.max_drawdown = Decimal("0")
+        self.peak_open_positions = 0
+        self.peak_open_risk_amount = Decimal("0")
+        self.peak_open_notional = Decimal("0")
+
+    @property
+    def open_exposure_count(self) -> int:
+        return len(self._open)
+
+    @property
+    def open_risk_amount(self) -> Decimal:
+        return sum((risk for _position, risk in self._open.values()), start=Decimal("0"))
+
+    def commit_open(self, position: PaperPosition, initial_risk_amount: Decimal) -> None:
+        self._open[position.position_id] = (position, initial_risk_amount)
+        self.peak_open_positions = max(self.peak_open_positions, self.open_exposure_count)
+        self.peak_open_risk_amount = max(self.peak_open_risk_amount, self.open_risk_amount)
+        notional = sum(
+            (item.entry_price * item.quantity for item, _risk in self._open.values()),
+            start=Decimal("0"),
+        )
+        self.peak_open_notional = max(self.peak_open_notional, notional)
+
+    def settle_when_observed(self, position: PaperPosition, known_at: datetime) -> None:
+        heappush(self._settlements, (known_at, position.position_id, position))
+
+    def advance(self, at: datetime) -> None:
+        # Keep the capacity occupied until the closure is observable by the strategy.
+        while self._settlements and self._settlements[0][0] <= at:
+            tick = self._settlements[0][0]
+            while self._settlements and self._settlements[0][0] == tick:
+                _known_at, position_id, position = heappop(self._settlements)
+                del self._open[position_id]
+                assert position.realized_pnl is not None and position.closed_at_utc is not None
+                self.realized += position.realized_pnl
+                day = position.closed_at_utc.date()
+                self._daily_realized[day] = self._daily_realized.get(day, Decimal("0")) + (
+                    position.realized_pnl
+                )
+            self._peak_realized = max(self._peak_realized, self.realized)
+            self.max_drawdown = max(self.max_drawdown, self._peak_realized - self.realized)
+
+    def risk_snapshot(self, at: datetime) -> PortfolioRiskSnapshot:
+        equity = self.initial_equity + self.realized
+        daily_pnl = self._daily_realized.get(at.date(), Decimal("0"))
+        state = AccountRiskState(
+            account=self.account,
+            currency=self.currency,
+            equity_reference_day=equity - daily_pnl,
+            equity_current=equity,
+            daily_net_pnl=daily_pnl,
+            confirmed=True,
+        )
+        exposures = tuple(
+            ExposureState(
+                position.position_id, self.account, position.underlying_id, position.intent_id
+            )
+            for position, _risk in self._open.values()
+        )
+        return PortfolioRiskSnapshot(self.currency, (state,), exposures)
+
+
 class _VariantPortfolio:
     def __init__(
         self,
@@ -423,25 +590,25 @@ class _VariantPortfolio:
         assumptions: ReplayEconomicsAssumptions,
         variant: ReplayEconomicsVariant,
         underlying_id: str,
+        *,
+        ledger: _ReplayLedger | None = None,
     ) -> None:
         self.prices = prices
         self.assumptions = assumptions
         self.underlying_id = underlying_id
-        self.account = AccountRef("paper", "paper", f"replay:{variant.value}")
-        self.fills = PaperFillAssumptions(
-            fee_per_unit_per_side=assumptions.fee_per_unit_per_side,
-            slippage_points_per_side=assumptions.slippage_points_per_side,
-            model_version=REPLAY_OHLC_FILL_MODEL_VERSION,
+        self.ledger = ledger or _ReplayLedger(
+            AccountRef("paper", "paper", f"replay:{variant.value}"),
+            prices.currency,
+            assumptions,
+            assumptions.risk_limits,
         )
-        self.broker = PaperBroker((self.account,), self.fills)
-        self.risk_engine = RiskEngine()
-        self.risk_settings = ResolvedRiskSettings(assumptions.risk_limits, ())
+        self.account = self.ledger.account
+        self.broker = self.ledger.broker
+        self._intent_prefix = f"replay:{underlying_id}:" if ledger is not None else "replay:"
         self.tickets = TicketBuilder()
         self.trades: list[ReplayTradeEvidence] = []
         self.held: _HeldTrade | None = None
         self.exit_known_at: datetime | None = None
-        self.realized = Decimal("0")
-        self.daily_realized: dict[date, Decimal] = {}
 
     def enter(
         self,
@@ -466,7 +633,7 @@ class _VariantPortfolio:
         quote = self.prices.quote(bar.candle.open, at)
         try:
             draft = self.tickets.build(
-                intent_id=f"replay:{signal.signal_id}",
+                intent_id=f"{self._intent_prefix}{signal.signal_id}",
                 account=self.account,
                 quote=quote,
                 underlying_id=self.underlying_id,
@@ -476,7 +643,7 @@ class _VariantPortfolio:
                 target=signal.target,
                 knockout=None,
                 expires_at_utc=signal.valid_until_utc,
-                assumptions=self.fills,
+                assumptions=self.ledger.fills,
                 signal_id=signal.signal_id,
             )
         except TicketValidationError:
@@ -489,10 +656,10 @@ class _VariantPortfolio:
         if not floor < executable_exit < ceiling:
             return _audit(decision, advisory_side, not_filled, "BRACKET_BREACHED_AT_OPEN")
 
-        risk = self.risk_engine.evaluate(
-            self.tickets.risk_request(draft, maximum_ko_loss=None),
-            self._risk_snapshot(at),
-            self.risk_settings,
+        risk_engine = self.ledger.risk_engine
+        request = self.tickets.risk_request(draft, maximum_ko_loss=None)
+        risk = risk_engine.evaluate_and_reserve(
+            request, self.ledger.risk_snapshot(at), self.ledger.risk_settings
         )
         if not risk.approved:
             return _audit(
@@ -501,17 +668,26 @@ class _VariantPortfolio:
                 ReplayEconomicsStatus.RISK_REFUSED,
                 *(reason.value for reason in risk.reasons),
             )
-        if risk.estimated_loss_reference is None or risk.estimated_loss_reference <= 0:
-            raise RuntimeError("approved replay entry lacks a positive risk basis")
-        self.broker.publish_quote(quote)
-        self.broker.authorize(draft.intent, risk)
-        result = self.broker.submit(draft.intent)
-        if result.status is not ExecutionStatus.CONFIRMED or result.broker_reference is None:
-            return _audit(
-                decision, advisory_side, not_filled, result.message or "SIMULATION_ENTRY_REFUSED"
+        try:
+            if risk.estimated_loss_reference is None or risk.estimated_loss_reference <= 0:
+                raise RuntimeError("approved replay entry lacks a positive risk basis")
+            self.broker.publish_quote(quote)
+            self.broker.authorize(draft.intent, risk)
+            result = self.broker.submit(draft.intent)
+            if result.status is not ExecutionStatus.CONFIRMED or result.broker_reference is None:
+                return _audit(
+                    decision,
+                    advisory_side,
+                    not_filled,
+                    result.message or "SIMULATION_ENTRY_REFUSED",
+                )
+            position = self._position(result.broker_reference)
+            self.ledger.commit_open(position, risk.estimated_loss_reference)
+            self.held = _HeldTrade(
+                position, decision.decision_at_utc, risk.estimated_loss_reference
             )
-        position = self._position(result.broker_reference)
-        self.held = _HeldTrade(position, decision.decision_at_utc, risk.estimated_loss_reference)
+        finally:
+            risk_engine.release(request.intent_id)
         return _audit(
             decision,
             advisory_side,
@@ -587,9 +763,7 @@ class _VariantPortfolio:
                 execution_uncertainty_codes=tuple(sorted(held.flags)),
             )
         )
-        self.realized += closed.realized_pnl
-        day = closed.closed_at_utc.date()
-        self.daily_realized[day] = self.daily_realized.get(day, Decimal("0")) + closed.realized_pnl
+        self.ledger.settle_when_observed(closed, known_at)
         self.exit_known_at = known_at
         self.held = None
 
@@ -600,18 +774,121 @@ class _VariantPortfolio:
             if position.position_id == position_id
         )
 
-    def _risk_snapshot(self, at: datetime) -> PortfolioRiskSnapshot:
-        equity = self.assumptions.initial_equity + self.realized
-        daily_pnl = self.daily_realized.get(at.date(), Decimal("0"))
-        state = AccountRiskState(
-            account=self.account,
-            currency=self.prices.currency,
-            equity_reference_day=equity - daily_pnl,
-            equity_current=equity,
-            daily_net_pnl=daily_pnl,
-            confirmed=True,
+
+@dataclass(frozen=True)
+class _PreparedPortfolioLeg:
+    comparison: MarketSentimentReplayComparison
+    bars: tuple[_Bar, ...]
+    prices: _Prices
+
+
+def compare_portfolio_position_caps(
+    legs: tuple[PortfolioReplayLeg, ...],
+    assumptions: ReplayEconomicsAssumptions,
+    *,
+    sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+    position_caps: tuple[int, ...] = (1, 2, 3),
+    variant: ReplayEconomicsVariant = ReplayEconomicsVariant.TECHNICAL_ONLY,
+) -> tuple[PortfolioReplayCapResult, ...]:
+    """Replay aligned markets on one simulation account per proposed position cap."""
+    if not 2 <= len(legs) <= len(CanonicalUnderlyingId):
+        raise ValueError("portfolio replay requires distinct market legs")
+    if len({leg.comparison.market for leg in legs}) != len(legs) or len(
+        {leg.dataset.instrument_id for leg in legs}
+    ) != len(legs):
+        raise ValueError("portfolio replay requires distinct references and underlying markets")
+    if (
+        not position_caps
+        or len(set(position_caps)) != len(position_caps)
+        or any(type(cap) is not int or not 1 <= cap <= len(legs) for cap in position_caps)
+    ):
+        raise ValueError("portfolio replay requires unique position caps within the leg count")
+    if not isinstance(variant, ReplayEconomicsVariant):
+        raise ValueError("portfolio replay requires a known economic variant")
+    if assumptions.risk_limits.max_open_per_underlying != 1:
+        raise ValueError("portfolio replay uses one position per underlying")
+
+    prepared: list[_PreparedPortfolioLeg] = []
+    timeline: tuple[datetime, ...] | None = None
+    for leg in sorted(legs, key=lambda item: item.comparison.market.value):
+        _fingerprint, bars, prices = _prepare_economics(leg.comparison, leg.dataset, assumptions)
+        openings = tuple(bar.candle.timestamp_utc for bar in bars)
+        if (
+            leg.dataset.resolution_seconds != 60
+            or bars[-1].gaps_so_far
+            or openings[0].second
+            or openings[0].microsecond
+            or (timeline is not None and openings != timeline)
+        ):
+            raise ValueError("portfolio replay requires the same continuous M1 timeline")
+        if prepared and prices.currency != prepared[0].prices.currency:
+            raise ValueError("portfolio replay requires one common currency")
+        timeline = openings
+        prepared.append(_PreparedPortfolioLeg(leg.comparison, bars, prices))
+
+    opening_context_at = cache(sentiment_at)
+    return tuple(
+        _run_portfolio_cap(tuple(prepared), assumptions, cap, variant, opening_context_at)
+        for cap in position_caps
+    )
+
+
+def _run_portfolio_cap(
+    prepared: tuple[_PreparedPortfolioLeg, ...],
+    assumptions: ReplayEconomicsAssumptions,
+    position_cap: int,
+    variant: ReplayEconomicsVariant,
+    sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+) -> PortfolioReplayCapResult:
+    currency = prepared[0].prices.currency
+    ledger = _ReplayLedger(
+        AccountRef("paper", "paper", f"replay:portfolio:{position_cap}:{variant.value}"),
+        currency,
+        assumptions,
+        replace(assumptions.risk_limits, max_open_global=position_cap),
+    )
+    portfolios = tuple(
+        _VariantPortfolio(
+            leg.prices, assumptions, variant, leg.comparison.market.value, ledger=ledger
         )
-        return PortfolioRiskSnapshot(self.prices.currency, (state,))
+        for leg in prepared
+    )
+    decisions = tuple(_plan_entries(leg.comparison, leg.bars, variant) for leg in prepared)
+    size = len(prepared[0].bars)
+    for index in range(size):
+        if index:
+            # Release simultaneous already-observed exits before ordering this instant's entries.
+            for leg, portfolio in zip(prepared, portfolios, strict=True):
+                portfolio.at_open(leg.bars[index], has_gap=False)
+        for leg, portfolio, (schedule, audit) in zip(prepared, portfolios, decisions, strict=True):
+            if (candidate := schedule.get(index)) is not None:
+                audit[candidate] = _enter_at_open(
+                    leg.comparison, candidate, leg.bars[index], portfolio, variant, sentiment_at
+                )
+        for leg, portfolio in zip(prepared, portfolios, strict=True):
+            portfolio.at_close(leg.bars[index], is_last=index == size - 1)
+
+    ledger.advance(max(leg.bars[-1].available_at_utc for leg in prepared))
+    leg_results = tuple(
+        PortfolioReplayLegResult(
+            market=leg.comparison.market,
+            decisions=tuple(audit[index] for index in range(size)),
+            trades=tuple(portfolio.trades),
+        )
+        for leg, portfolio, (_schedule, audit) in zip(prepared, portfolios, decisions, strict=True)
+    )
+    return PortfolioReplayCapResult(
+        position_cap=position_cap,
+        currency=currency,
+        variant=variant,
+        legs=leg_results,
+        assumptions=assumptions,
+        net_pnl=ledger.realized,
+        max_drawdown=ledger.max_drawdown,
+        peak_open_positions=ledger.peak_open_positions,
+        peak_open_risk_amount=ledger.peak_open_risk_amount,
+        peak_open_notional=ledger.peak_open_notional,
+    )
 
 
 def _touches(position: PaperPosition, low: Decimal, high: Decimal) -> tuple[bool, bool]:
