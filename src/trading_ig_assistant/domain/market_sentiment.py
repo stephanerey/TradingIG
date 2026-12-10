@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from trading_ig_assistant.services.market_news_analysis import MarketNewsAssessment
 
 
-SENTIMENT_POLICY_VERSION = "sentiment-watch-v3"
+SENTIMENT_POLICY_VERSION = "sentiment-watch-v4"
 
 
 class SentimentHorizon(StrEnum):

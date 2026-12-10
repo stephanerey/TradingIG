@@ -510,28 +510,72 @@ class TradeProposalRepository:
     def append_proposal(self, proposal: TradeProposalRecord) -> None:
         try:
             with self._store.connection() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO trade_proposals(
-                        proposal_id, created_at_utc, environment, account_ref,
-                        instrument_id, strategy_id, signal_id, expires_at_utc,
-                        provenance_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        proposal.proposal_id,
-                        _utc_text(proposal.created_at_utc),
-                        proposal.environment,
-                        proposal.account_ref,
-                        proposal.instrument_id,
-                        proposal.strategy_id,
-                        proposal.signal_id,
-                        _utc_text(proposal.expires_at_utc),
-                        _json_tuple(proposal.provenance),
-                    ),
-                )
+                self._insert_proposal(connection, proposal)
         except sqlite3.IntegrityError as exc:
             raise DuplicateResearchRecordError(proposal.proposal_id) from exc
+
+    def append_unsubmitted_proposal(
+        self, proposal: TradeProposalRecord, detected: ProposalTransition,
+        outcome: ProposalTransition,
+    ) -> None:
+        """Store the complete no-order lifecycle or preserve the exact previous write."""
+        if (
+            detected.proposal_id != proposal.proposal_id
+            or detected.to_state is not ProposalState.DETECTED
+            or detected.from_state is not None
+            or detected.occurred_at_utc != proposal.created_at_utc
+            or outcome.proposal_id != proposal.proposal_id
+            or outcome.from_state is not ProposalState.DETECTED
+            or outcome.to_state not in {ProposalState.CANCELLED, ProposalState.EXPIRED}
+            or outcome.occurred_at_utc < detected.occurred_at_utc
+            or any(
+                item.risk_decision_id or item.order_id or item.position_id
+                for item in (detected, outcome)
+            )
+        ):
+            raise ProposalLifecycleError("Invalid unsubmitted proposal lifecycle.")
+        with self._store.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            stored = connection.execute(
+                "SELECT * FROM trade_proposals WHERE proposal_id = ?", (proposal.proposal_id,),
+            ).fetchone()
+            if stored is not None:
+                history = connection.execute(
+                    "SELECT * FROM proposal_transitions WHERE proposal_id = ? ORDER BY sequence",
+                    (proposal.proposal_id,),
+                ).fetchall()
+                if (
+                    _trade_proposal_from_row(stored) == proposal
+                    and tuple(map(_proposal_transition_from_row, history)) == (detected, outcome)
+                ):
+                    return
+                raise DuplicateResearchRecordError(proposal.proposal_id)
+            self._insert_proposal(connection, proposal)
+            self._insert_proposal_transition(connection, detected)
+            self._insert_proposal_transition(connection, outcome)
+
+    @staticmethod
+    def _insert_proposal(connection: sqlite3.Connection, proposal: TradeProposalRecord) -> None:
+        connection.execute(
+            """
+            INSERT INTO trade_proposals(
+                proposal_id, created_at_utc, environment, account_ref,
+                instrument_id, strategy_id, signal_id, expires_at_utc,
+                provenance_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                proposal.proposal_id,
+                _utc_text(proposal.created_at_utc),
+                proposal.environment,
+                proposal.account_ref,
+                proposal.instrument_id,
+                proposal.strategy_id,
+                proposal.signal_id,
+                _utc_text(proposal.expires_at_utc),
+                _json_tuple(proposal.provenance),
+            ),
+        )
 
     def append_transition(self, transition: ProposalTransition) -> None:
         try:
@@ -557,29 +601,34 @@ class TradeProposalRepository:
                 ):
                     raise ProposalLifecycleError("Transition time cannot move backwards.")
                 validate_proposal_transition(persisted_state, transition.to_state)
-                connection.execute(
-                    """
-                    INSERT INTO proposal_transitions(
-                        transition_id, proposal_id, occurred_at_utc, from_state, to_state,
-                        reason_codes_json, provenance_json, risk_decision_id, order_id,
-                        position_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        transition.transition_id,
-                        transition.proposal_id,
-                        _utc_text(transition.occurred_at_utc),
-                        transition.from_state.value if transition.from_state else None,
-                        transition.to_state.value,
-                        _json_tuple(transition.reason_codes),
-                        _json_tuple(transition.provenance),
-                        transition.risk_decision_id,
-                        transition.order_id,
-                        transition.position_id,
-                    ),
-                )
+                self._insert_proposal_transition(connection, transition)
         except sqlite3.IntegrityError as exc:
             raise DuplicateResearchRecordError(transition.transition_id) from exc
+
+    @staticmethod
+    def _insert_proposal_transition(
+        connection: sqlite3.Connection, transition: ProposalTransition,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO proposal_transitions(
+                transition_id, proposal_id, occurred_at_utc, from_state, to_state,
+                reason_codes_json, provenance_json, risk_decision_id, order_id, position_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                transition.transition_id,
+                transition.proposal_id,
+                _utc_text(transition.occurred_at_utc),
+                transition.from_state.value if transition.from_state else None,
+                transition.to_state.value,
+                _json_tuple(transition.reason_codes),
+                _json_tuple(transition.provenance),
+                transition.risk_decision_id,
+                transition.order_id,
+                transition.position_id,
+            ),
+        )
 
     def proposal(self, proposal_id: str) -> TradeProposalRecord | None:
         with self._store.connection() as connection:

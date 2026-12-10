@@ -30,6 +30,11 @@ if TYPE_CHECKING:
 ProviderReader = Callable[[], "QueryNewsProvider | None"]
 _X_HOSTS = frozenset({"x.com", "www.x.com", "twitter.com", "www.twitter.com"})
 _TRUTH_HOSTS = frozenset({"truthsocial.com", "www.truthsocial.com"})
+_MARKET_TOPIC = re.compile(
+    r"\b(?:tariffs?|sanctions?|oil|energy|exports?|trade|stocks?|tesla|markets?|"
+    r"regulat\w+|interest rates?|federal reserve|futures)\b",
+    re.IGNORECASE,
+)
 _SAFE_PROVIDER_REASONS = {
     IntelligenceProviderKind.TAVILY: frozenset({
         "TAVILY_HTTP_ERROR", "TAVILY_NETWORK_ERROR", "TAVILY_QUOTA_EXHAUSTED",
@@ -205,7 +210,11 @@ def _watch_item(record: IntelligenceNewsRecord, subject: _Subject | None) -> Wat
     host = link.hostname.lower()
     original = _original_post(link, subject) if subject is not None else None
     if subject is not None and original is None:
-        if host in (_X_HOSTS | _TRUTH_HOSTS) or not subject.headline_match.search(news.headline):
+        if (
+            host in (_X_HOSTS | _TRUTH_HOSTS)
+            or not subject.headline_match.search(news.headline)
+            or not _MARKET_TOPIC.search(news.headline)
+        ):
             return None
 
     url = original or link._replace(fragment="").geturl()

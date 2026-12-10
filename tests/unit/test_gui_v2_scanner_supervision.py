@@ -319,7 +319,11 @@ def test_scanner_supervision_follows_the_matching_feed_and_retires_an_expired_si
         assert "Préchauffage" in cell(1)
         assert "5/24" in cell(-1)
         assert panel.proposal_table.model().rowCount() == 0
-        assert not panel.findChildren(QtWidgets.QPushButton)
+        assert panel.open_scanner_ticket_button.isHidden()
+        assert not [
+            button for button in panel.findChildren(QtWidgets.QPushButton)
+            if button.isVisible() and button.text()
+        ]
 
         now = datetime.now(UTC)
         active = _scanner_signal(

@@ -21,6 +21,8 @@ from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredential
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.risk import ExposureState
@@ -51,6 +53,7 @@ class PageRouter(QtCore.QObject):
     paper_stop_requested = QtCore.pyqtSignal(str, str)
     paper_close_requested = QtCore.pyqtSignal(str)
     paper_submission_requested = QtCore.pyqtSignal(object)
+    scanner_draft_archival_requested = QtCore.pyqtSignal(object)
     macro_news_refresh_requested = QtCore.pyqtSignal()
     macro_ai_analysis_requested = QtCore.pyqtSignal(str, int, str)
 
@@ -63,6 +66,8 @@ class PageRouter(QtCore.QObject):
         ig_profiles_controller: IGProfilesController | None = None,
         manual_demo_controller: ManualDemoController | None = None,
         market_watch_controller: MarketWatchController | None = None,
+        *,
+        strategy_lab_controller: StrategyLabController | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
@@ -72,6 +77,7 @@ class PageRouter(QtCore.QObject):
         self._ig_profiles_controller = ig_profiles_controller
         self._manual_demo_controller = manual_demo_controller
         self._market_watch_controller = market_watch_controller
+        self._strategy_lab_controller = strategy_lab_controller
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -169,6 +175,9 @@ class PageRouter(QtCore.QObject):
                 watchlist.set_market_sentiments(self._market_sentiments)
                 watchlist.set_paper_preview_exposures(self._paper_preview_exposures)
                 watchlist.paper_submission_requested.connect(self.paper_submission_requested)
+                watchlist.scanner_draft_archival_requested.connect(
+                    self.scanner_draft_archival_requested
+                )
                 watchlist.scanner_ticket_statuses_changed.connect(self._update_scanner_tickets)
                 watchlist.macro_open_requested.connect(lambda: self.open_page("macro"))
                 watchlist.product_remove_requested.connect(
@@ -198,7 +207,10 @@ class PageRouter(QtCore.QObject):
                 diagnostics.set_research(self._research_snapshot)
                 page = diagnostics
             elif key == "history":
-                history = HistoryPage(self._language)
+                history = HistoryPage(self._language, self._strategy_lab_controller)
+                self._configure_strategy_lab(history)
+                if history.strategy_lab is not None:
+                    history.strategy_lab.suggest_dates(self._data_quality_snapshot)
                 if self._dashboard_snapshot is not None:
                     history.set_snapshot(self._dashboard_snapshot)
                 if self._paper_history_snapshot is not None:
@@ -394,6 +406,22 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
             page.set_market_context(self._chart_environment, account_id)
+        history = self._pages.get("history")
+        if isinstance(history, HistoryPage):
+            self._configure_strategy_lab(history)
+
+    def _configure_strategy_lab(self, history: HistoryPage) -> None:
+        if history.strategy_lab is None:
+            return
+        account_refs = {
+            environment.value: opaque_ig_account_ref(profile.selected_account_id)
+            for environment, profile in self._config.connection_profiles.items()
+            if profile.selected_account_id
+        }
+        environment = self._chart_environment.lower()
+        if self._chart_account_id:
+            account_refs[environment] = opaque_ig_account_ref(self._chart_account_id)
+        history.strategy_lab.set_account_refs(account_refs, environment)
 
     def set_health_snapshot(self, snapshots: tuple[HealthServiceVM, ...]) -> None:
         self._health_snapshot = snapshots
@@ -409,6 +437,9 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("diagnostics")
         if isinstance(page, DiagnosticsPage):
             page.set_data_quality(snapshots)
+        history = self._pages.get("history")
+        if isinstance(history, HistoryPage) and history.strategy_lab is not None:
+            history.strategy_lab.suggest_dates(snapshots)
 
     def set_research_snapshot(
         self,
@@ -485,6 +516,12 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
             page.show_paper_submission_cancelled()
+
+    @QtCore.pyqtSlot(str, str)
+    def show_scanner_draft_archived(self, epic: str, draft_id: str) -> None:
+        page = self._pages.get("watchlist")
+        if isinstance(page, WatchlistPage):
+            page.complete_scanner_draft_archive(epic, draft_id)
 
     @QtCore.pyqtSlot(str)
     def _open_watchlist_market(self, epic: str) -> None:

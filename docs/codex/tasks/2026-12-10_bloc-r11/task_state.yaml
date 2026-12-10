@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-10_bloc-r11"
+status: verified
+objective: "Livrer Strategy Lab, veille qualifiée et post-mortem en une passe groupée."
+scope:
+  allowed: ["Qt V2", "replay hors ligne", "journal SQLite existant", "adaptateurs et tests fictifs"]
+  excluded: ["ordres IG exécutés par Codex", "AUTO", "activation X payante", "migration SQLite"]
+requirements: ["SR Method 4.1", "qualification exacte", "confirmation manuelle", "validation groupée"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1219 tests", "Qt Windows 100 % et 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Effectuer la validation groupée en séance selon verification.md."
+stop_reason: null

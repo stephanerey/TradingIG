@@ -148,3 +148,51 @@ def test_news_controller_expired_preview_and_missing_key_make_no_call(tmp_path):
     assert len(previews) == 1
     assert controller.close()
     app.processEvents()
+
+
+def test_watch_auto_starts_public_only_and_saves_explicit_startup_preference(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = SQLiteStore(tmp_path / "auto-watch.sqlite")
+    store.initialize()
+    polled = []
+    saved = []
+
+    def poll(name):
+        def inner(_now):
+            polled.append(name)
+            return WatchResult(())
+        return inner
+
+    sources = (
+        WatchSource("fed", "Fed", "official", 180, poll("official")),
+        WatchSource("social", "Social", "tavily", 3600, poll("tavily"), uses_credits=True),
+    )
+    watch = MarketWatchService(sources, JournalEventRepository(store), now=lambda: NOW)
+    controller = MarketWatchController(
+        watch, auto_start_public=True, save_auto_start_public=saved.append,
+    )
+    snapshots = []
+    controller.snapshot_changed.connect(snapshots.append)
+    try:
+        controller.publish_current()
+        for _ in range(60):
+            if snapshots and not snapshots[-1].busy and polled:
+                break
+            QtTest.QTest.qWait(20)
+        assert polled == ["official"]
+        snapshot = snapshots[-1]
+        assert snapshot.running and snapshot.auto_start_public and not snapshot.discovery_enabled
+        assert snapshot.sources[1].status == "disabled"
+        assert saved == []
+
+        controller.set_running(False)
+        assert snapshots[-1].auto_start_public and not snapshots[-1].running
+        controller.set_auto_start_public(False)
+        assert not snapshots[-1].auto_start_public and saved == [False]
+    finally:
+        if not controller.close():
+            loop = QtCore.QEventLoop()
+            controller.ready_to_close.connect(loop.quit)
+            QtCore.QTimer.singleShot(2000, loop.quit)
+            loop.exec()
+        app.processEvents()

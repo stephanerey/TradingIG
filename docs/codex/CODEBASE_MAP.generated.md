@@ -88,6 +88,7 @@
 - `src/trading_ig_assistant/app/qt_research_read_model_controller.py`
 - `src/trading_ig_assistant/app/qt_runtime_bridge.py`
 - `src/trading_ig_assistant/app/qt_scanner_session_controller.py`
+- `src/trading_ig_assistant/app/qt_strategy_lab_controller.py`
 - `src/trading_ig_assistant/app/replay_economics_cli.py`
 - `src/trading_ig_assistant/app/runtime/__init__.py`
 - `src/trading_ig_assistant/app/runtime/ig_session_runtime.py`
@@ -192,8 +193,10 @@
 - `src/trading_ig_assistant/services/proposal_lifecycle_service.py`
 - `src/trading_ig_assistant/services/quote_candle_fallback_service.py`
 - `src/trading_ig_assistant/services/replay_capacity_example.py`
+- `src/trading_ig_assistant/services/replay_economics_example.py`
 - `src/trading_ig_assistant/services/replay_feed_service.py`
 - `src/trading_ig_assistant/services/replay_metrics_service.py`
+- `src/trading_ig_assistant/services/replay_postmortem_export.py`
 - `src/trading_ig_assistant/services/replay_postmortem_service.py`
 - `src/trading_ig_assistant/services/replay_strategy_service.py`
 - `src/trading_ig_assistant/services/replay_validation_service.py`
@@ -209,7 +212,9 @@
 - `src/trading_ig_assistant/services/scanner_runtime_batch_service.py`
 - `src/trading_ig_assistant/services/setup_scoring_service.py`
 - `src/trading_ig_assistant/services/strategy_clock_service.py`
+- `src/trading_ig_assistant/services/strategy_lab_ai_summary.py`
 - `src/trading_ig_assistant/services/strategy_lab_dataset_service.py`
+- `src/trading_ig_assistant/services/strategy_lab_runner.py`
 - `src/trading_ig_assistant/services/supervised_demo_gate.py`
 - `src/trading_ig_assistant/services/technical_research_journal.py`
 - `src/trading_ig_assistant/services/technical_strategy_service.py`
@@ -255,6 +260,8 @@
 - `src/trading_ig_assistant/ui/pages/scanner_page.py`
 - `src/trading_ig_assistant/ui/pages/settings_page.py`
 - `src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py`
+- `src/trading_ig_assistant/ui/pages/strategy_lab_ai_dialog.py`
+- `src/trading_ig_assistant/ui/pages/strategy_lab_panel.py`
 - `src/trading_ig_assistant/ui/pages/watchlist_page.py`
 - `src/trading_ig_assistant/ui/paper_portfolio_view.py`
 - `src/trading_ig_assistant/ui/product_selector.py`

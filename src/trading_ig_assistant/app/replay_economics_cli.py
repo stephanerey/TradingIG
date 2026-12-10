@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import re
 import sqlite3
 import sys
@@ -23,12 +22,9 @@ from trading_ig_assistant.app.config import (
     default_paper_database_path,
     load_config,
 )
-from trading_ig_assistant.domain.analysis import AnalysisCandle
-from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_data import ChartPriceBasis, opaque_ig_account_ref
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_sentiment import SENTIMENT_POLICY_VERSION, MarketSentiment
-from trading_ig_assistant.domain.market_watch import WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.replay import (
     ReplayDataset,
@@ -53,8 +49,18 @@ from trading_ig_assistant.services.market_sentiment_replay_service import (
     MarketSentimentReplayComparison,
     run_market_sentiment_replay,
 )
-from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
+from trading_ig_assistant.services.replay_economics_example import (
+    FICTIONAL_REPLAY_ASSUMPTIONS,
+    build_market_replay_example,
+)
+from trading_ig_assistant.services.replay_postmortem_export import (
+    _safe_csv_cell as _safe_csv_cell,
+)
+from trading_ig_assistant.services.replay_postmortem_export import (
+    export_replay_postmortem,
+    replay_delay_seconds,
+)
 from trading_ig_assistant.services.replay_validation_service import (
     build_chronological_validation_plan,
 )
@@ -226,14 +232,8 @@ def replay_economics(args: argparse.Namespace) -> int:
     strategy = TrendFollowStrategy(profile.trend_follow)
     try:
         if args.example:
-            dataset, market, sentiment_at = _example_dataset()
-            assumptions = ReplayEconomicsAssumptions(
-                initial_equity=Decimal("10000"),
-                cash_per_point=Decimal("1"),
-                spread_points=Decimal("0.02"),
-                fee_per_unit_per_side=Decimal("0.01"),
-                slippage_points_per_side=Decimal("0.01"),
-            )
+            dataset, market, sentiment_at = build_market_replay_example()
+            assumptions = FICTIONAL_REPLAY_ASSUMPTIONS
             currency = "EUR"
             train, validation = 24, 10
             scope_label = "Scénario fictif Or Spot · M1 · MID"
@@ -320,7 +320,7 @@ def replay_economics(args: argparse.Namespace) -> int:
             return _error("Les décisions et les exécutions ne peuvent pas être rapprochées.")
         if args.post_mortem_csv is not None:
             try:
-                _export_post_mortem(args.post_mortem_csv, post_mortem, synthetic=args.example)
+                export_replay_postmortem(args.post_mortem_csv, post_mortem, synthetic=args.example)
             except FileExistsError:
                 return _error("Le fichier CSV existe déjà. Choisissez un nouveau fichier.")
             except OSError:
@@ -383,74 +383,6 @@ def _prepare_local_replay(
         ends_at_utc=dataset.candle_available_at(len(dataset.candles) - 1),
     )
     return dataset, history.score
-
-
-def _example_dataset() -> tuple[
-    ReplayDataset,
-    CanonicalUnderlyingId,
-    Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
-]:
-    start = datetime(2026, 6, 15, 10, tzinfo=UTC)
-    market = CanonicalUnderlyingId.SPOT_GOLD
-    release = start + 70 * _MINUTE
-    step = Decimal("0.10")
-    candles = []
-    for index in range(126):
-        price = Decimal("100") + index * step
-        candles.append(
-            AnalysisCandle(
-                timestamp_utc=start + index * _MINUTE,
-                open=price,
-                high=price + Decimal("0.80"),
-                low=price - Decimal("0.70"),
-                close=price + step,
-                volume=None,
-                closed=True,
-            )
-        )
-    dataset = ReplayDataset(
-        dataset_id="replay-economics-fiction-or-spot",
-        dataset_version="1",
-        instrument_id=_REFERENCE_EPICS[market],
-        timeframe="60s",
-        source="SYNTHETIC",
-        price_basis=ChartPriceBasis.MID.value,
-        resolution_seconds=60,
-        candles=tuple(candles),
-        available_at_utc=tuple(
-            candle.timestamp_utc + _MINUTE + timedelta(milliseconds=100) for candle in candles
-        ),
-    )
-    watch = (
-        WatchItem(
-            "fiction-fomc",
-            "FOMC Meeting",
-            "Federal Reserve (fixture)",
-            "https://www.federalreserve.gov/newsevents/fiction-calendar.htm",
-            ContextCategory.CENTRAL_BANK,
-            start,
-            scheduled_at_utc=release,
-            tags=("fomc", "us"),
-            markets=(market,),
-        ),
-        WatchItem(
-            "fiction-announcement",
-            "Federal Reserve lowers the target range for the federal funds rate",
-            "Federal Reserve (fixture)",
-            "https://www.federalreserve.gov/newsevents/pressreleases/monetary-fiction.htm",
-            ContextCategory.CENTRAL_BANK,
-            release + _MINUTE,
-            published_at_utc=release,
-            markets=(market,),
-        ),
-    )
-
-    def context(selected_market: CanonicalUnderlyingId, as_of_utc: datetime) -> MarketSentiment:
-        return score_market_sentiment(
-            selected_market, watch, as_of_utc=as_of_utc, calendar_covered=True
-        )
-
-    return dataset, market, context
 
 
 def _print_report(
@@ -543,7 +475,7 @@ def _print_post_mortem(report: ReplayPostmortem) -> None:
     if coverage.maximum_publication_delay is not None:
         print(
             "Plus long délai de réception d'une publication "
-            f"{_delay_seconds(coverage.maximum_publication_delay)} s."
+            f"{replay_delay_seconds(coverage.maximum_publication_delay)} s."
         )
     for summary in report.variants:
         trades = tuple(
@@ -599,7 +531,7 @@ def _print_post_mortem(report: ReplayPostmortem) -> None:
                 exit_label = _EXIT_LABELS[trade.exit_reason.value]
                 print(
                     f"      entrée {trade.opened_at_utc.isoformat()} à {trade.entry_price} · "
-                    f"attente {_delay_seconds(trade.entry_delay)} s · "
+                    f"attente {replay_delay_seconds(trade.entry_delay)} s · "
                     f"sortie {trade.closed_at_utc.isoformat()} à {trade.exit_price} "
                     f"({exit_label}) · "
                     f"commissions {format_money(fees)} {report.currency} · "
@@ -610,125 +542,6 @@ def _print_post_mortem(report: ReplayPostmortem) -> None:
                         _EXECUTION_UNCERTAINTY.get(code, code) for code in trade.uncertainty_codes
                     )
                     print(f"      {flags}")
-
-
-def _export_post_mortem(destination: Path, report: ReplayPostmortem, *, synthetic: bool) -> None:
-    columns = (
-        "dataset_sha256",
-        "market",
-        "timeframe",
-        "price_basis",
-        "strategy",
-        "rules",
-        "synthetic",
-        "partition",
-        "signal_ref",
-        "candle_closed_at_utc",
-        "decision_at_utc",
-        "signal_side",
-        "data_state",
-        "signal_reasons",
-        "calendar_covered",
-        "calendar_timing",
-        "news_bias",
-        "news_score",
-        "variant",
-        "status",
-        "direction",
-        "reasons",
-        "attempted_open_at_utc",
-        "open_exposure_count",
-        "open_risk_amount",
-        "opening_cap",
-        "open_calendar_timing",
-        "open_news_bias",
-        "opened_at_utc",
-        "closed_at_utc",
-        "entry_price",
-        "exit_price",
-        "opening_fee",
-        "closing_fee",
-        "net_pnl",
-        "entry_delay_seconds",
-        "exit_reason",
-        "uncertainty",
-        "currency",
-    )
-    common = (
-        report.dataset_sha256,
-        report.market.value,
-        report.timeframe,
-        report.price_basis,
-        report.strategy_id,
-        report.rules_version,
-        int(synthetic),
-        "test" if report.test_partition is not None else "full",
-    )
-    with destination.open("x", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.writer(stream, delimiter=";")
-        writer.writerow(columns)
-        for row in report.rows:
-            signal = (
-                sha256(f"{report.dataset_sha256}:{row.signal_id}".encode()).hexdigest(),
-                row.candle_closed_at_utc.isoformat(),
-                row.decision_at_utc.isoformat(),
-                row.signal_side.value,
-                row.data_state.value,
-                "|".join(row.signal_reason_codes),
-                int(row.context.calendar_covered),
-                row.context.timing,
-                row.context.bias.value,
-                row.context.score,
-            )
-            for outcome in row.outcomes:
-                opening = outcome.opening_context
-                outcome_values = (
-                    outcome.variant.value,
-                    outcome.status.value,
-                    outcome.direction.value,
-                    "|".join(outcome.reason_codes),
-                    _iso_utc(outcome.attempted_open_at_utc),
-                    outcome.open_exposure_count,
-                    outcome.open_risk_amount,
-                    outcome.opening_cap,
-                    opening.timing if opening is not None else None,
-                    opening.bias.value if opening is not None else None,
-                )
-                trade = outcome.trade
-                result = (
-                    (
-                        trade.opened_at_utc.isoformat(),
-                        trade.closed_at_utc.isoformat(),
-                        trade.entry_price,
-                        trade.exit_price,
-                        trade.opening_fee,
-                        trade.closing_fee,
-                        trade.net_pnl,
-                        _delay_seconds(trade.entry_delay),
-                        trade.exit_reason.value,
-                        "|".join(trade.uncertainty_codes),
-                    )
-                    if trade is not None
-                    else (None,) * 10
-                )
-                writer.writerow(
-                    _safe_csv_cell(value)
-                    for value in (*common, *signal, *outcome_values, *result, report.currency)
-                )
-
-
-def _safe_csv_cell(value: str | int | Decimal | None) -> str | int | Decimal | None:
-    if isinstance(value, str) and re.match(r"[\s\x00-\x1f\ufeff]*[=+@-]", value):
-        return "'" + value
-    return value
-
-
-def _iso_utc(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
-def _delay_seconds(value: timedelta) -> Decimal:
-    return Decimal(value // timedelta(microseconds=1)) / 1_000_000
 
 
 def _run_capacity_example() -> int:

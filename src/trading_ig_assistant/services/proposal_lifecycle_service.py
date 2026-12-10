@@ -26,7 +26,12 @@ class ProposalLifecycleService:
 
     def detect(self, proposal: TradeProposalRecord) -> ProposalTransition:
         self._repository.append_proposal(proposal)
-        transition = self._transition(
+        transition = self._detected(proposal)
+        self._repository.append_transition(transition)
+        return transition
+
+    def _detected(self, proposal: TradeProposalRecord) -> ProposalTransition:
+        return self._transition(
             proposal.proposal_id,
             occurred_at_utc=proposal.created_at_utc,
             from_state=None,
@@ -34,8 +39,25 @@ class ProposalLifecycleService:
             reason_codes=("LOCAL_SIMULATION_PROPOSAL_DETECTED",),
             provenance=proposal.provenance,
         )
-        self._repository.append_transition(transition)
-        return transition
+
+    def archive_unsubmitted(
+        self,
+        proposal: TradeProposalRecord,
+        *,
+        occurred_at_utc: datetime,
+        state: ProposalState,
+        reason_code: str,
+    ) -> None:
+        detected = self._detected(proposal)
+        outcome = self._transition(
+            proposal.proposal_id,
+            occurred_at_utc=occurred_at_utc,
+            from_state=ProposalState.DETECTED,
+            to_state=state,
+            reason_codes=(reason_code,),
+            provenance=("execution:unsubmitted-local-simulation",),
+        )
+        self._repository.append_unsubmitted_proposal(proposal, detected, outcome)
 
     def ensure_detected(self, proposal: TradeProposalRecord) -> ProposalTransition:
         """Create the immutable proposal once and return its initial transition."""

@@ -24,6 +24,7 @@ from trading_ig_assistant.ui.ticket_view import PaperTicketWidget
 class PaperTicketPreparationWidget(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
     scanner_draft_closed = QtCore.pyqtSignal()
+    scanner_draft_withdrawal_requested = QtCore.pyqtSignal()
 
     def __init__(
         self, language: LanguageManager, *, now_provider: Callable[[], datetime] | None = None
@@ -46,7 +47,7 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         actions.addWidget(self.prepare_button)
         self.back_button = QtWidgets.QPushButton()
         self.back_button.setVisible(False)
-        self.back_button.clicked.connect(self._close_draft)
+        self.back_button.clicked.connect(self._return_from_draft)
         actions.addWidget(self.back_button)
         actions.addStretch(1)
         layout.addLayout(actions)
@@ -80,7 +81,7 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
     def retranslate_ui(self) -> None:
         self.safety.setText(self._language.text("paper.ticket.preparation_safety"))
         self.prepare_button.setText(self._language.text("paper.ticket.prepare_draft"))
-        self.back_button.setText(self._language.text("paper.ticket.back_to_evidence"))
+        self._refresh_back_action()
         self.table.setHorizontalHeaderLabels(
             (
                 self._language.text("paper.ticket.field"),
@@ -231,8 +232,23 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         self.status.setVisible(self.draft.scanner_signal is None)
         self.table.setVisible(False)
         self.prepare_button.setVisible(False)
+        self._refresh_back_action()
         self.back_button.setVisible(True)
         self.draft.setVisible(True)
+
+    def _refresh_back_action(self) -> None:
+        scanner = self.draft.scanner_signal is not None
+        label = "paper.ticket.withdraw" if scanner else "paper.ticket.back_to_evidence"
+        self.back_button.setText(self._language.text(label))
+        self.back_button.setToolTip(
+            self._language.text("paper.ticket.withdraw_tooltip") if scanner else ""
+        )
+
+    def _return_from_draft(self) -> None:
+        if self.draft.scanner_signal is not None:
+            self.scanner_draft_withdrawal_requested.emit()
+        else:
+            self._close_draft()
 
     def open_scanner_draft(
         self,

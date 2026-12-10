@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from threading import Event
 
@@ -91,6 +92,8 @@ class MarketWatchController(QtCore.QObject):
         openai_key_reader: Callable[[], str] | None = None,
         analysis_runner: Callable[..., MarketNewsAssessment] = run_market_news_analysis,
         now_provider: Callable[[], datetime] = lambda: datetime.now(UTC),
+        auto_start_public: bool = False,
+        save_auto_start_public: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._service = service
@@ -100,7 +103,10 @@ class MarketWatchController(QtCore.QObject):
         self._news_worker: _MarketNewsAnalysisWorker | None = None
         self._staged_news: MarketNewsAnalysisRequest | None = None
         self._worker: _MarketWatchWorker | None = None
-        self._running = False
+        self._auto_start_public = auto_start_public
+        self._save_auto_start_public = save_auto_start_public
+        self._auto_start_save_failed = False
+        self._running = auto_start_public
         self._loaded = False
         self._discovery_enabled = False
         self._closing = False
@@ -137,6 +143,24 @@ class MarketWatchController(QtCore.QObject):
         if self._running:
             self._take_due_sources()
         self._publish()
+
+    @QtCore.pyqtSlot(bool)
+    def set_auto_start_public(self, enabled: bool) -> None:
+        if self._closing or self._auto_start_public == enabled:
+            return
+        try:
+            if self._save_auto_start_public is not None:
+                self._save_auto_start_public(enabled)
+        except (OSError, ValueError):
+            self._auto_start_save_failed = True
+            self._publish()
+            return
+        self._auto_start_public = enabled
+        self._auto_start_save_failed = False
+        if enabled and not self._running:
+            self.set_running(True)
+        else:
+            self._publish()
 
     @QtCore.pyqtSlot()
     def refresh(self) -> None:
@@ -279,11 +303,16 @@ class MarketWatchController(QtCore.QObject):
         self._publish()
 
     def _publish(self) -> None:
+        snapshot = self._service.snapshot(
+            running=self._running,
+            busy=self._worker is not None,
+            discovery_enabled=self._discovery_enabled,
+            error=self._error,
+        )
         self.snapshot_changed.emit(
-            self._service.snapshot(
-                running=self._running,
-                busy=self._worker is not None,
-                discovery_enabled=self._discovery_enabled,
-                error=self._error,
+            replace(
+                snapshot,
+                auto_start_public=self._auto_start_public,
+                auto_start_save_failed=self._auto_start_save_failed,
             )
         )

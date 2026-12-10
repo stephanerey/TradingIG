@@ -1,4 +1,4 @@
-"""Versioned journal evidence for a manually confirmed Scanner proposal."""
+"""Versioned journal evidence for a prepared Scanner proposal."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import InvalidOperation
 
+from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.proposal_risk_audit import (
     ProposalRiskAudit,
     parse_proposal_risk_audit_payload,
@@ -39,6 +40,20 @@ class ScannerProposalReviewAudit:
     initial_signal_id: str
     final_signal_id: str
     steps: tuple[ScannerProposalReviewStep, ...]
+
+
+@dataclass(frozen=True)
+class UnsubmittedScannerDraft:
+    draft_id: str
+    environment: str
+    account_ref: str
+    instrument_id: str
+    strategy_id: str
+    prepared_at_utc: datetime
+    expires_at_utc: datetime
+    decided_at_utc: datetime
+    state: ProposalState
+    review: ScannerProposalReviewAudit
 
 
 def scanner_review_audit_provenance(audit: ScannerProposalReviewAudit | None) -> tuple[str, ...]:

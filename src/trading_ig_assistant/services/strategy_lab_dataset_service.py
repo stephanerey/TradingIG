@@ -102,8 +102,9 @@ class StrategyLabDatasetService:
         request: StrategyLabDatasetRequest,
         *,
         classify_gap: GapClassifier | None = None,
+        checkpoint: Callable[[], None] | None = None,
     ) -> QualifiedStrategyLabDataset:
-        candles, receipts, batch_count = self._read_selection(request)
+        candles, receipts, batch_count = self._read_selection(request, checkpoint)
         if not candles:
             raise StrategyLabDatasetUnavailable(
                 DatasetQualificationReason.EMPTY_DATASET,
@@ -194,9 +195,8 @@ class StrategyLabDatasetService:
             provenance=provenance,
         )
 
-
     def _read_selection(
-        self, request: StrategyLabDatasetRequest
+        self, request: StrategyLabDatasetRequest, checkpoint: Callable[[], None] | None
     ) -> tuple[list[Candle], list[datetime], int]:
         read_batches = (
             self._repository.iter_first_stream_receipts
@@ -214,6 +214,8 @@ class StrategyLabDatasetService:
                 batch_size=request.batch_size,
                 max_candles=request.max_candles + 1,
             ):
+                if checkpoint is not None:
+                    checkpoint()
                 batch_count += 1
                 for item in batch:
                     if isinstance(item, StreamCandleReceipt):

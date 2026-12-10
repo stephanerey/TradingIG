@@ -22,6 +22,7 @@ class MarketWatchController(Protocol):
     def publish_current(self) -> None: ...
     def refresh(self) -> None: ...
     def set_running(self, running: bool) -> None: ...
+    def set_auto_start_public(self, enabled: bool) -> None: ...
     def set_discovery_enabled(self, enabled: bool) -> None: ...
 
 
@@ -38,11 +39,14 @@ class MarketWatchPanel(QtWidgets.QWidget):
         self.run_button.clicked.connect(self._toggle_running)
         self.refresh_button = QtWidgets.QPushButton()
         self.refresh_button.clicked.connect(controller.refresh)
+        self.auto_start_checkbox = QtWidgets.QCheckBox()
+        self.auto_start_checkbox.toggled.connect(controller.set_auto_start_public)
         self.discovery_checkbox = QtWidgets.QCheckBox()
         self.discovery_checkbox.toggled.connect(controller.set_discovery_enabled)
         controls.addWidget(self.run_button)
         controls.addWidget(self.refresh_button)
         controls.addStretch(1)
+        controls.addWidget(self.auto_start_checkbox)
         controls.addWidget(self.discovery_checkbox)
         layout.addLayout(controls)
 
@@ -102,6 +106,8 @@ class MarketWatchPanel(QtWidgets.QWidget):
     def retranslate_ui(self) -> None:
         text = self._language.text
         self.refresh_button.setText(text("watch.refresh"))
+        self.auto_start_checkbox.setText(text("watch.auto_start"))
+        self.auto_start_checkbox.setToolTip(text("watch.auto_start_tooltip"))
         self.discovery_checkbox.setText(text("watch.discovery"))
         self.discovery_checkbox.setToolTip(text("watch.discovery_tooltip"))
         self.events_label.setText(text("watch.events"))
@@ -137,7 +143,10 @@ class MarketWatchPanel(QtWidgets.QWidget):
         running = bool(snapshot and snapshot.running)
         self.run_button.setText(text("watch.pause" if running else "watch.start"))
         self.run_button.setEnabled(not busy or running)
-        self.refresh_button.setEnabled(not busy)
+        self.refresh_button.setVisible(not running)
+        self.refresh_button.setEnabled(not busy and not running)
+        with QtCore.QSignalBlocker(self.auto_start_checkbox):
+            self.auto_start_checkbox.setChecked(bool(snapshot and snapshot.auto_start_public))
         self.discovery_checkbox.setEnabled(not busy)
         with QtCore.QSignalBlocker(self.discovery_checkbox):
             self.discovery_checkbox.setChecked(bool(snapshot and snapshot.discovery_enabled))
@@ -153,6 +162,8 @@ class MarketWatchPanel(QtWidgets.QWidget):
             summary += " · " + text("watch.partial_summary").format(count=partial)
         if snapshot and snapshot.error:
             summary += " · " + text("watch.failure")
+        if snapshot and snapshot.auto_start_save_failed:
+            summary += " · " + text("watch.auto_start_save_failed")
         self.summary.setText(summary)
         self._render_events()
         self._render_sources(sources)
@@ -194,8 +205,9 @@ class MarketWatchPanel(QtWidgets.QWidget):
                     original_time = text(f"watch.time.{kind}").format(time=_time(stamp))
                     break
         delay = None
+        received = item.evidence_received_at_utc or item.observed_at_utc
         if not _is_scheduled(item) and item.published_at_utc is not None:
-            elapsed = (item.observed_at_utc - item.published_at_utc).total_seconds()
+            elapsed = (received - item.published_at_utc).total_seconds()
             if elapsed >= 0:
                 delay = int(elapsed)
         markets = tuple(text(f"watch.market.{market.value.lower()}") for market in item.markets)
@@ -203,7 +215,7 @@ class MarketWatchPanel(QtWidgets.QWidget):
         if len(markets) > 2:
             market_summary += f" +{len(markets) - 2}"
         values = (
-            item.title, item.source, market_summary, original_time, _time(item.observed_at_utc),
+            item.title, item.source, market_summary, original_time, _time(received),
             self._duration(delay), text(f"watch.verification.{item.verification}"),
         )
         for col, value in enumerate(values):
@@ -222,11 +234,23 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 cell.setToolTip("\n".join(markets))
             elif col == 3 and item.scheduled_date is not None:
                 cell.setToolTip(text("watch.time.scheduled_date_tooltip"))
+            elif col == 4:
+                tooltip = text("watch.time.evidence_receipt").format(time=_precise_time(received))
+                if received != item.observed_at_utc:
+                    tooltip += "\n" + text("watch.time.first_receipt").format(
+                        time=_precise_time(item.observed_at_utc)
+                    )
+                cell.setToolTip(tooltip)
             self.events_table.setItem(row, col, cell)
 
     def _render_sources(self, sources: tuple[WatchSourceState, ...]) -> None:
         text = self._language.text
-        known_statuses = {"idle", "available", "partial", "unavailable", "disabled", "quota"}
+        known_statuses = {
+            "idle", "available", "partial", "stale", "unavailable", "disabled", "quota",
+        }
+        known_details = {
+            "invalid_feed_entries", "fed_statement_unconfirmed", "fed_statement_unreachable",
+        }
         self.sources_table.setRowCount(len(sources))
         for row, source in enumerate(sources):
             state = source.status if source.status in known_statuses else "unavailable"
@@ -247,7 +271,11 @@ class MarketWatchPanel(QtWidgets.QWidget):
                         time=_time(source.last_attempt_at_utc)
                     )
                     if source.detail and state in {"partial", "unavailable", "quota"}:
-                        tooltip += "\n" + text("watch.source_incomplete")
+                        key = (
+                            f"watch.source_detail.{source.detail}"
+                            if source.detail in known_details else "watch.source_incomplete"
+                        )
+                        tooltip += "\n" + text(key)
                 cell.setToolTip(tooltip)
                 self.sources_table.setItem(row, col, cell)
 
@@ -307,6 +335,10 @@ def _read_only_table(columns: int, *, stretch_column: int) -> QtWidgets.QTableWi
 
 def _time(stamp: datetime | None) -> str:
     return stamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M") if stamp else "—"
+
+
+def _precise_time(stamp: datetime) -> str:
+    return stamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _is_scheduled(item: WatchItem) -> bool:

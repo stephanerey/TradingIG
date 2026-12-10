@@ -156,6 +156,13 @@ Le scénario FOMC et ses résultats sont décrits dans la
 La comparaison des résultats financiers à coûts identiques et la validation
 hors échantillon restent à établir sur des données locales suffisantes.
 
+La passe du 10 décembre a porté à trois minutes la cadence de lecture des
+communiqués prioritaires et ajouté un démarrage mémorisable de la veille
+publique. La note exploite les décisions officielles de la Fed à partir
+du moment où leur preuve qualifiée a été reçue. Le suivi facultatif via
+Tavily de Donald Trump et Elon Musk conserve sa cadence et son budget.
+[Vérification groupée](../../../codex/tasks/2026-12-10_bloc-r11/verification.md)
+
 Le France 40 affiche également un **contexte de fond France**, alimenté par
 le PIB réel trimestriel d’Eurostat. La valeur est multipliée par 50, arrondie
 et plafonnée à ±20 points. Le caractère trimestriel et la date de mise à jour

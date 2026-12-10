@@ -120,6 +120,10 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `services/strategy_lab_dataset_service.py` : sélection SQLite locale par période UTC,
   pagination et budget bornés, qualification warm-up/gaps et conversion déterministe en
   `ReplayDataset` sans chemin broker.
+- `services/strategy_lab_runner.py`, `app/qt_strategy_lab_controller.py`,
+  `ui/pages/strategy_lab_panel.py` : expérience bornée, replay et
+  post-mortem de stratégies existantes sur un exemple ou des archives M1,
+  comparaison des plafonds, annulation et export depuis la GUI V2.
 - `adapters/ig_rest.py` : mutations broker bloquées par `LiveTradingDisabledError`.
 - `adapters/ig_manual_demo.py`, `services/manual_demo_execution.py` : frontière d’écriture DEMO isolée, compte et contrat attestés, estimation par RiskEngine, réservation SQLite, confirmation et relecture IG. Le flux PRICE de ce produit reste disponible sous le budget partagé, indépendamment de la sélection du Catalogue.
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from math import ceil
+from uuid import uuid4
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -53,10 +54,12 @@ from trading_ig_assistant.domain.products import (
     ProductType,
     TradableProduct,
 )
+from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.proposal_risk_audit import build_proposal_risk_audit
 from trading_ig_assistant.domain.proposal_scanner_audit import (
     ScannerProposalReviewAudit,
     ScannerProposalReviewStep,
+    UnsubmittedScannerDraft,
 )
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.candle_aggregation_service import chart_update_ohlc
@@ -96,14 +99,20 @@ class _PreparedScannerTicket:
     binding: IGProductMarketBinding
     instrument: str
     preparation: PaperTicketPreparationWidget
+    draft_id: str
+    prepared_at_utc: datetime
+    environment: str
+    account_ref: str
     hold_until_utc: datetime | None = None
     preview_review: ScannerTicketReview | None = None
     wait_reason_codes: tuple[str, ...] = ()
     last_status: ScannerTicketStatus | None = None
+    expiry_requested: bool = False
 
 
 class WatchlistPage(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
+    scanner_draft_archival_requested = QtCore.pyqtSignal(object)
     scanner_ticket_statuses_changed = QtCore.pyqtSignal(object)
     macro_open_requested = QtCore.pyqtSignal()
     product_remove_requested = QtCore.pyqtSignal(str)
@@ -859,6 +868,7 @@ class WatchlistPage(QtWidgets.QWidget):
         now = self._now()
         rows = []
         deadlines = []
+        expired = []
         for epic, ticket in self._scanner_tickets.items():
             review = self._review_scanner_ticket(ticket, now)
             preparation = ticket.preparation
@@ -879,11 +889,20 @@ class WatchlistPage(QtWidgets.QWidget):
                 rows.append(ticket.last_status)
             if review.reevaluate_at_utc is not None:
                 deadlines.append(review.reevaluate_at_utc)
+            if ticket.hold_until_utc is None:
+                expires = ticket.origin.valid_until_utc
+                if now < expires:
+                    deadlines.append(expires)
+                elif not ticket.expiry_requested:
+                    expired.append(ticket)
         self._publish_scanner_tickets(tuple(rows))
         deadline = min((value for value in deadlines if value > now), default=None)
         if deadline is not None:
             delay_ms = ceil((deadline - now).total_seconds() * 1000)
             self._scanner_review_timer.start(min(delay_ms, 2_147_483_647))
+        for ticket in expired:
+            ticket.expiry_requested = True
+            self._archive_scanner_draft(ticket, ProposalState.EXPIRED)
 
     def _record_scanner_status(self, ticket: _PreparedScannerTicket) -> None:
         draft = ticket.preparation.draft
@@ -962,6 +981,9 @@ class WatchlistPage(QtWidgets.QWidget):
             lambda value: self._relay_paper_submission(preparation, value)
         )
         preparation.scanner_draft_closed.connect(lambda: self._on_scanner_draft_closed(preparation))
+        preparation.scanner_draft_withdrawal_requested.connect(
+            lambda: self._withdraw_scanner_draft(preparation)
+        )
         self._paper_ticket_stack.addWidget(preparation)
         return preparation
 
@@ -997,9 +1019,11 @@ class WatchlistPage(QtWidgets.QWidget):
         candidate = self._current_scanner_candidate()
         product = self._selected_product
         binding = self._selected_product_binding
+        prepared_at = self._now()
         if (
             candidate is None or product is None or binding is None
             or product.epic != candidate.product_epic or binding.product_epic != product.epic
+            or candidate.valid_until_utc <= prepared_at
             or not 0 <= row < len(self._current_signal_rows)
             or candidate != self._current_signal_rows[row]
         ):
@@ -1022,6 +1046,7 @@ class WatchlistPage(QtWidgets.QWidget):
         prep = self.paper_ticket_preparation
         ticket = _PreparedScannerTicket(
             candidate, binding, product.name, prep,
+            f"scanner-draft:{uuid4().hex}", prepared_at, self._environment, self._account_ref,
             hold_until_utc=previous.hold_until_utc if previous is not None else None,
         )
         self._scanner_tickets[product.epic] = ticket
@@ -1098,6 +1123,14 @@ class WatchlistPage(QtWidgets.QWidget):
         status = ticket.last_status
         if status is None or status.state != "ready":
             return value
+        audit = self._scanner_audit(ticket, intent.signal_id)
+        return replace(value, scanner_review_audit=audit)
+
+    @staticmethod
+    def _scanner_audit(
+        ticket: _PreparedScannerTicket, signal_id: str,
+    ) -> ScannerProposalReviewAudit:
+        status = ticket.last_status
         steps = tuple(
             ScannerProposalReviewStep(
                 at_utc=step.at_utc, state=step.state,
@@ -1105,10 +1138,44 @@ class WatchlistPage(QtWidgets.QWidget):
                 hold_until_utc=step.hold_until_utc, valid_until_utc=step.valid_until_utc,
                 reevaluated=step.reevaluated, risk_audit=step.risk_audit,
             )
-            for step in status.transitions
+            for step in (status.transitions if status else ())
         )
-        audit = ScannerProposalReviewAudit(ticket.origin.signal_id, intent.signal_id, steps)
-        return replace(value, scanner_review_audit=audit)
+        return ScannerProposalReviewAudit(ticket.origin.signal_id, signal_id, steps)
+
+    def _withdraw_scanner_draft(self, preparation: PaperTicketPreparationWidget) -> None:
+        signal = preparation.draft.scanner_signal
+        if signal is None or preparation is not self.paper_ticket_preparation:
+            return
+        ticket = self._scanner_tickets.get(signal.product_epic)
+        if ticket is not None:
+            self._archive_scanner_draft(ticket, ProposalState.CANCELLED)
+
+    def _archive_scanner_draft(self, ticket: _PreparedScannerTicket, state: ProposalState) -> None:
+        signal = ticket.preparation.draft.scanner_signal
+        if (
+            self._scanner_review_paused
+            or signal is None
+            or self._scanner_tickets.get(ticket.origin.product_epic) is not ticket
+            or (ticket.environment, ticket.account_ref) != (self._environment, self._account_ref)
+        ):
+            return
+        self.scanner_draft_archival_requested.emit(UnsubmittedScannerDraft(
+            draft_id=ticket.draft_id,
+            environment=ticket.environment,
+            account_ref=ticket.account_ref,
+            instrument_id=signal.product_epic,
+            strategy_id=signal.strategy_id,
+            prepared_at_utc=ticket.prepared_at_utc,
+            expires_at_utc=signal.valid_until_utc,
+            decided_at_utc=self._now(),
+            state=state,
+            review=self._scanner_audit(ticket, signal.signal_id),
+        ))
+
+    def complete_scanner_draft_archive(self, epic: str, draft_id: str) -> None:
+        ticket = self._scanner_tickets.get(epic)
+        if ticket is not None and ticket.draft_id == draft_id:
+            ticket.preparation.close_scanner_draft()
 
     def _build_technical_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()

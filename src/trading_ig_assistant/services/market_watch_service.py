@@ -35,6 +35,7 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
+from trading_ig_assistant.services.market_news_relevance import official_policy_markets
 from trading_ig_assistant.services.market_sentiment_service import (
     GDP_BACKGROUND_LIFETIME,
     score_market_sentiment,
@@ -73,6 +74,18 @@ class MarketWatchReplayHistory:
     _macro: tuple[JournalEvent, ...]
     _polls: tuple[JournalEvent, ...]
     _calendar_sources: tuple[WatchSource, ...]
+
+    def fingerprint(self) -> str:
+        """Identify the frozen receipts and coverage settings without exposing their contents."""
+        digest = sha256(b"market-watch-replay:v1\n")
+        for source in sorted(self._calendar_sources, key=lambda source: source.source_id):
+            digest.update(f"{source.source_id}:{source.interval_seconds}\n".encode())
+        for stream in (self._calendar, self._news, self._macro, self._polls):
+            for event in stream:
+                row = [event.event_id, event.timestamp_text(), event.payload]
+                digest.update(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
+                digest.update(b"\n")
+        return digest.hexdigest()
 
     def score(self, market: CanonicalUnderlyingId, as_of_utc: datetime) -> MarketSentiment:
         if not self.starts_at_utc <= as_of_utc <= self.ends_at_utc:
@@ -301,12 +314,14 @@ class MarketWatchService:
         }
         for identity, event in tuple(rows.items()):
             previous_version = revisions.get(_watch_group(event))
-            if previous_version is not None and previous_version.payload != event.payload:
+            if previous_version is None:
+                continue
+            if previous_version.payload != event.payload and not _keep_verified_release(
+                result, previous_version, event
+            ):
                 revision = replace(event, event_id=f"{identity}:{received_at.isoformat()}")
-                del rows[identity]
                 rows[revision.event_id] = revision
-            elif previous_version is not None:
-                del rows[identity]
+            del rows[identity]
         poll = JournalEvent(
             event_id=f"market-watch:poll:{uuid4().hex}",
             timestamp_utc=received_at,
@@ -350,12 +365,19 @@ class MarketWatchService:
                 status="disabled" if source.uses_credits and not enabled else "idle",
             )
         last_success = _read_datetime(last.payload.get("last_success"))
+        status = "disabled" if source.uses_credits and not enabled else last.payload["status"]
+        if (
+            status == "available"
+            and last_success is not None
+            and (now - last_success > timedelta(seconds=2 * source.interval_seconds))
+        ):
+            status = "stale"
         return WatchSourceState(
             source.source_id,
             source.name,
             source.kind,
             source.interval_seconds,
-            status="disabled" if source.uses_credits and not enabled else last.payload["status"],
+            status=status,
             last_attempt_at_utc=last.timestamp_utc,
             last_success_at_utc=last_success,
             next_due_at_utc=last.timestamp_utc + timedelta(seconds=source.interval_seconds),
@@ -369,6 +391,17 @@ class MarketWatchService:
 
 def _received_at(event: JournalEvent) -> datetime:
     return event.timestamp_utc
+
+
+def _keep_verified_release(
+    result: WatchResult, previous: JournalEvent, current: JournalEvent
+) -> bool:
+    return (
+        result.detail == "fed_statement_unreachable"
+        and previous.payload["published_at"] == current.payload["published_at"]
+        and previous.payload["title"] == current.payload["title"]
+        and any(tag.startswith("fed-rate-action:") for tag in previous.payload["tags"])
+    )
 
 
 def _calendar_covered(
@@ -514,6 +547,9 @@ def _recent_items(
             markets=tuple(CanonicalUnderlyingId(market) for market in fields.get("markets", ())),
             scheduled_date=day,
             gdp_release=gdp_release,
+            evidence_received_at_utc=event.timestamp_utc
+            if observed != event.timestamp_utc
+            else None,
         )
         (calendar if is_calendar else news).append(item)
     calendar.sort(key=_calendar_order)
@@ -534,6 +570,8 @@ def _calendar_order(item: WatchItem) -> tuple[date, bool, datetime | None]:
 def _related_markets(item: WatchItem, source_id: str) -> tuple[CanonicalUnderlyingId, ...]:
     """Thematic watch associations, independent of direction or magnitude."""
 
+    if source_id in {"council-eu-press-rss", "white-house-presidential-actions"}:
+        return official_policy_markets(source_id, item.title)
     tags = set(item.tags)
     related: set[CanonicalUnderlyingId] = set()
     if "us" in tags or source_id.startswith(("fed", "bls", "bea", "tavily-")):

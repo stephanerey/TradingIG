@@ -58,6 +58,7 @@ def test_tavily_differentiates_original_links_from_press_and_unrelated_social_re
                 ),
                 _article("On X", "https://twitter.com/realDonaldTrump/status/34?s=20", dated=False),
                 _article("Donald Trump on tariffs", "https://news.example/press"),
+                _article("Donald Trump visits his golf club", "https://news.example/golf"),
                 _article("President Trump statement", "https://x.com/Impostor/status/12"),
                 _article("Donald Trump lookalike link", "https://user@x.com/realDonaldTrump/status/99"),
                 _article("Elon Musk on X", "https://x.com/elonmusk/status/36"),

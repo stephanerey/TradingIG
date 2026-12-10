@@ -32,13 +32,17 @@ from trading_ig_assistant.domain.positions import PaperPosition, PaperPositionSt
 from trading_ig_assistant.domain.proposal_close_audit import close_audit_provenance
 from trading_ig_assistant.domain.proposal_lifecycle import (
     SCANNER_PROPOSAL_ORIGIN,
+    UNSUBMITTED_SCANNER_PROPOSAL,
     ProposalCorrelationType,
     ProposalState,
     TradeProposalRecord,
     proposal_scope_ref,
 )
 from trading_ig_assistant.domain.proposal_risk_audit import risk_audit_provenance
-from trading_ig_assistant.domain.proposal_scanner_audit import scanner_review_audit_provenance
+from trading_ig_assistant.domain.proposal_scanner_audit import (
+    UnsubmittedScannerDraft,
+    scanner_review_audit_provenance,
+)
 from trading_ig_assistant.persistence.paper_session_codec import (
     decode_paper_session_state,
     encode_paper_session_state,
@@ -83,6 +87,7 @@ class PaperSessionController(QtCore.QObject):
     restore_confirmation_required = QtCore.pyqtSignal()
     close_confirmation_required = QtCore.pyqtSignal(str)
     submission_completed = QtCore.pyqtSignal(object)
+    scanner_draft_archived = QtCore.pyqtSignal(str, str)
     lifecycle_changed = QtCore.pyqtSignal()
     state_changed = QtCore.pyqtSignal(bool)
 
@@ -207,6 +212,53 @@ class PaperSessionController(QtCore.QObject):
             self.error.emit(
                 f"paper.open_failed|{detail}"
             )
+
+    @QtCore.pyqtSlot(object)
+    def archive_scanner_draft(self, value: object) -> None:
+        """Record a terminal draft decision directly in the local journal."""
+        if not isinstance(value, UnsubmittedScannerDraft):
+            return
+        reasons = {
+            ProposalState.CANCELLED: "SCANNER_TICKET_WITHDRAWN",
+            ProposalState.EXPIRED: "SCANNER_TICKET_EXPIRED",
+        }
+        try:
+            reason = reasons.get(value.state)
+            audit = scanner_review_audit_provenance(value.review)
+            if (
+                reason is None
+                or not audit
+                or value.account_ref == "ig-account:unknown"
+                or not value.account_ref.startswith("ig-account:")
+                or (
+                    value.state is ProposalState.EXPIRED
+                    and value.decided_at_utc < value.expires_at_utc
+                )
+            ):
+                raise ValueError("Invalid unsubmitted Scanner draft evidence.")
+            proposal = TradeProposalRecord(
+                proposal_id=value.draft_id,
+                created_at_utc=value.prepared_at_utc,
+                environment="simulation",
+                account_ref=proposal_scope_ref(value.environment, value.account_ref),
+                instrument_id=value.instrument_id,
+                strategy_id=value.strategy_id,
+                signal_id=value.review.final_signal_id,
+                expires_at_utc=value.expires_at_utc,
+                provenance=(SCANNER_PROPOSAL_ORIGIN, UNSUBMITTED_SCANNER_PROPOSAL, *audit),
+            )
+            self._proposal_lifecycle().archive_unsubmitted(
+                proposal, occurred_at_utc=value.decided_at_utc,
+                state=value.state, reason_code=reason,
+            )
+        except _PERSISTENCE_ERRORS as exc:
+            LOGGER.error("Unsubmitted Scanner draft could not be archived: %s", exc)
+            self.error.emit("paper.ticket.archive_failed")
+            return
+        self.scanner_draft_archived.emit(value.instrument_id, value.draft_id)
+        if value.state is ProposalState.CANCELLED:
+            self.message.emit("paper.ticket.withdrawn")
+        self.lifecycle_changed.emit()
 
     @QtCore.pyqtSlot(object)
     def process_market_quote(self, value: object) -> None:

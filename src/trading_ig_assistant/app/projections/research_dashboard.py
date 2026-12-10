@@ -23,6 +23,7 @@ class ProposalWatchVM:
     signal_id: str | None = None
     scanner_origin: bool = False
     scanner_review_audit: ScannerProposalReviewAudit | None = None
+    scanner_unsubmitted: bool = False
 
     def __post_init__(self) -> None:
         if not all(

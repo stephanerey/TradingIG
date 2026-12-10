@@ -92,6 +92,7 @@ class MarketIntelligenceConfig:
     macroeconomics_hours: int = 24
     monetary_policy_hours: int = 72
     geopolitics_hours: int = 168
+    watch_auto_start: bool = False
 
     def __post_init__(self) -> None:
         if any(
@@ -105,12 +106,13 @@ class MarketIntelligenceConfig:
         ):
             raise ValueError("market intelligence windows must be between 1 and 720 hours")
 
-    def to_file_dict(self) -> dict[str, int]:
+    def to_file_dict(self) -> dict[str, int | bool]:
         return {
             "breaking_news_hours": self.breaking_news_hours,
             "macroeconomics_hours": self.macroeconomics_hours,
             "monetary_policy_hours": self.monetary_policy_hours,
             "geopolitics_hours": self.geopolitics_hours,
+            "watch_auto_start": self.watch_auto_start,
         }
 
     @classmethod
@@ -130,6 +132,7 @@ class MarketIntelligenceConfig:
                 geopolitics_hours=int(
                     data.get("geopolitics_hours", defaults.geopolitics_hours)
                 ),
+                watch_auto_start=data.get("watch_auto_start") is True,
             )
         except (TypeError, ValueError):
             return defaults

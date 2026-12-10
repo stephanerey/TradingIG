@@ -10,6 +10,7 @@ from trading_ig_assistant.app.config import (
     AppConfig,
     IGConnectionProfileConfig,
     IGEnvironment,
+    MarketIntelligenceConfig,
     ScannerExecutionCostConfig,
     ScannerScoringConfig,
     WorkspaceState,
@@ -84,6 +85,15 @@ def test_provider_preferences_persist_without_any_secret(tmp_path: Path) -> None
     assert "2026-11-11T09:00:00+00:00" in saved_text
     assert "api_key" not in saved_text.lower()
     assert "private" not in saved_text.lower()
+
+
+def test_public_watch_startup_preference_is_an_explicit_persisted_boolean(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    assert not AppConfig().market_intelligence.watch_auto_start
+    assert not MarketIntelligenceConfig.from_mapping({"watch_auto_start": "true"}).watch_auto_start
+    config = AppConfig(market_intelligence=MarketIntelligenceConfig(watch_auto_start=True))
+    save_config(config, path)
+    assert load_config(path).market_intelligence.watch_auto_start
 
 
 def test_config_file_cannot_enable_live_trading_without_explicit_flag(tmp_path: Path) -> None:

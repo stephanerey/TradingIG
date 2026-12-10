@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from trading_ig_assistant.domain.analysis import DataState, SignalSide, Strategy, StrategySignal
@@ -66,6 +66,7 @@ def run_market_sentiment_replay(
     required_warmup_points: int = 0,
     validation_plan: ReplayValidationPlan | None = None,
     test_fold_number: int = 1,
+    checkpoint: Callable[[], None] | None = None,
 ) -> MarketSentimentReplayComparison:
     """Compare consultative decisions on identical frames before any fill simulation."""
 
@@ -84,7 +85,11 @@ def run_market_sentiment_replay(
         raise ValueError("market sentiment replay requires a validation plan to select a fold")
 
     signals = run_strategy_replay(
-        config, dataset, strategy, required_warmup_points=required_warmup_points
+        config,
+        dataset,
+        strategy,
+        required_warmup_points=required_warmup_points,
+        checkpoint=checkpoint,
     )
     if partition is not None:
         signals = signals[partition.start_index : partition.end_index_exclusive]
@@ -126,6 +131,34 @@ def run_market_sentiment_replay(
         calendar_and_news=_counts(row.calendar_and_news for row in decisions),
         test_partition=partition,
         dataset_sha256=fingerprint_replay_dataset(dataset).sha256,
+    )
+
+
+def partition_market_sentiment_replay(
+    comparison: MarketSentimentReplayComparison,
+    dataset: ReplayDataset,
+    validation_plan: ReplayValidationPlan,
+    *,
+    test_fold_number: int,
+) -> MarketSentimentReplayComparison:
+    """Reuse a complete future-blind replay for a locked test fold."""
+    assert_plan_matches_dataset(validation_plan, dataset)
+    if (
+        comparison.test_partition is not None
+        or comparison.dataset_sha256 != validation_plan.dataset.sha256
+        or len(comparison.decisions) != len(dataset.candles)
+        or not 1 <= test_fold_number <= len(validation_plan.folds)
+    ):
+        raise ValueError("a locked fold requires the complete comparison for the same dataset")
+    partition = validation_plan.folds[test_fold_number - 1].test
+    decisions = comparison.decisions[partition.start_index : partition.end_index_exclusive]
+    return replace(
+        comparison,
+        decisions=decisions,
+        technical_only=_counts(row.technical_only for row in decisions),
+        calendar_guarded=_counts(row.calendar_guarded for row in decisions),
+        calendar_and_news=_counts(row.calendar_and_news for row in decisions),
+        test_partition=partition,
     )
 
 

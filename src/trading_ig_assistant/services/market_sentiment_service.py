@@ -32,6 +32,8 @@ FED_HOLD_AFTER = timedelta(minutes=15)
 GDP_BACKGROUND_LIFETIME = timedelta(days=120)
 _FED_HOST = "www.federalreserve.gov"
 _EIA_HOST = "www.eia.gov"
+_FOMC_STATEMENT_PATH = re.compile(r"/newsevents/pressreleases/monetary\d{8}a\.htm")
+_FED_ACTION_REASONS = {"lower": "fed_rate_cut", "raise": "fed_rate_hike"}
 _EUROSTAT_GDP_PATH = "/eurostat/databrowser/view/namq_10_gdp/default/table"
 _FRANCE_ZONE = ZoneInfo("Europe/Paris")
 _CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
@@ -134,7 +136,7 @@ def score_market_sentiment(
         raise ValueError("market sentiment evaluation must use UTC")
     duration = SENTIMENT_HORIZONS[horizon]
     relevant = tuple(
-        item for item in items if market in item.markets and item.observed_at_utc <= as_of_utc
+        item for item in items if market in item.markets and _evidence_receipt(item) <= as_of_utc
     )
     timing = _calendar_timing(relevant, as_of_utc, calendar_covered=calendar_covered)
     evidence = _directional_evidence(market, relevant, as_of_utc, duration)
@@ -238,14 +240,14 @@ def _directional_evidence(
             )
         ),
         key=lambda item: (
-            item.observed_at_utc,
+            _evidence_receipt(item),
             item.published_at_utc or item.observed_at_utc,
             item.item_id,
         ),
         reverse=True,
     )
     for item in candidates:
-        expires = (item.published_at_utc or item.observed_at_utc) + duration
+        expires = (item.published_at_utc or _evidence_receipt(item)) + duration
         if expires <= now:
             continue
         if item.verification != "official" or item.source_url is None:
@@ -261,9 +263,11 @@ def _directional_evidence(
             evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
             continue
         seen_links.add(link)
-        rule = _headline_rule(market, item, headline)
+        fed_action = _attested_fed_action(market, item, headline)
+        rule = _headline_rule(market, item, headline, fed_action)
         if rule is None:
-            evidence.append(SentimentEvidence(item, None, "unsupported_claim", expires))
+            reason = "fed_rate_hold" if fed_action == "maintain" else "unsupported_claim"
+            evidence.append(SentimentEvidence(item, None, reason, expires))
             continue
         if headline in seen_titles:
             evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
@@ -281,14 +285,19 @@ def _directional_evidence(
     return tuple(sorted(evidence, key=lambda row: row.contribution is None))
 
 
+def _evidence_receipt(item: WatchItem) -> datetime:
+    return item.evidence_received_at_utc or item.observed_at_utc
+
+
 def _headline_rule(
-    market: CanonicalUnderlyingId, item: WatchItem, headline: str
+    market: CanonicalUnderlyingId, item: WatchItem, headline: str, fed_action: str | None
 ) -> _HeadlineRule | None:
     if "?" in item.title or "？" in item.title or _HEDGED_CLAIM.search(headline):
         return None
     source = _official_reference(item)
     if source is None:
         return None
+    fed_reason = _FED_ACTION_REASONS.get(fed_action or "")
     return next(
         (
             rule
@@ -297,10 +306,32 @@ def _headline_rule(
             and rule.category is item.category
             and rule.host == source.hostname
             and source.path.startswith(rule.path_prefix)
-            and rule.pattern.search(headline)
+            and (rule.pattern.search(headline) or rule.reason == fed_reason)
         ),
         None,
     )
+
+
+def _attested_fed_action(
+    market: CanonicalUnderlyingId, item: WatchItem, headline: str
+) -> str | None:
+    if (
+        market is not CanonicalUnderlyingId.SPOT_GOLD
+        or item.category is not ContextCategory.CENTRAL_BANK
+        or headline != "federal reserve issues fomc statement"
+    ):
+        return None
+    source = _official_reference(item)
+    if (
+        source is None or source.hostname != _FED_HOST
+        or _FOMC_STATEMENT_PATH.fullmatch(source.path) is None
+    ):
+        return None
+    actions = {
+        tag.removeprefix("fed-rate-action:") for tag in item.tags
+        if tag.startswith("fed-rate-action:")
+    }
+    return next(iter(actions)) if len(actions) == 1 else None
 
 
 def _official_reference(item: WatchItem) -> SplitResult | None:

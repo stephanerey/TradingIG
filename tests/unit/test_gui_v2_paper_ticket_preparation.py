@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
 
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
@@ -890,6 +891,173 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         router.set_market_context("DEMO", "DIFFERENT-TEST-ACCOUNT")
         assert tickets.model().rowCount() == 0
         assert history.isHidden() and risk.isHidden()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("held", (False, True), ids=("expired", "withdrawn-during-calendar-hold"))
+def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
+    from trading_ig_assistant.app.config import AppConfig
+    from trading_ig_assistant.app.projections.scanner_projection import empty_scanner_projection
+    from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
+    from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+    from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+    from trading_ig_assistant.persistence.repositories import TradeProposalRepository
+    from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+    from trading_ig_assistant.services.research_read_model_service import ResearchReadModelService
+    from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+    from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
+
+    app = _application()
+    clock = [NOW]
+    expires = NOW + timedelta(minutes=5)
+    conference = NOW + timedelta(minutes=20)
+    account_id = "GUI-V2-TEST-ACCOUNT"
+    database_path = tmp_path / "scanner-unsubmitted.sqlite"
+
+    def now():
+        return clock[0]
+
+    def journal(account=account_id, environment="demo"):
+        return ResearchReadModelService(SQLiteStore(database_path)).dashboard(
+            environment=environment, account_id=account, generated_at_utc=now(),
+        )
+
+    runtime = TradingRuntime(now_provider=now)
+    generation = runtime.generation_id
+    scanner = empty_scanner_projection(generation, now())
+    underlying = GOLD if held else CanonicalUnderlyingId.FRANCE_40
+    market = next(row for row in scanner.rows if row.underlying_id == underlying)
+    binding = (
+        IGProductMarketBinding(
+            market.reference_epic, GOLD, market.reference_epic, provenance=("test:binding",),
+        )
+        if held else _binding()
+    )
+    epic = binding.product_epic
+    signal_id = "breakout:gold:archive" if held else "breakout:france:archive"
+    controller = PaperSessionController(
+        runtime=runtime, database_path=database_path, now_provider=now,
+    )
+    window = MainWindowV2(
+        config=AppConfig(product_market_bindings=(binding,)),
+        facade=RuntimeUIFacade(runtime),
+        paper_session_controller=controller,
+    )
+    router = window.router
+    requests = []
+    router.scanner_draft_archival_requested.connect(requests.append)
+
+    def publish_prices():
+        product = _gold_product(epic, now()) if held else _product(received_at=now())
+        router.set_catalogue_snapshot(CatalogueVM(
+            generation_id=generation, query=None, rows=(product,),
+            availability=Availability.READY, generated_at_utc=now(), kind="inventory",
+        ))
+
+    try:
+        window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+        window.show()
+        router.set_market_context("DEMO", account_id)
+        router.open_page("watchlist")
+        watchlist = window.findChild(WatchlistPage)
+        assert watchlist is not None
+        monkeypatch.setattr(watchlist, "_now", now)
+        router.set_market_data_status(
+            rest_status="connected", stream_status="live", generation_id=generation,
+        )
+        publish_prices()
+        router.set_followed_product_epics((epic,))
+        context = (
+            _fomc_watch(now(), conference) if held else MarketWatchSnapshot(
+                False, False, False, (), (), sentiments=(_neutral_france(now()),),
+            )
+        )
+        router.set_market_watch_snapshot(context)
+        row = _scanner_candidate(market, now=now(), epic=epic, signal_id=signal_id)
+        router.set_scanner_snapshot(replace(scanner, rows=(row,)))
+        watchlist.technical_table.cellDoubleClicked.emit(0, 0)
+        QtTest.QTest.qWait(20)
+        assert journal().proposals == ()
+
+        clock[0] += timedelta(seconds=QUOTE_FRESHNESS_SECONDS + 1)
+        router.set_market_watch_snapshot(replace(
+            context, sentiments=(_neutral_france(now()),),
+        ) if not held else _fomc_watch(now(), conference))
+        QtTest.QTest.qWait(20)
+        assert journal().proposals == ()
+        assert len(watchlist.scanner_ticket_statuses) == 1
+
+        # Cross the original technical validity without new data or an operator action.
+        clock[0] = expires - timedelta(milliseconds=200)
+        publish_prices()
+        QtTest.QTest.qWait(20)
+        clock[0] = expires + timedelta(milliseconds=100)
+        QtTest.QTest.qWait(250)
+        if held:
+            assert journal().proposals == ()
+            assert len(watchlist.scanner_ticket_statuses) == 1
+            preparation = watchlist.paper_ticket_preparation
+            assert preparation.back_button.text() == "Écarter le ticket"
+            insert_transition = TradeProposalRepository._insert_proposal_transition
+
+            def unavailable_on_terminal(connection, transition):
+                if transition.to_state.value == "cancelled":
+                    raise OSError("test interrupted the write before the final transition")
+                insert_transition(connection, transition)
+
+            with monkeypatch.context() as retry:
+                retry.setattr(TradeProposalRepository, "_insert_proposal_transition",
+                              staticmethod(unavailable_on_terminal))
+                preparation.back_button.click()
+            assert journal().proposals == ()
+            assert len(watchlist.scanner_ticket_statuses) == 1
+            assert controller.session.orders() == ()
+            requests.clear()
+            preparation.back_button.click()
+            state, reason, filter_value = "cancelled", "SCANNER_TICKET_WITHDRAWN", "withdrawn"
+        else:
+            state, reason, filter_value = "expired", "SCANNER_TICKET_EXPIRED", "expired"
+
+        (request,) = requests
+        controller.archive_scanner_draft(request)
+        QtTest.QTest.qWait(20)
+        assert watchlist.scanner_ticket_statuses == ()
+        assert controller.session.orders() == () and controller.session.position_snapshots() == ()
+
+        reopened = journal()
+        (proposal,) = reopened.proposals
+        assert proposal.state == state and proposal.reason_codes == (reason,)
+        assert proposal.instrument_id == epic and proposal.scanner_unsubmitted
+        assert proposal.created_at_utc == NOW and proposal.expires_at_utc == expires
+        assert proposal.updated_at_utc == now()
+        audit = proposal.scanner_review_audit
+        assert audit is not None and audit.initial_signal_id == audit.final_signal_id == signal_id
+        assert audit.steps[0].state == ("waiting" if held else "ready")
+        assert audit.steps[0].hold_until_utc == (
+            conference + timedelta(minutes=15) if held else None
+        )
+        assert (audit.steps[0].risk_audit is None) == held
+        assert reopened.positions == ()
+        assert {decision.decision for decision in reopened.decisions} == {"detected", state}
+        assert all(not row.order_id and not row.position_id for row in reopened.decisions)
+        assert journal(account="DIFFERENT-TEST-ACCOUNT").proposals == ()
+        assert journal(environment="live").proposals == ()
+
+        router.set_research_dashboard_snapshot(reopened)
+        router.open_page("dashboard")
+        dashboard = window.findChild(DashboardPage)
+        assert dashboard is not None
+        panel = dashboard.simulation_monitoring
+        dashboard.tabs.setCurrentWidget(panel)
+        panel.status_filter.setCurrentIndex(panel.status_filter.findData(filter_value))
+        assert panel.proposal_table.model().rowCount() == 1
+        detail = panel.detail_text.toPlainText()
+        assert "Évaluations du ticket non soumis" in detail
+        assert "Dernier signal examiné" in detail
+        assert "Signal confirmé" not in detail
     finally:
         window.close()
         app.processEvents()

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 SCANNER_PROPOSAL_ORIGIN = "proposal-origin:scanner-v1"
+UNSUBMITTED_SCANNER_PROPOSAL = "proposal-origin:unsubmitted-scanner-v1"
 
 
 class ProposalState(StrEnum):

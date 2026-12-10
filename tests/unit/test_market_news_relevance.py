@@ -3,8 +3,10 @@ from decimal import Decimal
 
 from trading_ig_assistant.adapters.eurostat_gdp import EUROSTAT_FR_GDP_REFERENCE
 from trading_ig_assistant.adapters.official_market_watch import (
+    COUNCIL_NEWS_URL,
     EUROSTAT_EURO_INDICATORS_URL,
     INSEE_CONJONCTURE_URL,
+    WHITE_HOUSE_ACTIONS_URL,
     official_market_watch_sources,
 )
 from trading_ig_assistant.adapters.official_rss_news import FetchedDocument
@@ -145,3 +147,46 @@ def test_public_records_have_true_dates_and_only_enter_compatible_windows(tmp_pa
     assert week.background is not None
     assert week.background.item.gdp_release == gdp.gdp_release
     assert week.background.contribution == -10
+
+
+def test_official_policy_keeps_generic_news_visible_without_associating_it_to_indices(tmp_path):
+    actions = "https://www.whitehouse.gov/presidential-actions/2026/12/"
+    date = "<pubDate>Wed, 09 Dec 2026 10:02:00 GMT</pubDate>"
+    updated = "<atom:updated>2026-12-09T10:07:00Z</atom:updated>"
+    rss = '<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
+    end = "</channel></rss>"
+    documents = {
+        COUNCIL_NEWS_URL: (
+            rss + f"<item><title>Council adopts customs duties</title>"
+            f"<link>{_COUNCIL_PREFIX}trade/</link>{date}{updated}</item>" + end
+        ),
+        WHITE_HOUSE_ACTIONS_URL: (
+            rss + f"<item><title>Semiconductor export controls</title>"
+            f"<link>{actions}export-controls/</link>{date}</item>"
+            f"<item><title>National family month</title>"
+            f"<link>{actions}family-month/</link>{date}</item>" + end
+        ),
+    }
+
+    def fetch(url, _timeout, _max_bytes, _agent):
+        return FetchedDocument(documents[url].encode("utf-8"), url, "application/rss+xml")
+
+    sources = tuple(
+        source for source in official_market_watch_sources(fetcher=fetch)
+        if source.source_id in {"council-eu-press-rss", "white-house-presidential-actions"}
+    )
+    store = SQLiteStore(tmp_path / "policy.sqlite")
+    store.initialize()
+    service = MarketWatchService(sources, JournalEventRepository(store), now=lambda: _SCREEN_TIME)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+
+    snapshot = service.snapshot(running=True, busy=False, discovery_enabled=False)
+    by_title = {item.title: item for item in snapshot.events}
+    council = by_title["Council adopts customs duties"]
+    assert council.published_at_utc == datetime(2026, 12, 9, 10, 2, tzinfo=UTC)
+    assert council.updated_at_utc == datetime(2026, 12, 9, 10, 7, tzinfo=UTC)
+    assert council.markets == (_FRANCE, _GERMANY)
+    tech = by_title["Semiconductor export controls"]
+    assert tech.markets == (CanonicalUnderlyingId.US_TECH_100,)
+    assert market_news_relevance_rank(CanonicalUnderlyingId.US_TECH_100, tech) > 0
+    assert by_title["National family month"].markets == ()

@@ -91,6 +91,33 @@ def test_sentiment_sees_neither_future_receipt_nor_expired_publication():
 
 
 @pytest.mark.parametrize(
+    ("action", "points", "reason"),
+    [
+        ("raise", -35, "fed_rate_hike"),
+        ("lower", 35, "fed_rate_cut"),
+        ("maintain", None, "fed_rate_hold"),
+    ],
+)
+def test_verified_federal_reserve_decision_drives_gold_only_after_receipt(action, points, reason):
+    item = WatchItem(
+        "fed-primary", "Federal Reserve issues FOMC statement", "Federal Reserve",
+        "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261208a.htm",
+        ContextCategory.CENTRAL_BANK, NOW, published_at_utc=NOW,
+        tags=(f"fed-rate-action:{action}",), markets=(GOLD, TECH),
+    )
+    assert _score(GOLD, item, at=NOW - timedelta(seconds=1)).evidence == ()
+    current = _score(GOLD, item)
+    assert current.score == points
+    assert current.evidence[0].reason_code == reason
+    assert _score(TECH, item).score is None
+    assert _score(GOLD, replace(item, verification="original_link")).score is None
+    assert _score(GOLD, replace(item, tags=())).score is None
+    upgraded = replace(item, evidence_received_at_utc=NOW + timedelta(seconds=5))
+    assert _score(GOLD, upgraded).evidence == ()
+    assert _score(GOLD, item, at=NOW + timedelta(hours=6)).score is None
+
+
+@pytest.mark.parametrize(
     ("item", "reason"),
     [
         (_oil(verification="original_link"), "unverified_source"),
@@ -251,7 +278,7 @@ def test_france_gdp_has_separate_bounded_background_points(change, expected):
     assert intraday.background.reason_code == "fr_gdp_background"
     assert intraday.background.item is item
     assert day.background == intraday.background
-    assert intraday.policy_version == "sentiment-watch-v3"
+    assert intraday.policy_version == "sentiment-watch-v4"
     assert intraday.bias is DirectionalBias.UNKNOWN
     assert intraday.score is None
     assert intraday.evidence == ()

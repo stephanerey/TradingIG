@@ -77,6 +77,7 @@ def test_watch_keeps_observed_receipt_and_prefers_official_duplicate(tmp_path):
     event = snapshot.events[0]
     assert event.title == "Communiqué officiel"
     assert event.observed_at_utc == NOW
+    assert event.evidence_received_at_utc == NOW + timedelta(seconds=2)
     assert event.published_at_utc == NOW - timedelta(minutes=5)
     assert event.source_url == "https://example.test/announcement"
     assert event.markets == (CanonicalUnderlyingId.US_TECH_100, CanonicalUnderlyingId.SPOT_GOLD)
@@ -84,6 +85,19 @@ def test_watch_keeps_observed_receipt_and_prefers_official_duplicate(tmp_path):
     assert snapshot.sources[1].last_success_at_utc == NOW + timedelta(seconds=2)
     assert not service.due(discovery_enabled=True)
     assert len(journal.list_events()) == 4
+
+
+def test_watch_reports_old_public_sources_as_stale_while_paused(tmp_path):
+    clock = [NOW]
+    source = WatchSource("public", "Source", "official", 180, lambda _: WatchResult(()))
+    service = MarketWatchService((source,), _journal(tmp_path), now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    assert _snapshot(service).sources[0].status == "available"
+
+    clock[0] += timedelta(seconds=361)
+    snapshot = service.snapshot(running=False, busy=False, discovery_enabled=False)
+    assert snapshot.sources[0].status == "stale"
+    assert snapshot.sources[0].last_success_at_utc == NOW
 
 
 def test_watch_reloads_last_attempt_and_measures_gap_after_failure(tmp_path):

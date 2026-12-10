@@ -24,6 +24,7 @@ from trading_ig_assistant.domain.market_history import (
 from trading_ig_assistant.domain.proposal_close_audit import read_proposal_close_audit
 from trading_ig_assistant.domain.proposal_lifecycle import (
     SCANNER_PROPOSAL_ORIGIN,
+    UNSUBMITTED_SCANNER_PROPOSAL,
     ProposalCorrelationRecord,
     ProposalCorrelationType,
     ProposalState,
@@ -135,10 +136,16 @@ def project_research_dashboard(
             continue
         latest = history[-1]
         scanner_origin = SCANNER_PROPOSAL_ORIGIN in proposal.provenance
+        scanner_unsubmitted = (
+            scanner_origin
+            and UNSUBMITTED_SCANNER_PROPOSAL in proposal.provenance
+            and latest.to_state in {ProposalState.CANCELLED, ProposalState.EXPIRED}
+        )
         review = read_scanner_review_audit(proposal.provenance) if scanner_origin else None
+        timeline_limit = latest.occurred_at_utc if scanner_unsubmitted else proposal.created_at_utc
         if review is not None and (
             review.final_signal_id != proposal.signal_id
-            or any(step.at_utc > proposal.created_at_utc for step in review.steps)
+            or any(step.at_utc > timeline_limit for step in review.steps)
         ):
             review = None
         proposal_rows.append(
@@ -154,6 +161,7 @@ def project_research_dashboard(
                 signal_id=proposal.signal_id,
                 scanner_origin=scanner_origin,
                 scanner_review_audit=review,
+                scanner_unsubmitted=scanner_unsubmitted,
             )
         )
     for proposal_id, records in correlations.items():

@@ -25,6 +25,7 @@ from trading_ig_assistant.services.market_sentiment_economics_service import (
     PortfolioReplayCapResult,
     PortfolioReplayLeg,
     ReplayEconomicsAssumptions,
+    ReplayEconomicsVariant,
     compare_portfolio_position_caps,
 )
 from trading_ig_assistant.services.market_sentiment_replay_service import (
@@ -67,7 +68,12 @@ class _OneProposal:
         )
 
 
-def run_capacity_example() -> tuple[PortfolioReplayCapResult, ...]:
+def run_capacity_example(
+    *,
+    assumptions: ReplayEconomicsAssumptions | None = None,
+    currency: str = "EUR",
+    variant: ReplayEconomicsVariant = ReplayEconomicsVariant.TECHNICAL_ONLY,
+) -> tuple[PortfolioReplayCapResult, ...]:
     legs = []
     for market, exit_bar, target in _CASES:
         candles = tuple(
@@ -103,7 +109,7 @@ def run_capacity_example() -> tuple[PortfolioReplayCapResult, ...]:
             rules_version="1",
             code_revision="fiction-capacity-v1",
             management_mode="capacity-example",
-            currency="EUR",
+            currency=currency,
             fill_model_version=REPLAY_OHLC_FILL_MODEL_VERSION,
             price_precision=ReplayPricePrecision.OHLC_APPROXIMATION,
         )
@@ -112,14 +118,16 @@ def run_capacity_example() -> tuple[PortfolioReplayCapResult, ...]:
         )
         legs.append(PortfolioReplayLeg(comparison, dataset))
 
-    assumptions = ReplayEconomicsAssumptions(
+    assumptions = assumptions or ReplayEconomicsAssumptions(
         initial_equity=Decimal("10000"),
         cash_per_point=Decimal("1"),
         spread_points=Decimal("0.20"),
         fee_per_unit_per_side=Decimal("0.05"),
         slippage_points_per_side=Decimal("0.10"),
     )
-    return compare_portfolio_position_caps(tuple(legs), assumptions, sentiment_at=_context)
+    return compare_portfolio_position_caps(
+        tuple(legs), assumptions, sentiment_at=_context, variant=variant
+    )
 
 
 def _context(market: CanonicalUnderlyingId, as_of_utc: datetime) -> MarketSentiment:

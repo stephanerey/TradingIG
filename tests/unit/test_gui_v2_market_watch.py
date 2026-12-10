@@ -37,6 +37,11 @@ class FakeWatchController(QtCore.QObject):
         self.snapshot = replace(self.snapshot, discovery_enabled=enabled)
         self.publish_current()
 
+    def set_auto_start_public(self, enabled: bool) -> None:
+        self.calls.append(("auto_start", enabled))
+        self.snapshot = replace(self.snapshot, auto_start_public=enabled, running=enabled)
+        self.publish_current()
+
     def refresh(self) -> None:
         self.calls.append(("refresh", None))
         self.snapshot = replace(self.snapshot, busy=True)
@@ -49,6 +54,7 @@ def _events() -> tuple[WatchItem, ...]:
             "fed-statement", "Nouveau communiqué de politique monétaire", "Federal Reserve",
             "https://www.federalreserve.gov/newsevents.htm", ContextCategory.CENTRAL_BANK, NOW,
             published_at_utc=NOW - timedelta(minutes=3),
+            evidence_received_at_utc=NOW + timedelta(minutes=1),
             markets=(
                 CanonicalUnderlyingId.US_TECH_100,
                 CanonicalUnderlyingId.FRANCE_40,
@@ -112,8 +118,11 @@ def test_world_watch_tab_distinguishes_publication_receipt_and_scheduled_times()
     assert panel.events_table.item(0, 2).text() == "US Tech 100, France 40 +1"
     assert panel.events_table.item(0, 2).toolTip() == "US Tech 100\nFrance 40\nOr Spot"
     assert panel.events_table.item(0, 3).text() == "Publié · 2026-12-08 15:57"
-    assert panel.events_table.item(0, 4).text() == "2026-12-08 16:00"
-    assert panel.events_table.item(0, 5).text() == "3 min"
+    assert panel.events_table.item(0, 4).text() == "2026-12-08 16:01"
+    receipt = panel.events_table.item(0, 4).toolTip()
+    assert "Réception de cette version · 2026-12-08 16:01:00 UTC" in receipt
+    assert "Première réception · 2026-12-08 16:00:00 UTC" in receipt
+    assert panel.events_table.item(0, 5).text() == "4 min"
     assert panel.events_table.item(1, 3).text() == "Échéance · 2026-12-09 19:00"
     assert panel.events_table.item(1, 5).text() == "—"
     assert panel.events_table.item(2, 3).text() == "Mis à jour · 2026-12-08 15:58"
@@ -156,15 +165,23 @@ def test_world_watch_shows_coverage_and_can_pause_during_collection() -> None:
     assert "INTERNAL_PROVIDER_DETAIL" not in panel.sources_table.item(2, 1).toolTip()
 
     assert not panel.discovery_checkbox.isChecked()
+    assert not panel.auto_start_checkbox.isChecked()
     panel.discovery_checkbox.click()
-    panel.run_button.click()
-    panel.refresh_button.click()
-    assert "Collecte en cours" in panel.summary.text()
+    panel.auto_start_checkbox.click()
+    assert panel.auto_start_checkbox.isChecked()
+    assert panel.refresh_button.isHidden()
     assert not panel.refresh_button.isEnabled()
+    controller.snapshot = replace(controller.snapshot, busy=True)
+    controller.publish_current()
+    assert "Collecte en cours" in panel.summary.text()
     assert panel.run_button.isEnabled()
     panel.run_button.click()
+    controller.snapshot = replace(controller.snapshot, busy=False)
+    controller.publish_current()
+    assert not panel.refresh_button.isHidden()
+    panel.refresh_button.click()
     assert controller.calls == [
-        ("tavily", True), ("running", True), ("refresh", None), ("running", False),
+        ("tavily", True), ("auto_start", True), ("running", False), ("refresh", None),
     ]
 
     language.set_locale("en_US")

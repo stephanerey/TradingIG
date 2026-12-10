@@ -18,10 +18,17 @@ from trading_ig_assistant.adapters.official_market_watch import (
     _SameSourceRedirect,
     official_market_watch_sources,
 )
-from trading_ig_assistant.adapters.official_rss_news import FetchedDocument, RssFetcher
+from trading_ig_assistant.adapters.official_rss_news import (
+    FED_MONETARY_RSS_URL,
+    FetchedDocument,
+    RssFetcher,
+)
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_watch import WatchSource
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.market_watch_service import MarketWatchService
 
 NOW = datetime(2026, 12, 8, 17, tzinfo=UTC)
 DECEMBER_FED = "https://www.federalreserve.gov/newsevents/2026-december.htm"
@@ -74,16 +81,19 @@ def _fed_row(time: str, title: str, day: str) -> str:
 
 def test_official_market_watch_registers_public_independent_source_intervals() -> None:
     sources = official_market_watch_sources()
+    priority = {
+        "insee-conjoncture-rss", "eurostat-euro-indicators-atom", "federal-reserve-monetary-rss",
+        "ecb-press-rss", "eia-today-in-energy",
+    }
 
     assert len({source.source_id for source in sources}) == len(sources) == 14
     assert sum(source.kind == "official" for source in sources) == 10
     assert sum(source.kind == "calendar" for source in sources) == 4
     assert all(not source.uses_credits for source in sources)
-    assert all(
-        source.interval_seconds == (3600 if source.source_id == "eurostat-fr-gdp" else 300)
-        for source in sources
-        if source.kind == "official"
-    )
+    assert {source.source_id for source in sources if source.interval_seconds == 180} == priority
+    official = {row.source_id: row.interval_seconds for row in sources if row.kind == "official"}
+    assert official["eurostat-fr-gdp"] == 3600
+    assert set(official.values()) == {180, 300, 3600}
     assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
 
 
@@ -177,6 +187,93 @@ def test_eurostat_atom_rejects_untrusted_time_or_link(times: str, host: str) -> 
     )
     with pytest.raises(ValueError):
         source.poll(NOW)
+
+
+def test_eurostat_keeps_valid_publication_if_another_entry_is_malformed() -> None:
+    good = _indicator_atom(times="<published>2026-12-07T10:00:00Z</published>")
+    bad = _indicator_atom(times="<updated>invalid</updated>")
+    body = good.removesuffix("</feed>") + "<entry>" + bad.split("<entry>")[1]
+    source = _source(
+        "eurostat-euro-indicators-atom",
+        _document(EUROSTAT_EURO_INDICATORS_URL, "application/atom+xml", body),
+    )
+
+    result = source.poll(NOW)
+    assert result.status == "partial" and result.detail == "invalid_feed_entries"
+    assert len(result.items) == 1 and result.items[0].published_at_utc is not None
+
+
+def test_fed_statement_retries_partial_then_attests_only_the_primary_decision(tmp_path) -> None:
+    official = "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261208a.htm"
+    body = _rss(
+        "<item><title>Federal Reserve issues FOMC statement</title>"
+        f"<link>{official}</link><pubDate>Tue, 08 Dec 2026 16:00:00 GMT</pubDate></item>"
+        "<item><title>Untrusted feed entry</title><link>https://invalid.example/fed</link>"
+        "<pubDate>Tue, 08 Dec 2026 16:00:00 GMT</pubDate></item>"
+    )
+    article_requests: list[str] = []
+
+    def fetch(url: str, _timeout: float, max_bytes: int, _agent: str) -> FetchedDocument:
+        if url == FED_MONETARY_RSS_URL:
+            return FetchedDocument(body.encode(), url, "application/rss+xml")
+        assert url == official and max_bytes == 500_000
+        article_requests.append(url)
+        if len(article_requests) == 1:
+            raise OSError("temporary offline-fixture failure")
+        article = (
+            b"<p>Some participants discussed a possible cut.</p>"
+            b"<p>In support of its goals, the Committee decided to "
+            b"<strong>raise</strong> the target range for the federal funds rate.</p>"
+        )
+        return FetchedDocument(article, url, "text/html")
+
+    source = _source("federal-reserve-monetary-rss", fetch)
+    first = source.poll(NOW)
+    assert first.status == "partial" and first.detail == "fed_statement_unreachable"
+    (initial,) = first.items
+    assert "fed-rate-action:raise" not in initial.tags
+    source.poll(NOW + timedelta(minutes=3))
+    assert len(article_requests) == 1
+    verified = source.poll(NOW + timedelta(minutes=15))
+    assert verified.status == "partial" and verified.detail == "invalid_feed_entries"
+    (latest,) = verified.items
+    assert latest.item_id == initial.item_id and "fed-rate-action:raise" in latest.tags
+    assert latest.published_at_utc == NOW - timedelta(hours=1)
+    assert "Some participants" not in repr(latest)
+    assert source.poll(NOW + timedelta(minutes=18)).items[0].tags == latest.tags
+    assert len(article_requests) == 2
+
+    store = SQLiteStore(tmp_path / "fed-receipts.sqlite")
+    store.initialize()
+    clock = [NOW]
+    article_requests.clear()
+    service = MarketWatchService(
+        (_source("federal-reserve-monetary-rss", fetch),),
+        JournalEventRepository(store),
+        now=lambda: clock[0],
+    )
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    clock[0] += timedelta(minutes=15)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    watch = service.snapshot(running=True, busy=False, discovery_enabled=False)
+    (event,) = watch.events
+    assert event.observed_at_utc == NOW
+    assert event.evidence_received_at_utc == clock[0]
+    history = service.prepare_replay_history(starts_at_utc=NOW, ends_at_utc=clock[0])
+    assert history.score(CanonicalUnderlyingId.SPOT_GOLD, NOW).score is None
+    assert history.score(CanonicalUnderlyingId.SPOT_GOLD, clock[0]).score == -28
+
+    article_requests.clear()
+    clock[0] += timedelta(minutes=4)
+    restarted = MarketWatchService(
+        (_source("federal-reserve-monetary-rss", fetch),),
+        JournalEventRepository(store),
+        now=lambda: clock[0],
+    )
+    restarted.collect(discovery_enabled=False, cancelled=lambda: False)
+    during_outage = restarted.snapshot(running=True, busy=False, discovery_enabled=False)
+    assert during_outage.sources[0].detail == "fed_statement_unreachable"
+    assert during_outage.events == watch.events
 
 
 def test_bank_of_england_rss_keeps_exact_time_and_official_link() -> None:

@@ -69,6 +69,15 @@ class OfficialRssNewsProvider:
         return self._config.provider_id
 
     def fetch_news(self, *, as_of_utc: datetime) -> tuple[NewsItem, ...]:
+        return self._retrieve(as_of_utc, allow_partial=False)[0]
+
+    def fetch_watch_news(self, *, as_of_utc: datetime) -> tuple[tuple[NewsItem, ...], bool]:
+        """Keep sound rows in the watch and report when some entries were rejected."""
+        return self._retrieve(as_of_utc, allow_partial=True)
+
+    def _retrieve(
+        self, as_of_utc: datetime, *, allow_partial: bool
+    ) -> tuple[tuple[NewsItem, ...], bool]:
         _require_utc(as_of_utc)
         try:
             document = self._fetcher(
@@ -77,7 +86,7 @@ class OfficialRssNewsProvider:
                 self._config.max_payload_bytes,
                 "TradingIG-context/0.1",
             )
-            return self._parse_document(document, as_of_utc)
+            return self._parse_document(document, as_of_utc, allow_partial=allow_partial)
         except OfficialRssError:
             raise
         except Exception as exc:
@@ -87,7 +96,9 @@ class OfficialRssNewsProvider:
         self,
         document: FetchedDocument,
         as_of_utc: datetime,
-    ) -> tuple[NewsItem, ...]:
+        *,
+        allow_partial: bool,
+    ) -> tuple[tuple[NewsItem, ...], bool]:
         _require_allowed_https_url(
             document.final_url,
             self._config.allowed_hosts,
@@ -113,43 +124,46 @@ class OfficialRssNewsProvider:
 
         items: list[NewsItem] = []
         seen_ids: set[str] = set()
+        rejected = False
         for node in (child for child in channel if _local_name(child.tag) == "item"):
-            title = _required_child_text(node, "title")
-            link = _required_child_text(node, "link")
-            guid = _child_text(node, "guid") or link
-            published = _parse_rfc2822(_required_child_text(node, "pubDate"))
-            if published > as_of_utc:
-                raise OfficialRssError("official RSS item is future-dated")
-            _require_allowed_https_url(
-                link,
-                self._config.allowed_hosts,
-                "RSS item",
-                runtime=True,
-            )
-            item_id = sha256(
-                f"{self.provider_id}\0{guid}\0{published.isoformat()}".encode()
-            ).hexdigest()
-            if item_id in seen_ids:
-                raise OfficialRssError("official RSS response contains duplicate items")
-            seen_ids.add(item_id)
-            items.append(
-                NewsItem(
-                    schema_version=1,
-                    item_id=item_id,
-                    headline=title,
-                    summary=None,
-                    category=self._config.category,
-                    importance=ContextImportance.UNKNOWN,
-                    published_at_utc=published,
-                    observed_at_utc=as_of_utc,
-                    source=self._config.source_name,
-                    source_url=link,
-                    usage_rights=SourceUsageRights.METADATA_ONLY,
-                    tags=(self.provider_id, "rss", self._config.category.value),
-                )
-            )
+            try:
+                item = self._parse_item(node, as_of_utc)
+                if item.item_id in seen_ids:
+                    raise OfficialRssError("official RSS response contains duplicate items")
+            except (OfficialRssError, ValueError):
+                if not allow_partial:
+                    raise
+                rejected = True
+                continue
+            seen_ids.add(item.item_id)
+            items.append(item)
+        if rejected and not items:
+            raise OfficialRssError("official RSS contains no valid items")
         items.sort(key=lambda item: (item.published_at_utc, item.item_id), reverse=True)
-        return tuple(items[: self._config.max_items])
+        return tuple(items[: self._config.max_items]), rejected
+
+    def _parse_item(self, node: ElementTree.Element, as_of_utc: datetime) -> NewsItem:
+        title = _required_child_text(node, "title")
+        link = _required_child_text(node, "link")
+        guid = _child_text(node, "guid") or link
+        published = _parse_rfc2822(_required_child_text(node, "pubDate"))
+        if published > as_of_utc:
+            raise OfficialRssError("official RSS item is future-dated")
+        _require_allowed_https_url(link, self._config.allowed_hosts, "RSS item", runtime=True)
+        return NewsItem(
+            schema_version=1,
+            item_id=sha256(f"{self.provider_id}\0{guid}\0{published.isoformat()}".encode()).hexdigest(),
+            headline=title,
+            summary=None,
+            category=self._config.category,
+            importance=ContextImportance.UNKNOWN,
+            published_at_utc=published,
+            observed_at_utc=as_of_utc,
+            source=self._config.source_name,
+            source_url=link,
+            usage_rights=SourceUsageRights.METADATA_ONLY,
+            tags=(self.provider_id, "rss", self._config.category.value),
+        )
 
 
 def federal_reserve_monetary_news_provider(
@@ -222,9 +236,18 @@ def _require_allowed_https_url(
     *,
     runtime: bool = False,
 ) -> None:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() != "https" or host not in {item.lower() for item in allowed_hosts}:
+    try:
+        parsed = urlparse(url)
+        allowed = (
+            parsed.scheme.lower() == "https"
+            and (parsed.hostname or "").lower() in {item.lower() for item in allowed_hosts}
+            and parsed.port in (None, 443)
+            and parsed.username is None and parsed.password is None
+            and not any(character.isspace() or ord(character) < 32 for character in url)
+        )
+    except ValueError:
+        allowed = False
+    if not allowed:
         message = f"{label} URL must use HTTPS on an allowed host"
         if runtime:
             raise OfficialRssError(message)

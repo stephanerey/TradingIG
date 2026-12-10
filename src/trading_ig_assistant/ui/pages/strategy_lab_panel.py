@@ -1,0 +1,601 @@
+"""Local, explicitly launched Strategy Lab controls and replay results."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from PyQt5 import QtCore, QtWidgets
+
+from trading_ig_assistant.app.projections.research_diagnostics import MarketSeriesHealthVM
+from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
+from trading_ig_assistant.domain.market_data import ChartPriceBasis
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.replay import ReplayMode
+from trading_ig_assistant.persistence.repositories import MarketCandleScope
+from trading_ig_assistant.services.market_news_analysis import DEFAULT_MARKET_NEWS_MODEL
+from trading_ig_assistant.services.market_sentiment_economics_service import (
+    PortfolioReplayCapResult,
+    ReplayEconomicsAssumptions,
+    ReplayEconomicsStatus,
+)
+from trading_ig_assistant.services.market_sentiment_replay_service import (
+    MAX_SENTIMENT_REPLAY_CANDLES,
+)
+from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortemVariant
+from trading_ig_assistant.services.strategy_lab_runner import (
+    StrategyLabArchiveSelection,
+    StrategyLabExperimentResult,
+    StrategyLabRunRequest,
+    StrategyLabRunResult,
+    export_strategy_lab_postmortem,
+)
+from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.utils.money import format_money
+
+_REFERENCES = dict(INITIAL_IG_REFERENCE_EPICS)
+_MODES = ("fixture", "archive", "capacity_fixture", "capacity_archive")
+_STRATEGIES = ("trend_follow", "breakout", "pullback")
+_PROFILES = ("standard", "prudent", "reactif", "comparison")
+_RESULT_COLUMNS = ("profile", "variant", "sample", "entries", "closed", "pnl", "drawdown")
+_CAPACITY_COLUMNS = ("max", "variant", "markets", "entries", "closed", "pnl", "drawdown")
+_REPLAY_MODES = (
+    ("point_in_time", ReplayMode.POINT_IN_TIME_REPLAY),
+    ("ex_post", ReplayMode.EX_POST_DISCOVERY),
+)
+_DATASET_ERRORS = frozenset({
+    "EMPTY_DATASET", "DATASET_LIMIT_EXCEEDED", "INSUFFICIENT_WARMUP", "DATASET_GAP",
+    "INVALID_RECEIPT",
+})
+_EXPLANATIONS = {
+    "BRACKET_BREACHED_AT_OPEN": "lab.reason.levels",
+    "CALENDAR_COVERAGE_UNKNOWN": "monitor.scanner.context.reason.calendar_coverage_unknown",
+    "CALENDAR_HOLD": "monitor.tickets.calendar_hold",
+    "NEWS_CONTRADICTORY": "monitor.scanner.context.reason.news_contradictory",
+    "NEWS_EVIDENCE_UNKNOWN": "monitor.scanner.context.reason.news_evidence_unknown",
+    "NEWS_OPPOSES_TECHNICAL": "monitor.scanner.context.reason.news_opposes_technical",
+    "NO_LATER_OPEN_IN_SAMPLE": "lab.reason.sample_end",
+    "OPEN_OUTSIDE_ENTRY_ZONE": "lab.reason.entry_zone",
+    "POSITION_ALREADY_OPEN": "lab.reason.open_position",
+    "PRIOR_EXIT_NOT_YET_OBSERVED": "lab.reason.exit_unknown",
+    "SIGNAL_EXPIRED_BEFORE_OPEN": "lab.reason.signal_expired",
+    "TECHNICAL_WAIT": "lab.reason.technical_wait",
+    "UNOBSERVED_ENTRY_GAP": "lab.reason.price_gap",
+}
+
+
+class StrategyLabPanel(QtWidgets.QWidget):
+    def __init__(self, language: LanguageManager, controller: StrategyLabController) -> None:
+        super().__init__()
+        self._language = language
+        self._controller = controller
+        self._account_refs: dict[str, str] = {}
+        self._selected_run_account: tuple[str, str] | None = None
+        self._research_result: StrategyLabRunResult | None = None
+        self._capacity_result: tuple[PortfolioReplayCapResult, ...] = ()
+        self._result_rows: list[
+            tuple[StrategyLabExperimentResult, int, ReplayPostmortemVariant]
+        ] = []
+        self._suggested_dates = False
+        self._busy = False
+        self._status_key = "idle"
+        self._progress_counts = (0, 0)
+        self._field_labels: dict[str, QtWidgets.QLabel] = {}
+
+        self.mode = QtWidgets.QComboBox()
+        self.mode.setObjectName("strategyLabSource")
+        self.strategy = QtWidgets.QComboBox()
+        self.profile = QtWidgets.QComboBox()
+        self.replay_mode = QtWidgets.QComboBox()
+        self.environment = QtWidgets.QComboBox()
+        for value in ("demo", "live"):
+            self.environment.addItem(value.upper(), value)
+        self.market = QtWidgets.QComboBox()
+        self.market_second = QtWidgets.QComboBox()
+        self.market_third = QtWidgets.QComboBox()
+        self.price_basis = QtWidgets.QComboBox()
+        for basis in ChartPriceBasis:
+            self.price_basis.addItem(basis.value.upper(), basis)
+        self.price_basis.setCurrentIndex(self.price_basis.findData(ChartPriceBasis.MID))
+        end = datetime.now(UTC).replace(second=0, microsecond=0)
+        self.start_at = _date_edit(end - timedelta(hours=4))
+        self.end_at = _date_edit(end)
+        self.currency = QtWidgets.QLineEdit("EUR")
+        self.currency.setMaxLength(3)
+        self.currency.setMaximumWidth(76)
+        self.equity = _spin(10000, 0.01, 100000000, 2)
+        self.cash_point = _spin(1, 0.01, 100000, 2)
+        self.spread = _spin(0.02, 0, 100000, 4)
+        self.fee = _spin(0.01, 0, 100000, 2)
+        self.slippage = _spin(0.01, 0, 100000, 4)
+        self.walk_forward = QtWidgets.QCheckBox()
+        self.run_button = QtWidgets.QPushButton()
+        self.run_button.setObjectName("strategyLabRun")
+        self.cancel_button = QtWidgets.QPushButton()
+        self.export_button = QtWidgets.QPushButton()
+        self.ai_button = QtWidgets.QPushButton()
+        self.status = QtWidgets.QLabel()
+        self.status.setObjectName("strategyLabStatus")
+        self.status.setWordWrap(True)
+        self.result_table = QtWidgets.QTableWidget(0, len(_RESULT_COLUMNS))
+        self.result_table.setObjectName("strategyLabResults")
+        self.result_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.result_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.result_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        header = self.result_table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        self.result_table.verticalHeader().hide()
+        self.result_table.setMinimumHeight(98)
+        self.detail = QtWidgets.QLabel()
+        self.detail.setObjectName("strategyLabDetails")
+        self.detail.setTextFormat(QtCore.Qt.PlainText)
+        self.detail.setWordWrap(True)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._form = QtWidgets.QWidget()
+        fields = QtWidgets.QGridLayout(self._form)
+        fields.setContentsMargins(0, 0, 0, 0)
+        rows = (
+            (("source", self.mode), ("strategy", self.strategy), ("profile", self.profile)),
+            (
+                ("environment", self.environment), ("market", self.market),
+                ("basis", self.price_basis),
+            ),
+            (("start", self.start_at), ("end", self.end_at), ("currency", self.currency)),
+            (("second", self.market_second), ("third", self.market_third)),
+            (("equity", self.equity), ("cash_point", self.cash_point), ("spread", self.spread)),
+            (("fee", self.fee), ("slippage", self.slippage), ("mode", self.replay_mode)),
+        )
+        for row, entries in enumerate(rows):
+            for position, (key, field) in enumerate(entries):
+                label = QtWidgets.QLabel()
+                label.setBuddy(field)
+                self._field_labels[key] = label
+                fields.addWidget(label, row, 2 * position)
+                fields.addWidget(field, row, 2 * position + 1)
+        for column in (1, 3, 5):
+            fields.setColumnStretch(column, 1)
+        layout.addWidget(self._form)
+        controls = QtWidgets.QHBoxLayout()
+        controls.addWidget(self.walk_forward)
+        controls.addStretch(1)
+        for button in (self.run_button, self.cancel_button, self.export_button, self.ai_button):
+            controls.addWidget(button)
+        layout.addLayout(controls)
+        layout.addWidget(self.status)
+        layout.addWidget(self.result_table, stretch=1)
+        layout.addWidget(self.detail)
+
+        self.mode.currentIndexChanged.connect(self._sync_controls)
+        self.replay_mode.currentIndexChanged.connect(self._sync_controls)
+        self.run_button.clicked.connect(self._run)
+        self.cancel_button.clicked.connect(controller.cancel)
+        self.export_button.clicked.connect(self._export)
+        self.ai_button.clicked.connect(self._request_ai)
+        self.result_table.currentCellChanged.connect(self._show_detail)
+        controller.busy_changed.connect(self._set_busy)
+        controller.progress.connect(self._set_progress)
+        controller.completed.connect(self._show_result)
+        controller.capacity_completed.connect(self._show_capacity)
+        controller.failed.connect(self._show_error)
+        controller.cancelled.connect(self._show_cancelled)
+        self.retranslate_ui()
+
+    def set_account_refs(self, account_refs: dict[str, str], current_environment: str) -> None:
+        self._account_refs = account_refs
+        if not self._scope_is_current():
+            self._controller.cancel()
+            self._research_result = None
+            self._capacity_result = ()
+            self._render_results()
+            self._set_status("account_changed")
+        if not self._busy:
+            index = self.environment.findData(current_environment.lower())
+            if index >= 0:
+                self.environment.setCurrentIndex(index)
+
+    def _scope_is_current(self) -> bool:
+        if self._selected_run_account is None:
+            return True
+        environment, account_ref = self._selected_run_account
+        return self._account_refs.get(environment) == account_ref
+
+    def suggest_dates(self, series: Sequence[MarketSeriesHealthVM]) -> None:
+        if self._suggested_dates or self._busy:
+            return
+        candidates = tuple(
+            row for row in series
+            if row.source_epic in _REFERENCES.values() and row.timeframe == "60s"
+            and row.candle_count >= 24
+            and row.first_candle_at_utc is not None and row.last_candle_at_utc is not None
+        )
+        if not candidates:
+            return
+        row = max(candidates, key=lambda item: item.candle_count)
+        self._suggested_dates = True
+        assert row.first_candle_at_utc is not None and row.last_candle_at_utc is not None
+        end = row.last_candle_at_utc + timedelta(minutes=1)
+        self.start_at.setDateTime(_qt_date(max(row.first_candle_at_utc, end - timedelta(hours=6))))
+        self.end_at.setDateTime(_qt_date(end))
+        market = next(
+            market for market, epic in INITIAL_IG_REFERENCE_EPICS if epic == row.source_epic
+        )
+        self.market.setCurrentIndex(self.market.findData(market.value))
+
+    def retranslate_ui(self) -> None:
+        tr = self._language.text
+        for key, label in self._field_labels.items():
+            label.setText(tr(f"lab.field.{key}"))
+        self.walk_forward.setText(tr("lab.walk_forward"))
+        self.run_button.setText(tr("lab.run"))
+        self.cancel_button.setText(tr("lab.cancel"))
+        self.export_button.setText(tr("lab.export"))
+        self.ai_button.setText(tr("lab.ai"))
+        for combo, group, options in (
+            (self.mode, "source", _MODES),
+            (self.strategy, "strategy", _STRATEGIES),
+            (self.profile, "profile", _PROFILES),
+        ):
+            _populate_combo(combo, [(tr(f"lab.{group}.{key}"), key) for key in options])
+        _populate_combo(self.replay_mode, [
+            (tr(f"lab.mode.{label}"), value.value) for label, value in _REPLAY_MODES
+        ])
+        markets = [(f"{tr(f'lab.market.{market.value}')} · {epic}", market.value)
+                   for market, epic in INITIAL_IG_REFERENCE_EPICS]
+        for combo in (self.market, self.market_second):
+            _populate_combo(combo, markets)
+        _populate_combo(self.market_third, [(tr("lab.no_third"), None), *markets])
+        if self.market_second.currentIndex() == self.market.currentIndex() and len(markets) > 1:
+            self.market_second.setCurrentIndex((self.market.currentIndex() + 1) % len(markets))
+        self._sync_controls()
+        self._render_results()
+        self._refresh_status()
+
+    def _sync_controls(self) -> None:
+        mode = self.mode.currentData()
+        is_archive = mode in {"archive", "capacity_archive"}
+        is_capacity = mode in {"capacity_fixture", "capacity_archive"}
+        for key in ("environment", "market", "basis", "start", "end"):
+            self._field_labels[key].setVisible(is_archive)
+            self._field_labels[key].buddy().setVisible(is_archive)
+        for key in ("second", "third"):
+            included = mode == "capacity_archive"
+            self._field_labels[key].setVisible(included)
+            self._field_labels[key].buddy().setVisible(included)
+        point_in_time = self.replay_mode.currentData() == ReplayMode.POINT_IN_TIME_REPLAY.value
+        self.walk_forward.setVisible(not is_capacity and point_in_time)
+        self.profile.setEnabled(not is_capacity)
+        self.replay_mode.setEnabled(not is_capacity)
+        for key in ("currency", "equity", "cash_point", "spread", "fee", "slippage", "strategy"):
+            self._field_labels[key].buddy().setEnabled(mode != "capacity_fixture")
+        self._form.setEnabled(not self._busy)
+        self.walk_forward.setEnabled(not self._busy)
+        self.run_button.setEnabled(not self._busy)
+        self.cancel_button.setVisible(self._busy)
+        self.export_button.setEnabled(not self._busy and bool(self._result_rows))
+        self.ai_button.setVisible(
+            self._controller.openai_key_reader is not None and bool(self._result_rows)
+        )
+        self.ai_button.setEnabled(not self._busy)
+
+    def _run(self) -> None:
+        mode = self.mode.currentData()
+        archive = None
+        capacity = None
+        selected_account = None
+        if mode in {"archive", "capacity_archive"}:
+            environment = self.environment.currentData()
+            account_ref = self._account_refs.get(environment)
+            if account_ref is None:
+                self._set_status("account")
+                return
+            selected_account = environment, account_ref
+            markets = [self.market.currentData()]
+            if mode == "capacity_archive":
+                markets.append(self.market_second.currentData())
+                third = self.market_third.currentData()
+                if third is not None:
+                    markets.append(third)
+                if len(set(markets)) != len(markets):
+                    self._set_status("distinct")
+                    return
+            starts = _edit_utc(self.start_at)
+            ends = _edit_utc(self.end_at)
+            if ends <= starts or ends - starts > timedelta(minutes=MAX_SENTIMENT_REPLAY_CANDLES):
+                self._set_status("period")
+                return
+            selections = tuple(
+                StrategyLabArchiveSelection(
+                    market=CanonicalUnderlyingId(key),
+                    scope=MarketCandleScope(
+                        environment, account_ref, _REFERENCES[CanonicalUnderlyingId(key)],
+                        ChartPriceBasis(self.price_basis.currentData()),
+                    ),
+                    starts_at_utc=starts,
+                    ends_at_utc=ends,
+                )
+                for key in markets
+            )
+            if mode == "archive":
+                archive = selections[0]
+            else:
+                capacity = selections
+        elif mode == "capacity_fixture":
+            capacity = ()
+        currency = "EUR" if capacity == () else self.currency.text().strip().upper()
+        if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+            self._set_status("currency")
+            return
+        assumptions = ReplayEconomicsAssumptions(
+            initial_equity=Decimal(str(self.equity.value())),
+            cash_per_point=Decimal(str(self.cash_point.value())),
+            spread_points=Decimal(str(self.spread.value())),
+            fee_per_unit_per_side=Decimal(str(self.fee.value())),
+            slippage_points_per_side=Decimal(str(self.slippage.value())),
+        )
+        try:
+            replay_mode = (
+                ReplayMode(self.replay_mode.currentData()) if capacity is None
+                else ReplayMode.POINT_IN_TIME_REPLAY
+            )
+            request = StrategyLabRunRequest(
+                strategy_id=self.strategy.currentData(),
+                profile=self.profile.currentData() if capacity is None else "standard",
+                assumptions=assumptions,
+                archive=archive,
+                walk_forward=(
+                    self.walk_forward.isChecked() and capacity is None
+                    and replay_mode is ReplayMode.POINT_IN_TIME_REPLAY
+                ),
+                currency=currency,
+                mode=replay_mode,
+            )
+        except ValueError:
+            self._set_status("run")
+            return
+        if self._controller.start(request, capacity=capacity):
+            self._selected_run_account = selected_account
+            self._research_result = None
+            self._capacity_result = ()
+            self._render_results()
+            self._set_status("running")
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._sync_controls()
+
+    def _set_progress(self, current: int, total: int) -> None:
+        if not self._scope_is_current():
+            return
+        self._progress_counts = current, total
+        self._set_status("progress")
+
+    def _show_result(self, result: StrategyLabRunResult) -> None:
+        if not self._scope_is_current():
+            return
+        self._research_result = result
+        self._capacity_result = ()
+        self._render_results()
+        if result.synthetic:
+            self._set_status(
+                "synthetic_exploration" if result.mode is ReplayMode.EX_POST_DISCOVERY
+                else "synthetic"
+            )
+        elif result.mode is ReplayMode.EX_POST_DISCOVERY:
+            self._set_status("exploration")
+        else:
+            self._set_status("archive_done")
+
+    def _show_capacity(self, result: tuple[PortfolioReplayCapResult, ...]) -> None:
+        if not self._scope_is_current():
+            return
+        self._capacity_result = result
+        self._research_result = None
+        self._render_results()
+        self._set_status("capacity_synthetic" if self.mode.currentData() == "capacity_fixture"
+                         else "capacity_done")
+
+    def _show_error(self, code: str) -> None:
+        if not self._scope_is_current():
+            return
+        prefix, _, detail = code.partition(".")
+        self._set_status(code if prefix == "dataset" and detail in _DATASET_ERRORS else "run")
+
+    def _show_cancelled(self) -> None:
+        if self._scope_is_current():
+            self._set_status("cancelled")
+
+    def _set_status(self, key: str) -> None:
+        self._status_key = key
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        current, total = self._progress_counts
+        self.status.setText(self._language.text(f"lab.status.{self._status_key}").format(
+            current=current, total=total, limit=MAX_SENTIMENT_REPLAY_CANDLES,
+        ))
+
+    def _render_results(self) -> None:
+        tr = self._language.text
+        self._result_rows.clear()
+        rows = []
+        if self._research_result is not None:
+            for experiment in self._research_result.experiments:
+                for fold in experiment.folds:
+                    for variant in fold.postmortem.variants:
+                        self._result_rows.append((experiment, fold.number, variant))
+                        metrics = variant.metrics
+                        counts = dict(variant.status_counts)
+                        rows.append((
+                            tr(f"lab.profile.{experiment.profile}"),
+                            tr(f"lab.variant.{variant.variant.value}"),
+                            str(len(fold.postmortem.rows)),
+                            str(counts.get(ReplayEconomicsStatus.EXECUTED, 0)),
+                            str(metrics.trade_count),
+                            self._money(metrics.net_pnl, metrics.config.currency),
+                            self._money(metrics.max_drawdown, metrics.config.currency),
+                        ))
+        else:
+            for item in self._capacity_result:
+                rows.append((
+                    str(item.position_cap), tr(f"lab.variant.{item.variant.value}"),
+                    str(len(item.legs)), str(item.executed_count), str(item.closed_count),
+                    self._money(item.net_pnl, item.currency),
+                    self._money(item.max_drawdown, item.currency),
+                ))
+        columns = _CAPACITY_COLUMNS if self._capacity_result else _RESULT_COLUMNS
+        self.result_table.setHorizontalHeaderLabels([tr(f"lab.column.{key}") for key in columns])
+        with QtCore.QSignalBlocker(self.result_table):
+            self.result_table.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                for column, value in enumerate(row):
+                    item = QtWidgets.QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    self.result_table.setItem(index, column, item)
+            if rows:
+                self.result_table.selectRow(0)
+        self.result_table.setVisible(bool(rows))
+        self._show_detail(0)
+        self._sync_controls()
+
+    def _show_detail(self, row: int, *_args: int) -> None:
+        if 0 <= row < len(self._result_rows):
+            experiment, fold_number, variant = self._result_rows[row]
+            fold = next(fold for fold in experiment.folds if fold.number == fold_number)
+            report = fold.postmortem
+            counts = dict(variant.status_counts)
+            tr = self._language.text
+            text = tr("lab.sample_detail").format(
+                fold=fold_number, start=_utc_text(report.starts_at_utc),
+                end=_utc_text(report.ends_at_utc), dataset=report.dataset_sha256[:12],
+                interval=report.timeframe, version=report.rules_version,
+                waits=counts.get(ReplayEconomicsStatus.WAIT, 0),
+                refused=counts.get(ReplayEconomicsStatus.RISK_REFUSED, 0),
+                unfilled=counts.get(ReplayEconomicsStatus.NOT_FILLED, 0),
+                calendar=report.coverage.calendar_covered_decisions,
+                news=report.coverage.news_directional_decisions,
+            )
+            reasons = [
+                f"{tr(_EXPLANATIONS[code])} ({count})"
+                for code, count in variant.reason_counts if code in _EXPLANATIONS
+            ]
+            if reasons:
+                text += "\n" + " · ".join(reasons[:4])
+            metrics = variant.metrics
+            if metrics.trade_count:
+                factor = (
+                    self._decimal_text(metrics.profit_factor)
+                    if metrics.profit_factor is not None else "—"
+                )
+                text += "\n" + tr("lab.metrics_detail").format(
+                    win=self._decimal_text(metrics.win_rate * Decimal("100")),
+                    expectancy=self._decimal_text(metrics.expectancy_r), factor=factor,
+                    uncertain=metrics.uncertain_trade_count,
+                )
+        elif 0 <= row < len(self._capacity_result):
+            item = self._capacity_result[row]
+            text = self._language.text("lab.capacity_detail").format(
+                cap=item.position_cap, peak=item.peak_open_positions,
+                risk=self._money(item.peak_open_risk_amount, item.currency),
+            )
+        else:
+            text = ""
+        self.detail.setText(text)
+        self.detail.setVisible(bool(text))
+
+    def _money(self, value: Decimal, currency: str) -> str:
+        return f"{self._decimal_text(value)} {currency}"
+
+    def _decimal_text(self, value: Decimal) -> str:
+        decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
+        return format_money(value, decimal_point=decimal_point)
+
+    def _export(self) -> None:
+        row = self.result_table.currentRow()
+        if self._research_result is None or not 0 <= row < len(self._result_rows):
+            return
+        experiment, fold_number, _variant = self._result_rows[row]
+        tr = self._language.text
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, tr("lab.export"), "", tr("lab.csv_filter"),
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".csv")
+        try:
+            export_strategy_lab_postmortem(
+                destination, experiment, synthetic=self._research_result.synthetic,
+                fold_number=fold_number,
+            )
+        except FileExistsError:
+            self._set_status("export_exists")
+        except (OSError, ValueError):
+            self._set_status("export_failed")
+        else:
+            self._set_status("export_done")
+
+    def _request_ai(self) -> None:
+        row = self.result_table.currentRow()
+        key_reader = self._controller.openai_key_reader
+        if (key_reader is None or self._research_result is None
+                or not 0 <= row < len(self._result_rows)):
+            return
+        from trading_ig_assistant.ui.pages.strategy_lab_ai_dialog import StrategyLabAIDialog
+
+        experiment, fold_number, _variant = self._result_rows[row]
+        try:
+            dialog = StrategyLabAIDialog(
+                self._language, experiment, fold_number,
+                synthetic=self._research_result.synthetic, key_reader=key_reader,
+                model=DEFAULT_MARKET_NEWS_MODEL, parent=self,
+            )
+        except ValueError:
+            self._set_status("ai_unavailable")
+            return
+        dialog.exec_()
+        dialog.deleteLater()
+
+
+def _populate_combo(combo: QtWidgets.QComboBox, choices: list[tuple[str, str | None]]) -> None:
+    previous = combo.currentData()
+    with QtCore.QSignalBlocker(combo):
+        combo.clear()
+        for text, value in choices:
+            combo.addItem(text, value)
+        combo.setCurrentIndex(max(combo.findData(previous), 0))
+
+
+def _qt_date(value: datetime) -> QtCore.QDateTime:
+    return QtCore.QDateTime.fromMSecsSinceEpoch(int(value.timestamp() * 1000), QtCore.Qt.UTC)
+
+
+def _date_edit(value: datetime) -> QtWidgets.QDateTimeEdit:
+    editor = QtWidgets.QDateTimeEdit()
+    editor.setTimeSpec(QtCore.Qt.UTC)
+    editor.setDateTime(_qt_date(value))
+    editor.setDisplayFormat("yyyy-MM-dd HH:mm")
+    editor.setCalendarPopup(True)
+    return editor
+
+
+def _edit_utc(editor: QtWidgets.QDateTimeEdit) -> datetime:
+    return datetime.fromtimestamp(editor.dateTime().toMSecsSinceEpoch() / 1000, UTC)
+
+
+def _utc_text(value: datetime) -> str:
+    return value.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _spin(value: float, minimum: float, maximum: float, decimals: int) -> QtWidgets.QDoubleSpinBox:
+    widget = QtWidgets.QDoubleSpinBox()
+    widget.setDecimals(decimals)
+    widget.setRange(minimum, maximum)
+    widget.setValue(value)
+    return widget

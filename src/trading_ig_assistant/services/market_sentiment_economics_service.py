@@ -217,12 +217,13 @@ def simulate_market_sentiment_economics(
     assumptions: ReplayEconomicsAssumptions,
     *,
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+    checkpoint: Callable[[], None] | None = None,
 ) -> MarketSentimentEconomicsComparison:
     """Apply identical prices, costs and limits for each consultative policy."""
 
     dataset_sha256, bars, prices = _prepare_economics(comparison, dataset, assumptions)
     results = tuple(
-        _run_variant(comparison, bars, prices, assumptions, variant, sentiment_at)
+        _run_variant(comparison, bars, prices, assumptions, variant, sentiment_at, checkpoint)
         for variant in ReplayEconomicsVariant
     )
     return MarketSentimentEconomicsComparison(
@@ -358,10 +359,13 @@ def _run_variant(
     assumptions: ReplayEconomicsAssumptions,
     variant: ReplayEconomicsVariant,
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+    checkpoint: Callable[[], None] | None,
 ) -> ReplayEconomicsResult:
     schedule, audit = _plan_entries(comparison, bars, variant)
     portfolio = _VariantPortfolio(prices, assumptions, variant, comparison.market.value)
     for index, bar in enumerate(bars):
+        if checkpoint is not None:
+            checkpoint()
         if index:
             portfolio.at_open(bar, has_gap=bar.gaps_so_far != bars[index - 1].gaps_so_far)
         if (candidate := schedule.get(index)) is not None:
@@ -789,6 +793,7 @@ def compare_portfolio_position_caps(
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
     position_caps: tuple[int, ...] = (1, 2, 3),
     variant: ReplayEconomicsVariant = ReplayEconomicsVariant.TECHNICAL_ONLY,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[PortfolioReplayCapResult, ...]:
     """Replay aligned markets on one simulation account per proposed position cap."""
     if not 2 <= len(legs) <= len(CanonicalUnderlyingId):
@@ -828,7 +833,9 @@ def compare_portfolio_position_caps(
 
     opening_context_at = cache(sentiment_at)
     return tuple(
-        _run_portfolio_cap(tuple(prepared), assumptions, cap, variant, opening_context_at)
+        _run_portfolio_cap(
+            tuple(prepared), assumptions, cap, variant, opening_context_at, checkpoint
+        )
         for cap in position_caps
     )
 
@@ -839,6 +846,7 @@ def _run_portfolio_cap(
     position_cap: int,
     variant: ReplayEconomicsVariant,
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
+    checkpoint: Callable[[], None] | None,
 ) -> PortfolioReplayCapResult:
     currency = prepared[0].prices.currency
     ledger = _ReplayLedger(
@@ -856,6 +864,8 @@ def _run_portfolio_cap(
     decisions = tuple(_plan_entries(leg.comparison, leg.bars, variant) for leg in prepared)
     size = len(prepared[0].bars)
     for index in range(size):
+        if checkpoint is not None:
+            checkpoint()
         if index:
             # Release simultaneous already-observed exits before ordering this instant's entries.
             for leg, portfolio in zip(prepared, portfolios, strict=True):

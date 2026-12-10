@@ -97,6 +97,10 @@ class ResearchReadModelController(QtCore.QObject):
         self._request(include_diagnostics=False)
 
     @QtCore.pyqtSlot()
+    def refresh_research(self) -> None:
+        self._refresh_all()
+
+    @QtCore.pyqtSlot()
     def _refresh_all(self) -> None:
         self._request(include_diagnostics=True)
 

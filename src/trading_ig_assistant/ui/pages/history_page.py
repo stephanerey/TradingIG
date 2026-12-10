@@ -8,13 +8,19 @@ from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
 from trading_ig_assistant.app.projections.research_diagnostics import ResearchExperimentVM
+from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.strategy_lab_panel import StrategyLabPanel
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 from trading_ig_assistant.utils.money import format_money
 
 
 class HistoryPage(QtWidgets.QWidget):
-    def __init__(self, language: LanguageManager) -> None:
+    def __init__(
+        self,
+        language: LanguageManager,
+        strategy_lab_controller: StrategyLabController | None = None,
+    ) -> None:
         super().__init__()
         self._language = language
         self._snapshot: DashboardVM | None = None
@@ -81,6 +87,12 @@ class HistoryPage(QtWidgets.QWidget):
         self.tabs.addTab(optimization_panel, "")
         strategy_lab_panel = QtWidgets.QWidget()
         strategy_lab_layout = QtWidgets.QVBoxLayout(strategy_lab_panel)
+        self.strategy_lab = (
+            StrategyLabPanel(language, strategy_lab_controller)
+            if strategy_lab_controller is not None else None
+        )
+        if self.strategy_lab is not None:
+            strategy_lab_layout.addWidget(self.strategy_lab, stretch=2)
         self.strategy_lab_summary = QtWidgets.QLabel()
         self.strategy_lab_summary.setWordWrap(True)
         strategy_lab_layout.addWidget(self.strategy_lab_summary)
@@ -121,6 +133,8 @@ class HistoryPage(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.history"))
+        if self.strategy_lab is not None:
+            self.strategy_lab.retranslate_ui()
         for index, key in enumerate(PAGE_SPEC_BY_KEY["history"].tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
         self.pnl_table.setHorizontalHeaderLabels(
@@ -309,9 +323,9 @@ class HistoryPage(QtWidgets.QWidget):
 
     def _refresh_research(self) -> None:
         self.strategy_lab_summary.setText(
-            f"{len(self._research)} résultat(s) reproductible(s), en lecture seule. "
-            "La promotion d'un candidat exige une validation hors échantillon explicite."
+            self._language.text("lab.saved_results").format(count=len(self._research))
         )
+        self.strategy_lab_table.setVisible(bool(self._research) or self.strategy_lab is None)
         self.strategy_lab_table.setRowCount(len(self._research))
         for row, snapshot in enumerate(self._research):
             values = (

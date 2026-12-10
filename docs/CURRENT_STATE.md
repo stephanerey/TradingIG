@@ -1,5 +1,28 @@
 # CURRENT_STATE.md — TradingIG
 
+## Passe groupée R11 — 2026-12-10
+
+- **Historique / Analyses → Strategy Lab** lance désormais les replays
+  hors ligne depuis un exemple fictif ou des archives locales M1. Les
+  stratégies et profils sélectionnés comparent la technique, le
+  calendrier et l’actualité. L’expérience dispose d’une progression,
+  d’un arrêt, d’un export CSV et du détail des motifs. Les résultats
+  archivés réutilisent le registre d’expériences existant. La comparaison
+  des plafonds 1, 2 et 3 utilise un exemple ou des archives de marchés
+  alignées. Une synthèse IA facultative présente le contenu agrégé, le
+  modèle et le coût indicatif avant une confirmation par demande.
+- **Macro / IA → Veille mondiale** relit les communiqués publics prioritaires
+  toutes les trois minutes. Le démarrage de la veille publique peut être
+  mémorisé et les recherches Tavily disposent d’une activation séparée.
+  La qualification et l’heure de disponibilité des nouvelles preuves sont
+  prises en compte dans le rejeu historique.
+- **Tableau de bord → Suivi simulation** conserve les tickets Scanner
+  écartés explicitement et les expirations hors temporisation attestée.
+  Ces décisions sont consultables avec leur chronologie et leurs motifs.
+  L’ouverture en simulation exige une confirmation manuelle.
+- La fiche regroupe la campagne technique et la recette ultérieure sur
+  TradingIG et IG DEMO. [Vérification](codex/tasks/2026-12-10_bloc-r11/verification.md)
+
 ## Journal des décisions et des clôtures simulées — 2026-12-10
 
 **Tableau de bord → Suivi simulation** relit la chronologie d’un ticket
@@ -294,11 +317,10 @@ Application desktop PyQt5 existante, conservée et reprise sans reconstruction. 
   sont terminés localement, sans commit.
 
 ## Tranche active
-- R11-00 est terminé et le premier lot R11-01A est implémenté/testé : la frontière
-  de dataset du Strategy Lab lit la SQLite locale par intervalle UTC semi-ouvert,
-  en lots bornés, sans charger toute la base. La prochaine étape est R11-01B :
-  runner déterministe d'une stratégie existante sur ce dataset, avant la grille
-  bornée et le raccordement GUI.
+- La passe R11 du 10 décembre relie le dataset SQLite borné, le moteur
+  déterministe, les comparaisons et la GUI. La recette en séance reste
+  ouverte. Les preuves hors échantillon dépendent de la couverture des
+  archives observées et de la pertinence des hypothèses de coûts.
 - Le périmètre d'implémentation demandé par le prompt consolidé R10 est désormais
   couvert jusqu'aux fondations R10-07 et dashboard prévues à ce stade. Les ordres
   conditionnels logiciels et les clôtures partielles sont inclus dans le checkpoint

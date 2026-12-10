@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -53,12 +53,21 @@ _INSEE_CONJONCTURE = "insee-conjoncture-rss"
 _FED_HOST = "www.federalreserve.gov"
 _FED_CALENDAR = f"https://{_FED_HOST}/newsevents"
 _RSS_INTERVAL = 300
+_PRIORITY_INTERVAL = 180
 _CALENDAR_INTERVAL = 3_600
 _TIMEOUT_SECONDS = 5.0
 _MAX_DOCUMENT_BYTES = 500_000
 _MAX_ITEMS = 50
 _USER_AGENT = "TradingIG-context/0.1"
 _EASTERN = "America/New_York"
+_FOMC_STATEMENT = re.compile(r"/newsevents/pressreleases/monetary(\d{8})a\.htm")
+_FOMC_DECISION = re.compile(
+    r"\bthe (?:committee|federal open market committee) decided(?: today)? to "
+    r"(raise|lower|maintain) (?:the )?target range for (?:the )?federal funds rate\b",
+    re.IGNORECASE,
+)
+_FED_LOOKBACK = timedelta(days=7)
+_FED_RETRY_DELAY = timedelta(minutes=15)
 _INDICATOR_TERMS = (
     (ContextCategory.GROWTH, ("gdp", "gross domestic product", "pib")),
     (
@@ -186,18 +195,20 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
             tags=("france", "insee-conjoncture"),
             markets=(CanonicalUnderlyingId.FRANCE_40,),
             classify=_indicator_category,
+            interval_seconds=_PRIORITY_INTERVAL,
         ),
         WatchSource(
             _EUROSTAT_INDICATORS,
             "Eurostat — Euro indicators news",
             "official",
-            _RSS_INTERVAL,
+            _PRIORITY_INTERVAL,
             lambda now: _poll_eurostat_indicators(fetch, now),
         ),
+        _fed_monetary_source(fetch),
         _news_source(
-            federal_reserve_monetary_news_provider(fetcher=fetch), "Federal Reserve Board"
+            ecb_press_news_provider(fetcher=fetch), "European Central Bank",
+            interval_seconds=_PRIORITY_INTERVAL,
         ),
-        _news_source(ecb_press_news_provider(fetcher=fetch), "European Central Bank"),
         _news_source(boe, "Bank of England", tags=("europe", "uk")),
         _extended_source(
             _ExtendedFeed(
@@ -221,7 +232,9 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
             ),
             fetch,
         ),
-        _news_source(eia, "U.S. Energy Information Administration"),
+        _news_source(
+            eia, "U.S. Energy Information Administration", interval_seconds=_PRIORITY_INTERVAL
+        ),
         _news_source(white_house_actions, "The White House — Presidential Actions", tags=("us",)),
         WatchSource(
             "fed-fomc-calendar",
@@ -269,10 +282,12 @@ def _news_source(
     tags: tuple[str, ...] = (),
     markets: tuple[CanonicalUnderlyingId, ...] = (),
     classify: Callable[[str], ContextCategory | None] | None = None,
+    interval_seconds: int = _RSS_INTERVAL,
 ) -> WatchSource:
     def poll(now: datetime) -> WatchResult:
         rows = []
-        for item in provider.fetch_news(as_of_utc=now):
+        items, rejected = provider.fetch_watch_news(as_of_utc=now)
+        for item in items:
             category = classify(item.headline) if classify is not None else item.category
             if category is None:
                 continue
@@ -289,9 +304,106 @@ def _news_source(
                     markets=markets,
                 )
             )
-        return WatchResult(items=tuple(rows))
+        return WatchResult(
+            tuple(rows),
+            status="partial" if rejected else "available",
+            detail="invalid_feed_entries" if rejected else None,
+        )
 
-    return WatchSource(provider.provider_id, name, "official", _RSS_INTERVAL, poll)
+    return WatchSource(provider.provider_id, name, "official", interval_seconds, poll)
+
+
+def _fed_monetary_source(fetch: RssFetcher) -> WatchSource:
+    base = _news_source(
+        federal_reserve_monetary_news_provider(fetcher=fetch), "Federal Reserve Board",
+        interval_seconds=_PRIORITY_INTERVAL,
+    )
+    checked_item: str | None = None
+    confirmed_action: str | None = None
+    detail = "fed_statement_unconfirmed"
+    retry_at: datetime | None = None
+
+    def poll(now: datetime) -> WatchResult:
+        nonlocal checked_item, confirmed_action, detail, retry_at
+        result = base.poll(now)
+        latest = next(
+            ((item, url) for item in result.items if (url := _fed_statement_url(item, now))),
+            None,
+        )
+        if latest is None:
+            return result
+        item, url = latest
+        if item.item_id != checked_item or (retry_at is not None and now >= retry_at):
+            checked_item = item.item_id
+            detail = "fed_statement_unconfirmed"
+            try:
+                confirmed_action = _read_fed_decision(fetch, url)
+            except OSError:
+                confirmed_action = None
+                detail = "fed_statement_unreachable"
+            except ValueError:
+                confirmed_action = None
+            retry_at = now + _FED_RETRY_DELAY if confirmed_action is None else None
+        if confirmed_action is None:
+            return replace(result, status="partial", detail=detail)
+        qualified = replace(item, tags=(*item.tags, f"fed-rate-action:{confirmed_action}"))
+        return replace(
+            result, items=tuple(qualified if row is item else row for row in result.items)
+        )
+
+    return replace(base, poll=poll)
+
+
+def _fed_statement_url(item: WatchItem, now: datetime) -> str | None:
+    published = item.published_at_utc
+    if (
+        not item.source_url or published is None or now - published > _FED_LOOKBACK
+        or item.title.casefold() != "federal reserve issues fomc statement"
+    ):
+        return None
+    url = urlsplit(item.source_url)
+    match = _FOMC_STATEMENT.fullmatch(url.path)
+    if (
+        url.hostname != _FED_HOST or match is None
+        or match[1] != published.astimezone(ZoneInfo(_EASTERN)).strftime("%Y%m%d")
+    ):
+        return None
+    return urlunsplit(("https", _FED_HOST, url.path, "", ""))
+
+
+def _read_fed_decision(fetch: RssFetcher, url: str) -> str | None:
+    document = _fetch(fetch, url, {"text/html"})
+    if urlsplit(document.final_url).path != urlsplit(url).path:
+        raise ValueError("Federal Reserve response does not attest the requested statement")
+    parser = _FedStatementParser()
+    parser.feed(document.body.decode("utf-8-sig"))
+    parser.close()
+    return next(iter(parser.actions)) if len(parser.actions) == 1 else None
+
+
+class _FedStatementParser(HTMLParser):
+    """Keep only the explicit Committee action found inside a release paragraph."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.actions: set[str] = set()
+        self._paragraph: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "p":
+            self._paragraph = []
+
+    def handle_data(self, data: str) -> None:
+        if self._paragraph is not None:
+            self._paragraph.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "p" and self._paragraph is not None:
+            self.actions.update(
+                match[1].casefold()
+                for match in _FOMC_DECISION.finditer(" ".join("".join(self._paragraph).split()))
+            )
+            self._paragraph = None
 
 
 def _poll_eurostat_indicators(fetch: RssFetcher, now: datetime) -> WatchResult:
@@ -302,52 +414,46 @@ def _poll_eurostat_indicators(fetch: RssFetcher, now: datetime) -> WatchResult:
     if feed.tag != f"{_ATOM}feed":
         raise ValueError("Eurostat response does not contain an Atom feed")
     rows: dict[str, WatchItem] = {}
+    rejected: ValueError | None = None
     for entry in feed.findall(f"{_ATOM}entry"):
-        title = _display_title(entry.findtext(f"{_ATOM}title", ""))
-        category = _indicator_category(title)
-        if category is None:
+        try:
+            item = _eurostat_item(entry, now)
+        except ValueError as exc:
+            rejected = rejected or exc
             continue
-        link = next(
-            (
-                node.get("href", "")
-                for node in entry.findall(f"{_ATOM}link")
-                if node.get("rel", "alternate") == "alternate"
-            ),
-            "",
-        )
-        _require_https_host(link, "ec.europa.eu")
-        if not urlsplit(link).path.startswith("/eurostat/"):
-            raise ValueError("expected an official Eurostat indicator link")
-        updated = _atom_time(entry.findtext(f"{_ATOM}updated"))
-        published = _atom_time(entry.findtext(f"{_ATOM}published"))
-        if (
-            (published is None and updated is None)
-            or (published is not None and published > now)
-            or (
-                updated is not None
-                and (updated > now or (published is not None and updated < published))
-            )
-        ):
-            raise ValueError("Eurostat indicator gives invalid source timestamps")
-        item_id = _stable_id(_EUROSTAT_INDICATORS, entry.findtext(f"{_ATOM}id") or link)
-        rows[item_id] = WatchItem(
-            item_id=item_id,
-            title=title,
-            source="Eurostat — Euro indicators news",
-            source_url=link,
-            category=category,
-            observed_at_utc=now,
-            published_at_utc=published,
-            updated_at_utc=updated,
-            tags=("europe", "eurostat-indicator"),
-            markets=(CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40),
-        )
-    ordered = sorted(
-        rows.values(),
-        key=lambda item: (item.published_at_utc or item.updated_at_utc or now, item.item_id),
-        reverse=True,
+        if item is not None:
+            rows[item.item_id] = item
+    return _feed_result(rows, now, rejected=rejected)
+
+
+def _eurostat_item(entry: ElementTree.Element, now: datetime) -> WatchItem | None:
+    title = _display_title(entry.findtext(f"{_ATOM}title", ""))
+    category = _indicator_category(title)
+    if category is None:
+        return None
+    link = next(
+        (node.get("href", "") for node in entry.findall(f"{_ATOM}link")
+         if node.get("rel", "alternate") == "alternate"),
+        "",
     )
-    return WatchResult(items=tuple(ordered[:_MAX_ITEMS]))
+    _require_https_host(link, "ec.europa.eu")
+    if not urlsplit(link).path.startswith("/eurostat/"):
+        raise ValueError("expected an official Eurostat indicator link")
+    updated = _atom_time(entry.findtext(f"{_ATOM}updated"))
+    published = _atom_time(entry.findtext(f"{_ATOM}published"))
+    _require_source_times(published, updated, now)
+    return WatchItem(
+        item_id=_stable_id(_EUROSTAT_INDICATORS, entry.findtext(f"{_ATOM}id") or link),
+        title=title,
+        source="Eurostat — Euro indicators news",
+        source_url=link,
+        category=category,
+        observed_at_utc=now,
+        published_at_utc=published,
+        updated_at_utc=updated,
+        tags=("europe", "eurostat-indicator"),
+        markets=(CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40),
+    )
 
 
 def _atom_time(value: str | None) -> datetime | None:
@@ -375,44 +481,76 @@ def _extended_source(config: _ExtendedFeed, fetch: RssFetcher) -> WatchSource:
             raise ValueError("RSS channel missing")
         host = urlsplit(config.url).hostname
         rows: dict[str, WatchItem] = {}
+        rejected: ValueError | None = None
         for node in channel.findall("item"):
-            link = node.findtext("link", "").strip()
-            target = urlsplit(link)
-            if config.upgrade_item_links and target.scheme == "http" and target.hostname == host:
-                link = urlunsplit(target._replace(scheme="https"))
-            _require_https_host(link, host)
-            title = _display_title(node.findtext("title", ""))
-            timestamp: datetime | None = None
-            if config.use_update_time:
-                value = node.findtext("{http://www.w3.org/2005/Atom}updated")
-                if value:
-                    timestamp = _aware_utc(datetime.fromisoformat(value))
-            else:
-                value = node.findtext("pubDate")
-                if value:
-                    timestamp = _aware_utc(parsedate_to_datetime(value))
-            if not title or timestamp is None or timestamp > now:
-                raise ValueError("official feed item has no valid title or source timestamp")
-            item_id = _stable_id(config.source_id, node.findtext("guid") or link)
-            rows[item_id] = WatchItem(
-                item_id=item_id,
-                title=title,
-                source=config.name,
-                source_url=link,
-                category=config.category,
-                observed_at_utc=now,
-                published_at_utc=None if config.use_update_time else timestamp,
-                updated_at_utc=timestamp if config.use_update_time else None,
-                tags=config.tags,
-            )
-        ordered = sorted(
-            rows.values(),
-            key=lambda row: row.published_at_utc or row.updated_at_utc or now,
-            reverse=True,
-        )
-        return WatchResult(items=tuple(ordered[:_MAX_ITEMS]))
+            try:
+                item = _extended_feed_item(node, config, host, now)
+            except ValueError as exc:
+                rejected = rejected or exc
+                continue
+            rows[item.item_id] = item
+        return _feed_result(rows, now, rejected=rejected)
 
     return WatchSource(config.source_id, config.name, "official", _RSS_INTERVAL, poll)
+
+
+def _extended_feed_item(
+    node: ElementTree.Element, config: _ExtendedFeed, host: str | None, now: datetime
+) -> WatchItem:
+    link = node.findtext("link", "").strip()
+    target = urlsplit(link)
+    if config.upgrade_item_links and target.scheme == "http" and target.hostname == host:
+        link = urlunsplit(target._replace(scheme="https"))
+    _require_https_host(link, host)
+    title = _display_title(node.findtext("title", ""))
+    if not title:
+        raise ValueError("official feed item has no title")
+    value = node.findtext("pubDate")
+    published = _aware_utc(parsedate_to_datetime(value)) if value else None
+    updated = _atom_time(node.findtext(f"{_ATOM}updated")) if config.use_update_time else None
+    _require_source_times(published, updated, now)
+    return WatchItem(
+        item_id=_stable_id(config.source_id, node.findtext("guid") or link),
+        title=title,
+        source=config.name,
+        source_url=link,
+        category=config.category,
+        observed_at_utc=now,
+        published_at_utc=published,
+        updated_at_utc=updated,
+        tags=config.tags,
+    )
+
+
+def _require_source_times(
+    published: datetime | None, updated: datetime | None, now: datetime
+) -> None:
+    if (
+        (published is None and updated is None)
+        or (published is not None and published > now)
+        or (
+            updated is not None
+            and (updated > now or (published is not None and updated < published))
+        )
+    ):
+        raise ValueError("official feed item has invalid source timestamps")
+
+
+def _feed_result(
+    rows: dict[str, WatchItem], now: datetime, *, rejected: ValueError | None
+) -> WatchResult:
+    if rejected is not None and not rows:
+        raise rejected
+    ordered = sorted(
+        rows.values(),
+        key=lambda row: (row.published_at_utc or row.updated_at_utc or now, row.item_id),
+        reverse=True,
+    )
+    return WatchResult(
+        items=tuple(ordered[:_MAX_ITEMS]),
+        status="partial" if rejected else "available",
+        detail="invalid_feed_entries" if rejected else None,
+    )
 
 
 def _ics_source(config: _Calendar, fetch: RssFetcher) -> WatchSource:

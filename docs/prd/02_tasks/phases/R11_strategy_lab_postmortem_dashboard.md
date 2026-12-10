@@ -56,6 +56,12 @@ Le moteur doit :
 
 ACCEPTATION R11-01 : un dataset de fixture fixé et une configuration fixée donnent deux exécutions strictement identiques (résultats, identités et transitions), sans usage d'information future. Les données absentes n'entraînent pas de performance inventée. Le résultat est visible dans Strategy Lab et exportable.
 
+La passe du 10 décembre relie le replay local au Strategy Lab de la GUI.
+La sélection d’archives M1, les trois profils bornés, l’exploration sur la
+période, les fenêtres de test glissantes et les résultats comparatifs sont
+accessibles depuis l’onglet. La preuve financière hors échantillon repose
+sur une campagne ultérieure. [Vérification](../../../codex/tasks/2026-12-10_bloc-r11/verification.md)
+
 ## R11-02 — POST-MORTEM ET CONTREFACTUEL (P0)
 Objectif : analyser les propositions même lorsqu'aucun trade n'a été ouvert et comprendre les opportunités manquées, avec suffisamment de rigueur pour ne pas confondre mouvement favorable a posteriori et trade réellement possible.
 
@@ -74,6 +80,12 @@ consultable en console et exportable en CSV. Le cas de capacité vérifie les
 trois plafonds sur des bougies fictives alignées. Les rapports par régime et
 la validation multi-marché sur archives demandent une couverture plus longue.
 [Vérification du lot](../../../codex/tasks/2026-12-09_replay-postmortem/verification.md)
+
+L’application expose aussi les motifs dans le résultat sélectionné et
+compare les plafonds de positions sur deux ou trois archives exactes et
+alignées. Les tickets Scanner écartés ou expirés hors temporisation
+attestée entrent dans le journal de simulation avec leurs motifs.
+[Vérification groupée](../../../codex/tasks/2026-12-10_bloc-r11/verification.md)
 
 ## R11-03 — DASHBOARD DE SUPERVISION (P0)
 Vision utilisateur à terme : ouvrir TradingIG et surveiller principalement deux fenêtres/panneaux, sans devoir consulter en permanence tous les onglets techniques.
@@ -126,6 +138,10 @@ reste à effectuer.
 5. Ne pas aspirer les textes intégraux des articles tiers ni transmettre les identifiants de compte, positions privées ou clés.
 
 ACCEPTATION R11-04 : deux comparaisons déterministes, l'une avec contexte contemporain attesté et l'autre sans ; aucun futur dans la première, WAIT explicite dans la seconde. Aucun appel réseau/IA pendant les tests unitaires.
+
+L’analyse IA facultative part du comparatif agrégé dans Strategy Lab.
+Le contenu, le modèle et la limite de jetons sont affichés avant
+confirmation. Le résultat est présenté sous forme d’hypothèses à vérifier.
 
 ## R11-05 — QUALITÉ, DOCUMENTATION ET HANDOFF R10/R11 (P0 POUR CLÔTURE)
 1. Ajouter de véritables tests de replay/integration avec plusieurs fixtures déterministes (y compris gaps, stop et TP dans la même M1, session fermée, changement environnement/EPIC, positions simultanées, partiels, redémarrage, provenance Macro/IA, stress config).

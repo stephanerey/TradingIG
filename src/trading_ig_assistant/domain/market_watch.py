@@ -61,6 +61,7 @@ class WatchItem:
     markets: tuple[CanonicalUnderlyingId, ...] = ()
     scheduled_date: date | None = None
     gdp_release: QuarterlyGdpRelease | None = None
+    evidence_received_at_utc: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.item_id.strip() or not self.title.strip() or not self.source.strip():
@@ -84,11 +85,17 @@ class WatchItem:
             self.published_at_utc,
             self.scheduled_at_utc,
             self.updated_at_utc,
+            self.evidence_received_at_utc,
         ):
             if value is not None and (
                 value.tzinfo is None or value.utcoffset() != UTC.utcoffset(value)
             ):
                 raise ValueError("market watch timestamps must use UTC")
+        if (
+            self.evidence_received_at_utc is not None
+            and self.evidence_received_at_utc < self.observed_at_utc
+        ):
+            raise ValueError("watch evidence cannot precede its first receipt")
         for value in (self.published_at_utc, self.updated_at_utc):
             if value is not None and value > self.observed_at_utc:
                 raise ValueError("observed source metadata cannot be future-dated")
@@ -162,3 +169,5 @@ class MarketWatchSnapshot:
     sources: tuple[WatchSourceState, ...]
     error: str | None = None
     sentiments: tuple[MarketSentiment, ...] = ()
+    auto_start_public: bool = False
+    auto_start_save_failed: bool = False

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -54,6 +56,7 @@ from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionCon
 from trading_ig_assistant.app.qt_research_read_model_controller import ResearchReadModelController
 from trading_ig_assistant.app.qt_runtime_bridge import RuntimeQtBridge
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
+from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import (
     RuntimeUIFacade,
@@ -66,6 +69,7 @@ from trading_ig_assistant.persistence.repositories import (
     MarketAIAnalysisRepository,
     MarketCandleRepository,
     MarketDataEventRepository,
+    ResearchExperimentRepository,
 )
 from trading_ig_assistant.persistence.research_quota_store import (
     JsonResearchQuotaStore,
@@ -86,10 +90,13 @@ from trading_ig_assistant.services.market_watch_service import MarketWatchServic
 from trading_ig_assistant.services.quote_candle_fallback_service import (
     QuoteCandleFallbackService,
 )
+from trading_ig_assistant.services.research_experiment_service import ResearchExperimentService
 from trading_ig_assistant.services.research_quota_service import ResearchQuotaManager
 from trading_ig_assistant.services.research_read_model_service import (
     ResearchReadModelService,
 )
+from trading_ig_assistant.services.strategy_lab_dataset_service import StrategyLabDatasetService
+from trading_ig_assistant.services.strategy_lab_runner import StrategyLabRunner
 from trading_ig_assistant.services.technical_research_journal import (
     TechnicalResearchRecorder,
 )
@@ -124,6 +131,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
         research_read_model_service: ResearchReadModelService | None = None,
+        strategy_lab_runner: StrategyLabRunner | None = None,
+        strategy_lab_ai_key_reader: Callable[[], str | None] | None = None,
         workspace_persistence: bool = False,
     ) -> None:
         super().__init__()
@@ -148,6 +157,14 @@ class MainWindowV2(QtWidgets.QMainWindow):
             if research_read_model_service is not None
             else None
         )
+        self._strategy_lab = (
+            StrategyLabController(
+                strategy_lab_runner, self, openai_key_reader=strategy_lab_ai_key_reader,
+            )
+            if strategy_lab_runner is not None else None
+        )
+        if self._strategy_lab is not None:
+            self._strategy_lab.ready_to_close.connect(self.close)
         self._quote_candle_fallback_service = QuoteCandleFallbackService()
         self._watchlist_environment = self._config.environment
         self._watchlist_account_id = self._initial_watchlist_account_id()
@@ -172,6 +189,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._research_reads.data_quality_changed.connect(self.router.set_data_quality_snapshot)
             self._research_reads.strategy_lab_changed.connect(self.router.set_research_snapshot)
             self._research_reads.ready_to_close.connect(self.close)
+            if self._strategy_lab is not None:
+                self._strategy_lab.completed.connect(self._research_reads.refresh_research)
         self.router.followed_product_epics_changed.connect(
             self._on_followed_product_epics_changed
         )
@@ -293,9 +312,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.paper_stop_requested.connect(controller.move_stop)
         self.router.paper_close_requested.connect(controller.request_close)
         self.router.paper_submission_requested.connect(self._confirm_paper_submission)
+        self.router.scanner_draft_archival_requested.connect(controller.archive_scanner_draft)
         controller.message.connect(self._on_paper_message)
         controller.error.connect(self._on_paper_message)
         controller.submission_completed.connect(self.router.show_paper_submission_result)
+        controller.scanner_draft_archived.connect(self.router.show_scanner_draft_archived)
         controller.state_changed.connect(lambda _has_state: self._sync_paper_stream_scope())
         if self._research_reads is not None:
             controller.lifecycle_changed.connect(self._research_reads.refresh_dashboard)
@@ -442,6 +463,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._ig_profiles_controller,
             self._manual_demo_controller,
             self._market_watch_controller,
+            strategy_lab_controller=self._strategy_lab,
         )
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
@@ -726,6 +748,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._strategy_lab is not None and not self._strategy_lab.close():
+            event.ignore()
+            return
         if self._research_reads is not None and not self._research_reads.close():
             event.ignore()
             return
@@ -876,6 +901,15 @@ def run_gui_v2() -> int:
     def watch_gdelt_provider() -> GdeltNewsProvider | None:
         return GdeltNewsProvider() if config.api_providers["gdelt"].enabled else None
 
+    def save_watch_auto_start(enabled: bool) -> None:
+        original = config.market_intelligence
+        config.market_intelligence = replace(original, watch_auto_start=enabled)
+        try:
+            save_config(config, config_path)
+        except (OSError, ValueError):
+            config.market_intelligence = original
+            raise
+
     market_watch_controller = MarketWatchController(
         MarketWatchService(
             (
@@ -889,6 +923,8 @@ def run_gui_v2() -> int:
             JournalEventRepository(candle_store),
         ),
         openai_key_reader=lambda: enabled_api_key("openai"),
+        auto_start_public=config.market_intelligence.watch_auto_start,
+        save_auto_start_public=save_watch_auto_start,
     )
     intelligence_runtime = MarketIntelligenceRuntime(
         official_providers=official_news_providers,
@@ -946,6 +982,14 @@ def run_gui_v2() -> int:
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,
         research_read_model_service=ResearchReadModelService(candle_store),
+        strategy_lab_runner=StrategyLabRunner(
+            StrategyLabDatasetService(MarketCandleRepository(candle_store)),
+            ResearchExperimentService(ResearchExperimentRepository(candle_store)),
+            market_watch_service=MarketWatchService(
+                official_market_watch_sources(), JournalEventRepository(candle_store),
+            ),
+        ),
+        strategy_lab_ai_key_reader=lambda: enabled_api_key("openai"),
         workspace_persistence=True,
     )
     window.show()

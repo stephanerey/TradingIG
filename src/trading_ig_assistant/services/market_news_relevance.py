@@ -23,7 +23,15 @@ _ECB_POLICY = re.compile(
 )
 _EU_MATERIAL = re.compile(
     r"\b(?:tariffs?|customs dut(?:y|ies)|energy supply|natural gas|oil imports?|"
-    r"bank capital|single market barriers|export controls?|trade agreement)\b"
+    r"bank capital|single market barriers|export controls?|trade agreements?)\b"
+)
+_US_TRADE = re.compile(
+    r"\b(?:tariffs?|customs dut(?:y|ies)|export controls?|trade agreements?|"
+    r"semiconductors?|advanced computing|artificial intelligence infrastructure)\b"
+)
+_ENERGY_POLICY = re.compile(
+    r"\b(?:crude oil|oil imports?|oil exports?|petroleum|energy supply|natural gas|"
+    r"shipping disruption)\b"
 )
 _GENERIC_GOLD = {Category.CENTRAL_BANK, Category.INFLATION, Category.RATES, Category.FX}
 _GENERAL_US_TECH = {
@@ -33,6 +41,17 @@ _GENERAL_US_TECH = {
     Category.RATES,
     Category.CENTRAL_BANK,
 }
+
+
+def official_policy_markets(source_id: str, headline: str) -> tuple[Market, ...]:
+    title = normalize_headline(headline)
+    if source_id == "council-eu-press-rss":
+        indices = (Market.FRANCE_40, Market.GERMANY_40) if _EU_MATERIAL.search(title) else ()
+    elif source_id == "white-house-presidential-actions":
+        indices = (Market.US_TECH_100,) if _US_TRADE.search(title) else ()
+    else:
+        return ()
+    return (*indices, Market.US_CRUDE) if _ENERGY_POLICY.search(title) else indices
 
 
 def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
@@ -47,6 +66,12 @@ def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
 
     url = urlsplit(item.source_url)
     title = normalize_headline(item.title)
+    if (
+        url.hostname == "www.whitehouse.gov"
+        and url.path.startswith("/presidential-actions/")
+        and market in official_policy_markets("white-house-presidential-actions", item.title)
+    ):
+        return 2
     if market in _EU_INDICES:
         host = url.hostname
         if host == "www.insee.fr" and url.path.startswith("/fr/statistiques/"):
@@ -68,7 +93,11 @@ def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
         return 0
 
     if market is Market.US_CRUDE:
-        return 2 if item.category is Category.ENERGY else 0
+        return (
+            2 if item.category is Category.ENERGY
+            or (url.hostname == "www.consilium.europa.eu" and _ENERGY_POLICY.search(title))
+            else 0
+        )
     if market is Market.SPOT_GOLD:
         return 2 if item.category in _GENERIC_GOLD else 0
     return 2 if item.category in _GENERAL_US_TECH else 0

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from trading_ig_assistant.domain.analysis import DataState, Strategy
 from trading_ig_assistant.domain.replay import (
     ReplayDataset,
@@ -17,6 +19,7 @@ def run_strategy_replay(
     strategy: Strategy,
     *,
     required_warmup_points: int = 0,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[ReplaySignalEvidence, ...]:
     if strategy.strategy_id != config.strategy_id:
         raise ValueError("replay strategy does not match experiment provenance")
@@ -30,6 +33,8 @@ def run_strategy_replay(
     previous_decision = None
     signal_ids: set[str] = set()
     for frame in frames:
+        if checkpoint is not None:
+            checkpoint()
         signal = strategy.evaluate(frame.indicator_input)
         if signal.strategy_id != config.strategy_id:
             raise ValueError("replay signal strategy does not match experiment provenance")

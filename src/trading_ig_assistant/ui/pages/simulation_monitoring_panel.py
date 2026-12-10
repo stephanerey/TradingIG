@@ -42,6 +42,7 @@ _STATE_FILTERS = {
     "watching": frozenset({"detected", "watching", "qualified", "approved", "submitted"}),
     "executed": frozenset({"executed", "closed"}),
     "refused": frozenset({"blocked", "rejected", "failed"}),
+    "withdrawn": frozenset({"cancelled"}),
     "expired": frozenset({"expired"}),
 }
 _STATES = frozenset(state.value for state in ProposalState)
@@ -54,6 +55,8 @@ _REASONS = frozenset(reason.value for reason in RiskRejectionReason) | {
     "local_paper_broker_submission",
     "local_simulation_fill_confirmed",
     "local_simulation_position_closed",
+    "scanner_ticket_withdrawn",
+    "scanner_ticket_expired",
 }
 _PROPOSAL_COLUMNS = ("product", "strategy", "state", "reason", "updated_utc", "valid_utc")
 _POSITION_COLUMNS = (
@@ -879,6 +882,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         strategy = self.strategy_filter.currentData()
         if (
             (states is not None and item.state not in states)
+            or (self.status_filter.currentData() == "withdrawn" and not item.scanner_unsubmitted)
             or (instrument is not None and item.instrument_id != instrument)
             or (strategy is not None and item.strategy_id != strategy)
         ):
@@ -1003,7 +1007,9 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             )
             review = proposal.scanner_review_audit
             if review is not None:
-                lines.extend(self._archived_review_lines(review))
+                lines.extend(
+                    self._archived_review_lines(review, unsubmitted=proposal.scanner_unsubmitted)
+                )
                 lines.extend(("", tr("monitor.review.lifecycle")))
             elif proposal.scanner_origin and proposal.signal_id:
                 lines.append(tr("monitor.scanner_origin").format(signal=proposal.signal_id))
@@ -1031,14 +1037,19 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         if self.detail_text.toPlainText() != text:
             self.detail_text.setPlainText(text)
 
-    def _archived_review_lines(self, audit: ScannerProposalReviewAudit) -> list[str]:
+    def _archived_review_lines(
+        self, audit: ScannerProposalReviewAudit, *, unsubmitted: bool,
+    ) -> list[str]:
         tr = self._language.text
+        signal_label = (
+            "monitor.review.unsubmitted_signals" if unsubmitted else "monitor.review.signals"
+        )
         lines = [
-            tr("monitor.review.signals").format(
+            tr(signal_label).format(
                 initial=audit.initial_signal_id, final=audit.final_signal_id
             ),
             "",
-            tr("monitor.review.heading"),
+            tr("monitor.review.unsubmitted_heading" if unsubmitted else "monitor.review.heading"),
         ]
         for step in audit.steps:
             state = tr(f"monitor.tickets.state.{step.state}")

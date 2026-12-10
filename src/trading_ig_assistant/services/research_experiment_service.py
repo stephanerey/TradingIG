@@ -71,19 +71,19 @@ class ResearchExperimentService:
     ) -> ResearchExperimentRecord:
         parameters_json = _canonical_json(parameters)
         assumptions_json = _canonical_json(execution_assumptions)
-        identity = _digest(
+        identity = _experiment_id(
             dataset_id,
             dataset_version,
             dataset_sha256,
             strategy_id,
             strategy_version,
             code_revision,
-            replay_mode.value,
+            replay_mode,
             parameters_json,
             assumptions_json,
         )
         experiment = ResearchExperimentRecord(
-            experiment_id=f"research-{identity[:24]}",
+            experiment_id=identity,
             created_at_utc=self._now_provider(),
             dataset_id=dataset_id,
             dataset_version=dataset_version,
@@ -246,6 +246,57 @@ class ResearchExperimentService:
 
 def _canonical_json(value: Mapping[str, Any]) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def identify_research_experiment(
+    *,
+    dataset_id: str,
+    dataset_version: str,
+    dataset_sha256: str,
+    strategy_id: str,
+    strategy_version: str,
+    code_revision: str,
+    replay_mode: ReplayMode,
+    parameters: Mapping[str, Any],
+    execution_assumptions: Mapping[str, Any],
+) -> str:
+    """Compute the journal identity before an experiment has completed."""
+    return _experiment_id(
+        dataset_id,
+        dataset_version,
+        dataset_sha256,
+        strategy_id,
+        strategy_version,
+        code_revision,
+        replay_mode,
+        _canonical_json(parameters),
+        _canonical_json(execution_assumptions),
+    )
+
+
+def _experiment_id(
+    dataset_id: str,
+    dataset_version: str,
+    dataset_sha256: str,
+    strategy_id: str,
+    strategy_version: str,
+    code_revision: str,
+    replay_mode: ReplayMode,
+    parameters_json: str,
+    assumptions_json: str,
+) -> str:
+    identity = _digest(
+        dataset_id,
+        dataset_version,
+        dataset_sha256,
+        strategy_id,
+        strategy_version,
+        code_revision,
+        replay_mode.value,
+        parameters_json,
+        assumptions_json,
+    )
+    return f"research-{identity[:24]}"
 
 
 def _digest(*parts: str) -> str:
