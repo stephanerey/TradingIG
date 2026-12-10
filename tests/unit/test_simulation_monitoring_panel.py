@@ -117,7 +117,7 @@ def test_linked_scanner_proposal_shows_its_actual_risk_review_and_source(monitor
     detail = panel.detail_text.toPlainText()
     assert "Signal d’origine scanner-breakout-001" in detail
     assert "Plafond global atteint" in detail
-    assert "Perte estimée 3.50 EUR · Budget 15.00 EUR" in detail
+    assert "Perte estimée 3,50 EUR · Budget 15,00 EUR" in detail
     assert "Positions au contrôle 2/2 · Marché 0/1" in detail
 
     language.set_locale("en_US")

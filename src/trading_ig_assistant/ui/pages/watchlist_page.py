@@ -53,6 +53,7 @@ from trading_ig_assistant.domain.products import (
     ProductType,
     TradableProduct,
 )
+from trading_ig_assistant.domain.proposal_risk_audit import build_proposal_risk_audit
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.candle_aggregation_service import chart_update_ohlc
 from trading_ig_assistant.services.indicator_service import (
@@ -69,7 +70,10 @@ from trading_ig_assistant.ui.chart_view import (
     ChartView,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
-from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
+from trading_ig_assistant.ui.models.scanner_ticket_status import (
+    ScannerTicketStatus,
+    record_scanner_ticket_transition,
+)
 from trading_ig_assistant.ui.pages.paper_ticket_preparation import (
     PaperTicketPreparationWidget,
 )
@@ -83,6 +87,9 @@ class _PreparedScannerTicket:
     instrument: str
     preparation: PaperTicketPreparationWidget
     hold_until_utc: datetime | None = None
+    preview_review: ScannerTicketReview | None = None
+    wait_reason_codes: tuple[str, ...] = ()
+    last_status: ScannerTicketStatus | None = None
 
 
 class WatchlistPage(QtWidgets.QWidget):
@@ -768,22 +775,29 @@ class WatchlistPage(QtWidgets.QWidget):
         return self._review_scanner_ticket(ticket, self._now()).signal
 
     def _scanner_review_blocker(self, ticket: _PreparedScannerTicket) -> str | None:
+        ticket.wait_reason_codes = ()
         epic = ticket.origin.product_epic
         if self._scanner_tickets.get(epic) is not ticket:
+            ticket.wait_reason_codes = ("SCANNER_TICKET_UNAVAILABLE",)
             return self._language.text("watchlist.scanner_proposal.unavailable")
         now = self._now()
         review = self._review_scanner_ticket(ticket, now)
+        ticket.preview_review = review
         if review.signal is None:
+            ticket.wait_reason_codes = (review.reason_code,)
             return self._scanner_review_message(review)
         product = self._scanner_ticket_product(epic)
         if product is None:
+            ticket.wait_reason_codes = ("CATALOGUE_QUOTE_UNAVAILABLE",)
             return self._language.text("watchlist.scanner_proposal.quote")
         if review.hold_until_utc is not None and (
             product.provenance.received_at_utc is None
             or product.provenance.received_at_utc < review.hold_until_utc
         ):
+            ticket.wait_reason_codes = ("POST_ANNOUNCEMENT_QUOTE_REQUIRED",)
             return self._language.text("watchlist.scanner_proposal.post_announcement_quote")
         preparation = self._prepare_product(product, ticket.binding, now)
+        ticket.wait_reason_codes = preparation.reason_codes
         return " · ".join(
             self._language.text(f"paper.ticket.reason.{reason}")
             for reason in preparation.reason_codes
@@ -850,25 +864,9 @@ class WatchlistPage(QtWidgets.QWidget):
                         snapshot.price_evidence.fresh_until_utc + timedelta(milliseconds=1)
                     )
             preparation.refresh_scanner_draft(review.signal)
-            feedback = preparation.draft.scanner_feedback
-            signal = preparation.draft.scanner_signal
-            if feedback is not None and signal is not None:
-                reason = " · ".join(
-                    self._language.text(f"monitor.reason.{code}") for code in feedback.reason_codes
-                ) or feedback.reason
-                holding = review.reason_code == "CALENDAR_HOLD"
-                if holding:
-                    reason = (
-                        review.calendar_event.title if review.calendar_event is not None
-                        else self._language.text("monitor.tickets.calendar_hold")
-                    )
-                rows.append(ScannerTicketStatus(
-                    epic=epic, instrument=ticket.instrument, side=signal.side,
-                    state=feedback.state, reason=reason,
-                    hold_until_utc=review.hold_until_utc if holding else None,
-                    valid_until_utc=signal.valid_until_utc if feedback.state == "ready" else None,
-                    reevaluated=signal.signal_id != ticket.origin.signal_id,
-                ))
+            self._record_scanner_status(ticket)
+            if ticket.last_status is not None:
+                rows.append(ticket.last_status)
             if review.reevaluate_at_utc is not None:
                 deadlines.append(review.reevaluate_at_utc)
         self._publish_scanner_tickets(tuple(rows))
@@ -876,6 +874,41 @@ class WatchlistPage(QtWidgets.QWidget):
         if deadline is not None:
             delay_ms = ceil((deadline - now).total_seconds() * 1000)
             self._scanner_review_timer.start(min(delay_ms, 2_147_483_647))
+
+    def _record_scanner_status(self, ticket: _PreparedScannerTicket) -> None:
+        draft = ticket.preparation.draft
+        feedback = draft.scanner_feedback
+        signal = draft.scanner_signal
+        if feedback is None or signal is None:
+            return
+        reason = " · ".join(
+            self._language.text(f"monitor.reason.{code}") for code in feedback.reason_codes
+        ) or feedback.reason
+        hold = None
+        review = ticket.preview_review
+        if review is not None and ticket.wait_reason_codes == ("CALENDAR_HOLD",):
+            hold = review.hold_until_utc
+            reason = (
+                review.calendar_event.title if review.calendar_event is not None
+                else self._language.text("monitor.tickets.calendar_hold")
+            )
+        risk = None
+        if draft.last_decision is not None and draft.last_submission is not None:
+            risk = build_proposal_risk_audit(
+                draft.last_decision, draft.last_submission.risk_snapshot.reference_currency
+            )
+        status = ScannerTicketStatus(
+            epic=signal.product_epic, instrument=ticket.instrument, side=signal.side,
+            state=feedback.state, reason=reason, hold_until_utc=hold,
+            valid_until_utc=signal.valid_until_utc if feedback.state == "ready" else None,
+            reevaluated=signal.signal_id != ticket.origin.signal_id, risk_audit=risk,
+        )
+        reason_codes = feedback.reason_codes or ticket.wait_reason_codes
+        ticket.last_status = record_scanner_ticket_transition(
+            status, ticket.last_status, at_utc=self._now(),
+            reason_code=reason_codes or feedback.reason,
+            signal_id=signal.signal_id,
+        )
 
     def _clear_scanner_tickets(self) -> None:
         for ticket in tuple(self._scanner_tickets.values()):
@@ -986,6 +1019,7 @@ class WatchlistPage(QtWidgets.QWidget):
             candidate, lambda: self._scanner_review_signal(ticket),
             context_blocker=lambda: self._scanner_review_blocker(ticket),
         ):
+            self._record_scanner_status(ticket)
             if prep is self._default_preparation:
                 self._default_preparation = self._new_paper_preparation()
             self.tabs.setCurrentWidget(self.trade_plan_panel)

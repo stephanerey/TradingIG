@@ -15,7 +15,6 @@ from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM, P
 from trading_ig_assistant.app.projections.research_dashboard import (
     PositionReviewVM,
     ProposalWatchVM,
-    RecentDecisionVM,
     ResearchDashboardVM,
 )
 from trading_ig_assistant.app.projections.scanner_observation import (
@@ -24,9 +23,13 @@ from trading_ig_assistant.app.projections.scanner_observation import (
 )
 from trading_ig_assistant.domain.journal import PnlStatus
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
+from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
 from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
-from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
+from trading_ig_assistant.ui.models.scanner_ticket_status import (
+    ScannerTicketStatus,
+    ScannerTicketTransition,
+)
 from trading_ig_assistant.utils.money import format_money
 
 _UNKNOWN = "—"
@@ -59,6 +62,7 @@ _POSITION_COLUMNS = (
 )
 _SCANNER_COLUMNS = ("market", "signal", "technical", "reason")
 _SCANNER_TICKET_COLUMNS = ("product", "direction", "state", "reason", "deadline_utc")
+_TICKET_HISTORY_COLUMNS = ("ticket_decided_utc", "state", "reason", "deadline_utc")
 _SCANNER_SIGNAL_REASONS = frozenset(
     {
         "breakout_confirmed",
@@ -166,6 +170,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._snapshot: ResearchDashboardVM | None = None
         self._scanner_observations: tuple[ScannerObservationRow, ...] = ()
         self._scanner_tickets: tuple[ScannerTicketStatus, ...] = ()
+        self._ticket_detail_epic: str | None = None
         self._open_positions: dict[tuple[str, str, str], list[PositionRowVM]] = {}
         self._close_events: dict[tuple[str, str], list[PaperJournalRowVM]] = {}
         self._selected_proposal_id: str | None = None
@@ -193,6 +198,31 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         ticket_panel.layout().addWidget(self.scanner_ticket_status)
         self.scanner_ticket_table.doubleClicked.connect(self._request_scanner_ticket)
         self.open_scanner_ticket_button.clicked.connect(self._open_selected_scanner_ticket)
+
+        self._ticket_history_model = _MonitoringTableModel(language, _TICKET_HISTORY_COLUMNS)
+        self._ticket_history_heading, self.scanner_ticket_history_table, self._ticket_details = (
+            self._table(self._ticket_history_model)
+        )
+        history_table = self.scanner_ticket_history_table
+        history_table.setObjectName("scannerTicketHistory")
+        history_table.verticalHeader().setDefaultSectionSize(20)
+        history_header = history_table.horizontalHeader()
+        history_header.setFixedHeight(24)
+        for column, width in ((0, 149), (1, 128), (3, 154)):
+            history_header.resizeSection(column, width)
+        history_header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        self.scanner_ticket_risk = QtWidgets.QLabel()
+        self.scanner_ticket_risk.setObjectName("scannerTicketRisk")
+        self.scanner_ticket_risk.setTextFormat(QtCore.Qt.PlainText)
+        self.scanner_ticket_risk.setWordWrap(True)
+        self.scanner_ticket_risk.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._ticket_details.layout().insertWidget(0, self.scanner_ticket_risk)
+        ticket_panel.layout().addWidget(self._ticket_details)
+        self.scanner_ticket_table.selectionModel().currentRowChanged.connect(
+            self._refresh_scanner_ticket_details
+        )
         layout.addWidget(ticket_panel)
 
         self._scanner_model = _MonitoringTableModel(language, _SCANNER_COLUMNS)
@@ -361,6 +391,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         tr = self._language.text
         self._ticket_heading.setText(tr("monitor.tickets.heading"))
         self.scanner_ticket_table.setAccessibleName(tr("monitor.tickets.heading"))
+        self.scanner_ticket_history_table.setAccessibleName(tr("monitor.tickets.history_name"))
         self.scanner_ticket_status.setText(tr("monitor.tickets.empty"))
         self.open_scanner_ticket_button.setText(tr("monitor.tickets.open"))
         self.open_scanner_ticket_button.setToolTip(tr("monitor.tickets.open_tooltip"))
@@ -373,6 +404,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             label.setText(tr(f"monitor.filter.{field}"))
         for model in (
             self._scanner_ticket_model,
+            self._ticket_history_model,
             self._scanner_model,
             self._proposal_model,
             self._position_model,
@@ -388,13 +420,16 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         rows = self._scanner_tickets
         table = self.scanner_ticket_table
         previously_selected = table.currentIndex().data(QtCore.Qt.UserRole)
-        self._scanner_ticket_model.set_rows(tuple(self._scanner_ticket_row(row) for row in rows))
-        if rows:
-            selected = next(
-                (index for index, row in enumerate(rows) if row.epic == previously_selected), 0
+        with QtCore.QSignalBlocker(table.selectionModel()):
+            self._scanner_ticket_model.set_rows(
+                tuple(self._scanner_ticket_row(row) for row in rows)
             )
-            if selected != table.currentIndex().row():
-                table.selectRow(selected)
+            if rows:
+                selected = next(
+                    (index for index, row in enumerate(rows) if row.epic == previously_selected), 0
+                )
+                if selected != table.currentIndex().row():
+                    table.selectRow(selected)
         row_height = table.verticalHeader().defaultSectionSize()
         viewport_height = table.horizontalHeader().height() + min(2, len(rows)) * row_height + 2
         if table.maximumHeight() != viewport_height:
@@ -402,6 +437,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         table.setVisible(bool(rows))
         self.scanner_ticket_status.setVisible(not rows)
         self.open_scanner_ticket_button.setVisible(bool(rows))
+        self._refresh_scanner_ticket_details()
 
     def _scanner_ticket_row(self, row: ScannerTicketStatus) -> _TableRow:
         tr = self._language.text
@@ -417,18 +453,82 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         if row.reevaluated:
             details.append(tr("monitor.tickets.reevaluated"))
 
+        time_cell, time_detail = self._ticket_deadline(row)
+        if time_detail:
+            details.append(time_detail)
+        return _TableRow(
+            row.epic, None, (instrument, side, state, reason, time_cell), "\n".join(details)
+        )
+
+    def _ticket_deadline(
+        self, row: ScannerTicketStatus | ScannerTicketTransition
+    ) -> tuple[str, str]:
         if row.state == "waiting":
             deadline, kind = row.hold_until_utc, "resume"
         else:
             deadline = row.valid_until_utc if row.state == "ready" else None
             kind = "valid"
-        time_cell = _UNKNOWN
-        if deadline is not None:
-            label = tr(f"monitor.tickets.{kind}")
-            time_cell = label.format(time=deadline.strftime(tr("monitor.tickets.short_time")))
-            details.append(label.format(time=f"{_time(deadline)} UTC"))
+        if deadline is None:
+            return _UNKNOWN, ""
+        tr = self._language.text
+        label = tr(f"monitor.tickets.{kind}")
+        return (
+            label.format(time=deadline.strftime(tr("monitor.tickets.short_time"))),
+            label.format(time=f"{_time(deadline)} UTC"),
+        )
+
+    def _refresh_scanner_ticket_details(self) -> None:
+        epic = self.scanner_ticket_table.currentIndex().data(QtCore.Qt.UserRole)
+        selected = next((ticket for ticket in self._scanner_tickets if ticket.epic == epic), None)
+        changes = selected.transitions if selected is not None else ()
+        audit = selected.risk_audit if selected is not None else None
+        risk = " · ".join(line.strip() for line in self._risk_lines(audit))
+        if risk != self.scanner_ticket_risk.text():
+            self.scanner_ticket_risk.setText(risk)
+        history = tuple(
+            self._scanner_ticket_history_row(index, transition)
+            for index, transition in reversed(tuple(enumerate(changes)))
+        )
+        self._ticket_history_model.set_rows(history)
+        table = self.scanner_ticket_history_table
+        if epic != self._ticket_detail_epic:
+            self._ticket_detail_epic = epic
+            table.scrollToTop()
+        height = (
+            table.horizontalHeader().height()
+            + min(2, len(history)) * table.verticalHeader().defaultSectionSize()
+            + 2
+        )
+        if height != table.maximumHeight():
+            table.setFixedHeight(height)
+        tr = self._language.text
+        heading = tr("monitor.tickets.history").format(epic=epic) if epic else ""
+        if heading != self._ticket_history_heading.text():
+            self._ticket_history_heading.setText(heading)
+        self._ticket_details.setVisible(bool(history or risk))
+        self.scanner_ticket_risk.setVisible(bool(risk))
+        self._ticket_history_heading.setVisible(bool(history))
+        table.setVisible(bool(history))
+
+    def _scanner_ticket_history_row(
+        self, index: int, transition: ScannerTicketTransition
+    ) -> _TableRow:
+        tr = self._language.text
+        timestamp = _time(transition.at_utc)
+        state = tr(f"monitor.tickets.state.{transition.state}")
+        reason = transition.reason or (
+            tr("monitor.tickets.reevaluated") if transition.reevaluated else _UNKNOWN
+        )
+        deadline, time_detail = self._ticket_deadline(transition)
+        notes = [f"{timestamp} UTC · {state}", reason]
+        if time_detail:
+            notes.append(time_detail)
+        notes.extend(line.strip() for line in self._risk_lines(transition.risk_audit))
         return _TableRow(
-            row.epic, None, (instrument, side, state, reason, time_cell), "\n".join(details)
+            f"{transition.at_utc.isoformat()}:{index}",
+            None,
+            (timestamp, state, reason, deadline),
+            "\n".join(notes),
         )
 
     def _open_selected_scanner_ticket(self) -> None:
@@ -862,7 +962,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 lines.append(f"{_time(transition.occurred_at_utc)} · {state} · {reason}")
                 if codes:
                     lines.append(f"    {codes}")
-                lines.extend(self._risk_lines(transition))
+                lines.extend(self._risk_lines(transition.risk_audit))
                 if transition.position_id:
                     lines.append(
                         tr("monitor.position_reference").format(position=transition.position_id)
@@ -871,17 +971,17 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         if self.detail_text.toPlainText() != text:
             self.detail_text.setPlainText(text)
 
-    def _risk_lines(self, transition: RecentDecisionVM) -> list[str]:
-        audit = transition.risk_audit
+    def _risk_lines(self, audit: ProposalRiskAudit | None) -> list[str]:
         if audit is None:
             return []
         tr = self._language.text
         lines: list[str] = []
         if audit.estimated_loss is not None or audit.budget is not None:
+            separator = QtCore.QLocale(self._language.locale).decimalPoint()
             lines.append(
                 tr("monitor.risk_amounts").format(
-                    loss=_money(audit.estimated_loss, audit.currency),
-                    budget=_money(audit.budget, audit.currency),
+                    loss=_money(audit.estimated_loss, audit.currency, decimal_point=separator),
+                    budget=_money(audit.budget, audit.currency, decimal_point=separator),
                 )
             )
         exposure = audit.exposure
@@ -932,10 +1032,12 @@ def _number(value: Decimal | None) -> str:
     return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
 
 
-def _money(value: Decimal | None, currency: str | None, *, signed: bool = False) -> str:
+def _money(
+    value: Decimal | None, currency: str | None, *, signed: bool = False, decimal_point: str = "."
+) -> str:
     if value is None or not currency:
         return _UNKNOWN
-    return f"{format_money(value, signed=signed)} {currency}"
+    return f"{format_money(value, signed=signed, decimal_point=decimal_point)} {currency}"
 
 
 def _pnl(value: Decimal | None, currency: str | None, *, estimated: bool = False) -> str:

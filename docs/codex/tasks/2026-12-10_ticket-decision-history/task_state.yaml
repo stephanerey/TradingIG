@@ -1,0 +1,21 @@
+schema_version: 1
+task_id: "2026-12-10_ticket-decision-history"
+status: verified
+objective: "Expliquer le passage entre les états d’un ticket Scanner avant sa soumission."
+scope:
+  allowed: ["interface Qt", "chronologie en mémoire", "lecture des faits de risque", "tests hors ligne"]
+  excluded: ["ordres IG", "stockage persistant supplémentaire", "ouverture automatisée"]
+requirements: ["SR Method 4.1", "dates UTC", "motifs successifs", "faits de risque attestés", "confirmation manuelle"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/domain/proposal_risk_audit.py"
+  - "src/trading_ig_assistant/ui/models/scanner_ticket_status.py"
+  - "src/trading_ig_assistant/ui/pages/watchlist_page.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/ui/i18n/catalogs.py"
+verification:
+  status: pass
+  checks: ["transitions", "isolation par contrat", "horloge", "risque", "Windows Qt", "régression"]
+next_action: "Vérifier sur une séance suivie la lisibilité et la pertinence des motifs."
+stop_reason: null

@@ -102,7 +102,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
   détail des transitions et positions du journal de simulation. Les montants
   de la session se rattachent à l’identité de l’intention et du produit.
   Les tickets Scanner préparés ont leur propre état courant, transmis par
-  `ui/models/scanner_ticket_status.py`. Leur accès rouvre le ticket source.
+  `ui/models/scanner_ticket_status.py` avec les dernières transitions et
+  les faits du contrôle de risque. Leur accès rouvre le ticket source.
 - `ui/pages/scanner_page.py`, `ui/models/product_table_model.py`, `ui/models/scanner_market_table_model.py` : catalogue complet en premier onglet, filtre local instantané, ajout explicite d'un produit exact aux valeurs suivies, fraîcheur et quatre vues scanner par marché de référence.
 - `ui/pages/watchlist_page.py`, `ui/pages/paper_ticket_preparation.py` : liste utilisateur initialement vide pour tout nouveau couple environnement/compte, ajout depuis le catalogue courant, retrait manuel et persistance des EPIC exacts sans transposition DEMO/LIVE. Le graphique est session-only sur le produit suivi; les signaux techniques ne sont projetés que lorsqu'un binding explicite les relie au Scanner et sont filtrés sur ce produit exact. La fiche de preuves et le brouillon de simulation restent évalués par le TicketBuilder/RiskEngine existant; après confirmation explicite par défaut à Non, seule une position locale peut être ouverte et aucune commande broker n'est exposée.
 - `ui/pages/positions_page.py`, `ui/pages/history_page.py` : positions et historique d’ordres IG DEMO en lecture seule, alimentés par le contrôleur du ticket manuel, et positions PAPER dans Simulation. L’historique Paper conserve son journal filtrable, son PnL et ses statistiques par devise.

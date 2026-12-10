@@ -107,6 +107,13 @@ compteur d’exposition exact au moment du refus restent à instrumenter.
 [Vérification du lot](../../../codex/tasks/2026-12-09_supervision-proposals/verification.md)
 [Vérification du suivi Scanner](../../../codex/tasks/2026-12-09_scanner-supervision/verification.md)
 
+Le 10 décembre 2026, les tickets Scanner préparés ont reçu une vue de
+suivi avant soumission. Le détail du brouillon montre ses transitions
+horodatées, les motifs et les chiffres attestés par le contrôle de risque,
+dont les compteurs d’exposition disponibles. La chronologie du brouillon
+est limitée à la session. Le journal des soumissions conserve son parcours.
+[Vérification de la chronologie](../../../codex/tasks/2026-12-10_ticket-decision-history/verification.md)
+
 ## R11-04 — POST-MORTEM MACRO/IA CONSULTATIF (P1)
 1. Réutiliser les faits structurés et les snapshots Macro/IA historiques R10 : disponibilité réelle à la date, instrument, horizon, modèle et version de prompt, source/provenance, validité et codes d'incertitude.
 2. Exposer des expériences sur les MÊMES données, fenêtres, stratégie, hypothèses de fill et coûts : TECHNICAL_ONLY versus MACRO_GUARDED. Conserver les cas où le contexte historique est absent comme UNKNOWN/WAIT ; ne jamais reconstruire a posteriori une opinion IA disponible « à l'époque ».

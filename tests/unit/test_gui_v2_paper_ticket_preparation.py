@@ -595,11 +595,45 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         watchlist.select_reference_epic(france)
         watchlist.technical_table.cellDoubleClicked.emit(0, 0)
         france_editor = watchlist.paper_ticket_preparation.draft
+        QtTest.QTest.qWait(20)
+
+        def status(epic):
+            return next(row for row in watchlist.scanner_ticket_statuses if row.epic == epic)
+
+        first_france_decision = status(france).transitions[-1]
+        assert first_france_decision.state == "ready"
+        assert first_france_decision.at_utc == NOW
+        assert first_france_decision.risk_audit is not None
+        assert first_france_decision.risk_audit.estimated_loss < Decimal("10")
+        clock[0] += timedelta(seconds=1)
         france_editor.quantity.setValue(50.0)
         QtTest.QTest.qWait(20)
         assert not france_editor.execute_button.isEnabled()
-        assert france_editor.last_decision is not None
-        assert RiskRejectionReason.PER_TRADE_LIMIT in france_editor.last_decision.reasons
+        france_evaluation = france_editor.last_decision
+        assert france_evaluation is not None
+        assert RiskRejectionReason.PER_TRADE_LIMIT in france_evaluation.reasons
+        blocked_france_decision = status(france).transitions[-1]
+        blocked_france_audit = blocked_france_decision.risk_audit
+        assert blocked_france_decision.state == "blocked"
+        assert blocked_france_decision.at_utc == now()
+        assert blocked_france_audit is not None
+        assert blocked_france_audit.currency == "EUR"
+        assert blocked_france_audit.budget == Decimal("10")
+        assert blocked_france_audit.estimated_loss > blocked_france_audit.budget
+        assert blocked_france_audit.estimated_loss == france_evaluation.estimated_loss_reference
+        assert blocked_france_audit.exposure == france_evaluation.exposure
+        assert status(france).transitions == (first_france_decision, blocked_france_decision)
+
+        clock[0] += timedelta(seconds=1)
+        france_editor.quantity.setValue(45.0)
+        QtTest.QTest.qWait(20)
+        current_france_audit = status(france).risk_audit
+        assert current_france_audit is not None
+        assert current_france_audit.budget < current_france_audit.estimated_loss
+        assert current_france_audit.estimated_loss < blocked_france_audit.estimated_loss
+        assert status(france).transitions == (first_france_decision, blocked_france_decision)
+        france_editor.quantity.setValue(50.0)
+        QtTest.QTest.qWait(20)
 
         router.open_page("dashboard")
         dashboard = window.findChild(DashboardPage)
@@ -607,6 +641,8 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         panel = dashboard.simulation_monitoring
         dashboard.tabs.setCurrentWidget(panel)
         tickets = panel.scanner_ticket_table
+        history = panel.scanner_ticket_history_table
+        risk = panel.scanner_ticket_risk
         QtTest.QTest.qWait(20)
 
         def find_ticket(epic):
@@ -629,22 +665,60 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         assert "Achat" in side
         assert state == "En attente"
         assert "FOMC" in reason and cutoff.strftime("%H:%M") in deadline
+        (before_conference,) = status(gold).transitions
+        assert before_conference.at_utc == NOW
+        assert before_conference.state == "waiting"
+        assert before_conference.hold_until_utc == cutoff
+        assert before_conference.risk_audit is None
         assert cells(france)[2] == "Bloqué"
         assert "Plafond de risque par trade atteint" in cells(france)[3]
         assert controller.session.position_snapshots() == ()
+
+        tickets.setCurrentIndex(find_ticket(france))
+        assert history.isVisible() and risk.isVisible()
+        assert history.model().rowCount() == 2
+        assert history.model().index(0, 1).data() == "Bloqué"
+        assert history.model().index(1, 1).data() == "Prêt à confirmer"
+        assert "Perte estimée" in risk.text() and "Budget" in risk.text()
         tickets.setCurrentIndex(find_ticket(gold))
+        assert history.model().rowCount() == 1
+        assert history.model().index(0, 1).data() == "En attente"
+        assert risk.isHidden()
 
         clock[0] = cutoff + timedelta(seconds=2)
         publish_signals("breakout:gold:after")
         publish_context()
         QtTest.QTest.qWait(20)
         assert cells(gold)[2] != "Prêt à confirmer"
+        awaiting_price = status(gold).transitions[-1]
+        assert awaiting_price.state == "waiting"
+        assert awaiting_price.at_utc == now()
+        assert awaiting_price.hold_until_utc is None
+        assert awaiting_price.risk_audit is None
+        assert status(gold).transitions == (before_conference, awaiting_price)
+        clock[0] += timedelta(seconds=1)
         publish_prices()
         QtTest.QTest.qWait(20)
         assert router.current_key == "dashboard"
         assert cells(gold)[2] == "Prêt à confirmer"
         assert cells(france)[2] == "Bloqué"
         assert tickets.currentIndex().data(QtCore.Qt.UserRole) == gold
+        first_gold_ready = status(gold).transitions[-1]
+        assert first_gold_ready.state == "ready"
+        assert first_gold_ready.at_utc == now()
+        assert first_gold_ready.reevaluated
+        assert first_gold_ready.valid_until_utc == cutoff + timedelta(minutes=5, seconds=2)
+        assert first_gold_ready.risk_audit == status(gold).risk_audit
+        assert first_gold_ready.risk_audit is not None
+        assert first_gold_ready.risk_audit.estimated_loss < first_gold_ready.risk_audit.budget
+        france_history = status(france).transitions
+        assert france_history[:2] == (first_france_decision, blocked_france_decision)
+
+        clock[0] += timedelta(seconds=1)
+        publish_prices()
+        QtTest.QTest.qWait(20)
+        assert status(gold).transitions == (before_conference, awaiting_price, first_gold_ready)
+        assert status(france).transitions == france_history
 
         clock[0] += timedelta(seconds=QUOTE_FRESHNESS_SECONDS, milliseconds=-200)
         publish_context()
@@ -654,16 +728,43 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         QtTest.QTest.qWait(250)
         assert cells(gold)[2] != "Prêt à confirmer"
         assert "cotation" in cells(gold)[3].casefold()
+        expired_quote = status(gold).transitions[-1]
+        assert expired_quote.at_utc == now()
+        assert expired_quote.state == "waiting"
+        assert expired_quote.risk_audit is None
+        assert status(gold).risk_audit is None
+        assert risk.isHidden()
+        assert history.model().index(0, 1).data() == "En attente"
+        old_risk_tooltip = history.model().index(1, 1).data(QtCore.Qt.ToolTipRole)
+        assert "Budget" in old_risk_tooltip and "Perte estimée" in old_risk_tooltip
+        clock[0] += timedelta(milliseconds=100)
         publish_prices()
         QtTest.QTest.qWait(20)
         assert cells(gold)[2] == "Prêt à confirmer"
+        recovered_quote = status(gold).transitions[-1]
+        assert recovered_quote.state == "ready"
+        assert recovered_quote.risk_audit == first_gold_ready.risk_audit
+        assert status(gold).transitions == (
+            before_conference, awaiting_price, first_gold_ready, expired_quote, recovered_quote,
+        )
+        clock[0] += timedelta(milliseconds=100)
         publish_prices(include_gold=False)
         QtTest.QTest.qWait(20)
         assert cells(gold)[2] == "En attente"
         assert "cotation" in cells(gold)[3].casefold()
+        clock[0] += timedelta(milliseconds=100)
         publish_prices()
         QtTest.QTest.qWait(20)
         assert cells(gold)[2] == "Prêt à confirmer"
+        gold_history = status(gold).transitions
+        assert [row.state for row in gold_history] == [
+            "waiting", "waiting", "ready", "waiting", "ready", "waiting", "ready",
+        ]
+        assert [row.at_utc for row in gold_history] == sorted({row.at_utc for row in gold_history})
+        assert status(france).transitions[:2] == (first_france_decision, blocked_france_decision)
+        assert risk.isVisible()
+        assert history.model().rowCount() == len(gold_history)
+        assert history.model().index(0, 1).data() == "Prêt à confirmer"
         assert tickets.currentIndex().data(QtCore.Qt.UserRole) == gold
         assert not confirmations
         assert controller.session.orders() == ()
@@ -710,6 +811,7 @@ def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypat
         router.open_page("dashboard")
         router.set_market_context("DEMO", "DIFFERENT-TEST-ACCOUNT")
         assert tickets.model().rowCount() == 0
+        assert history.isHidden() and risk.isHidden()
     finally:
         window.close()
         app.processEvents()

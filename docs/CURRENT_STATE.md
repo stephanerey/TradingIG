@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Chronologie des tickets de simulation — 2026-12-10
+
+Dans **Tableau de bord → Suivi simulation**, la ligne sélectionnée affiche
+les changements d’état, les motifs et leurs heures UTC. Le contrôle de
+risque courant indique la perte estimée, le budget et les plafonds de
+positions lorsque l’évaluation fournit ces chiffres. Chaque transition
+conserve les valeurs qui étaient disponibles à ce moment. La chronologie
+du brouillon reste en mémoire pendant la session. L’ouverture reste
+soumise à confirmation manuelle dans le ticket.
+[Vérification](codex/tasks/2026-12-10_ticket-decision-history/verification.md)
+
 ## Tickets préparés dans le tableau de bord — 2026-12-10
 
 **Tableau de bord → Suivi simulation** affiche les tickets préparés à

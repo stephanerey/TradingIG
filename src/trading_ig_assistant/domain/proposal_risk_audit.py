@@ -19,8 +19,10 @@ class ProposalRiskAudit:
     exposure: RiskExposureFacts | None
 
 
-def risk_audit_provenance(decision: RiskDecision, reference_currency: str) -> tuple[str, ...]:
-    """Store only the allowed facts from the same authoritative risk decision."""
+def build_proposal_risk_audit(
+    decision: RiskDecision, reference_currency: str
+) -> ProposalRiskAudit | None:
+    """Read the numeric facts of a risk decision without filling in absent values."""
     if not any(
         value is not None
         for value in (
@@ -29,14 +31,25 @@ def risk_audit_provenance(decision: RiskDecision, reference_currency: str) -> tu
             decision.exposure,
         )
     ):
+        return None
+    return ProposalRiskAudit(
+        currency=reference_currency.strip().upper(),
+        budget=decision.budget_reference,
+        estimated_loss=decision.estimated_loss_reference,
+        exposure=decision.exposure,
+    )
+
+
+def risk_audit_provenance(decision: RiskDecision, reference_currency: str) -> tuple[str, ...]:
+    """Store only the allowed facts from the same authoritative risk decision."""
+    audit = build_proposal_risk_audit(decision, reference_currency)
+    if audit is None:
         return ()
-    exposure = decision.exposure
+    exposure = audit.exposure
     payload = [
-        reference_currency.strip().upper(),
-        str(decision.budget_reference) if decision.budget_reference is not None else None,
-        str(decision.estimated_loss_reference)
-        if decision.estimated_loss_reference is not None
-        else None,
+        audit.currency,
+        str(audit.budget) if audit.budget is not None else None,
+        str(audit.estimated_loss) if audit.estimated_loss is not None else None,
         [
             exposure.global_used,
             exposure.global_limit,
