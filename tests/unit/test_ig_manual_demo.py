@@ -487,6 +487,239 @@ def test_working_orders_exact_read_endpoint(key):
     assert http.calls[0][2]["VERSION"] == "2"
 
 
+def _working_order(*, expiration: str | None = None):
+    return {
+        "workingOrderData": {
+            "dealId": DEAL,
+            "direction": "BUY",
+            "epic": PILOT_EPIC,
+            "orderSize": "0.5",
+            "currencyCode": "EUR",
+            "orderLevel": "7560.2",
+            "orderType": "LIMIT",
+            "stopDistance": "20",
+            "limitDistance": "40",
+            "timeInForce": "GOOD_TILL_CANCELLED" if expiration is None else "GOOD_TILL_DATE",
+            "goodTillDateISO": expiration,
+            "guaranteedStop": False,
+            "dma": False,
+        },
+        "marketData": {"epic": PILOT_EPIC, "instrumentType": "INDICES", "expiry": "-"},
+    }
+
+
+def _new_working_order(**overrides):
+    fields = {
+        "epic": PILOT_EPIC,
+        "direction": OrderDirection.BUY,
+        "size": Decimal("0.5"),
+        "order_type": "LIMIT",
+        "level": Decimal("7560.2"),
+        "stop_distance": Decimal("20"),
+        "deal_reference": REFERENCE,
+    }
+    return fields | overrides
+
+
+@pytest.mark.parametrize("expiration", [None, "2026-12-10T12:45", "2026-12-10T13:45:00+01:00"])
+def test_working_orders_read_exact_epic_types_risks_and_expiration(expiration):
+    adapter, _ = _adapter({"workingOrders": [_working_order(expiration=expiration)]})
+
+    (order,) = adapter.working_orders()
+    assert order.deal_id == DEAL and DEAL not in repr(order)
+    assert order.epic == PILOT_EPIC and order.instrument_type == "INDICES" and order.expiry == "-"
+    assert order.direction is OrderDirection.BUY and order.order_type == "LIMIT"
+    assert order.currency == "EUR" and order.size == Decimal("0.5")
+    assert order.level == Decimal("7560.2")
+    assert (order.stop_distance, order.limit_distance) == (Decimal("20"), Decimal("40"))
+    assert order.guaranteed_stop is False and order.dma is False
+    expected_date = datetime(2026, 12, 10, 12, 45, tzinfo=UTC) if expiration else None
+    assert order.good_till_date_utc == expected_date
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"epic": "NOT.THE.SAME"},
+        {"orderType": "MARKET"},
+        {"timeInForce": "GOOD_TILL_DATE"},
+        {"goodTillDateISO": "2026-12-10T12:45"},
+        {"orderLevel": "NaN"},
+        {"guaranteedStop": None},
+    ],
+)
+def test_malformed_working_order_counts_for_exposure_and_fails_detailed_read(fields):
+    row = _working_order()
+    row["workingOrderData"].update(fields)
+    adapter, _ = _adapter({"workingOrders": [row]}, {"workingOrders": [row]})
+
+    assert adapter.has_working_orders()
+    with pytest.raises(DemoProtocolError):
+        adapter.working_orders()
+
+
+@pytest.mark.parametrize(
+    ("body_fields", "time_in_force", "wire_date"),
+    [
+        ({}, "GOOD_TILL_CANCELLED", None),
+        (
+            {
+                "direction": OrderDirection.SELL,
+                "order_type": "STOP",
+                "limit_distance": Decimal("40"),
+                "good_till_date_utc": datetime(2026, 12, 10, 12, 45, tzinfo=UTC),
+            },
+            "GOOD_TILL_DATE",
+            "2026/12/10 12:45:00",
+        ),
+    ],
+)
+def test_create_native_working_order_attests_demo_session_and_sends_exact_payload(
+    body_fields, time_in_force, wire_date
+):
+    adapter, http = _adapter(
+        {"accountId": ACCOUNT, "currency": "EUR"}, {"dealReference": REFERENCE},
+    )
+    before_send = []
+    kwargs = _new_working_order(**body_fields)
+
+    assert adapter.create_working_order(
+        **kwargs, before_send=lambda: before_send.append(len(http.calls))
+    ) == REFERENCE
+    assert before_send == [1]
+    method, url, headers, body = http.calls[-1]
+    assert (method, url, headers["VERSION"]) == (
+        "POST", f"{IG_DEMO_BASE_URL}/workingorders/otc", "2",
+    )
+    assert body == ({
+        "epic": PILOT_EPIC,
+        "expiry": "-",
+        "currencyCode": "EUR",
+        "type": kwargs["order_type"],
+        "direction": kwargs["direction"].value,
+        "size": 0.5,
+        "level": 7560.2,
+        "guaranteedStop": False,
+        "forceOpen": True,
+        "stopDistance": 20,
+        "timeInForce": time_in_force,
+        "dealReference": REFERENCE,
+    } | ({"goodTillDate": wire_date, "limitDistance": 40} if wire_date else {}))
+
+
+def test_update_and_delete_native_working_order_use_v2_and_preserve_expiry():
+    adapter, http = _adapter(
+        {"workingOrders": [_working_order(expiration="2026-12-10T12:45")]},
+        {"accountId": ACCOUNT, "currency": "EUR"}, {"dealReference": REFERENCE},
+        {"accountId": ACCOUNT, "currency": "EUR"}, {"dealReference": REFERENCE},
+    )
+    (order,) = adapter.working_orders()
+
+    reference = adapter.update_working_order(
+        order, level=Decimal("7559.1"), stop_distance=Decimal("10"), limit_distance=Decimal("45"),
+    )
+    assert reference == REFERENCE
+    assert adapter.cancel_working_order(order) == REFERENCE
+    action_path = f"{IG_DEMO_BASE_URL}/workingorders/otc/{DEAL}"
+    assert http.calls[2][:3] == (
+        "PUT", action_path,
+        {
+            "Accept": "application/json; charset=UTF-8",
+            "VERSION": "2",
+            "CST": "synthetic-cst",
+            "X-SECURITY-TOKEN": "synthetic-token",
+        },
+    )
+    assert http.calls[2][3] == {
+        "goodTillDate": "2026/12/10 12:45:00",
+        "guaranteedStop": False,
+        "level": 7559.1,
+        "stopDistance": 10,
+        "limitDistance": 45,
+        "timeInForce": "GOOD_TILL_DATE",
+        "type": "LIMIT",
+    }
+    assert http.calls[4] == ("DELETE", action_path, http.calls[2][2], None)
+
+
+def test_working_order_requires_the_client_reference_in_the_broker_acknowledgement():
+    adapter, http = _adapter(
+        {"accountId": ACCOUNT, "currency": "EUR"}, {"dealReference": "DOES_NOT_MATCH"},
+    )
+
+    with pytest.raises(DemoProtocolError, match="acknowledgement"):
+        adapter.create_working_order(**_new_working_order())
+    assert [call[0] for call in http.calls] == ["GET", "POST"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"epic": "NON.PILOT.EPIC"},
+        {"size": Decimal("1")},
+        {"direction": "BUY"},
+        {"order_type": "MARKET"},
+        {"level": Decimal("NaN")},
+        {"stop_distance": None},
+        {"good_till_date_utc": datetime(2026, 12, 10, 12, 45)},
+        {"good_till_date_utc": NOW},
+    ],
+)
+def test_working_order_create_fails_before_network_for_unqualified_ticket(fields):
+    adapter, http = _adapter()
+
+    with pytest.raises(DemoScopeError):
+        adapter.create_working_order(**_new_working_order(**fields))
+    assert not http.calls
+
+
+def test_working_order_mutations_reject_live_and_wrong_session_before_write():
+    adapter, http = _adapter(
+        {"workingOrders": [_working_order()]},
+        {"accountId": "OTHER-DEMO", "currency": "EUR"},
+    )
+    (order,) = adapter.working_orders()
+
+    with pytest.raises(DemoPreflightError):
+        adapter.cancel_working_order(order)
+    assert [call[0] for call in http.calls] == ["GET", "GET"]
+
+    adapter._adapter.environment = IGEnvironment.LIVE
+    with pytest.raises(DemoScopeError):
+        adapter.create_working_order(**_new_working_order())
+    with pytest.raises(DemoScopeError):
+        adapter.update_working_order(
+            order, level=order.level, stop_distance=Decimal("10"),
+            limit_distance=order.limit_distance,
+        )
+    with pytest.raises(DemoScopeError):
+        adapter.cancel_working_order(order)
+    assert [call[0] for call in http.calls] == ["GET", "GET"]
+
+
+def test_cannot_modify_non_pilot_order_or_remove_existing_protection():
+    adapter, http = _adapter({"workingOrders": [_working_order()]})
+    (order,) = adapter.working_orders()
+    out_of_scope_fields = (
+        {"guaranteed_stop": True}, {"dma": True}, {"instrument_type": "KNOCKOUTS_INDICES"},
+    )
+    for fields in out_of_scope_fields:
+        with pytest.raises(DemoScopeError):
+            adapter.cancel_working_order(replace(order, **fields))
+    with pytest.raises(DemoProtocolError):
+        adapter.cancel_working_order(replace(order, deal_id="../unsafe"))
+    with pytest.raises(DemoScopeError):
+        adapter.update_working_order(
+            order, level=order.level, stop_distance=Decimal("21"),
+            limit_distance=order.limit_distance,
+        )
+    with pytest.raises(DemoScopeError):
+        adapter.update_working_order(
+            order, level=order.level, stop_distance=Decimal("20"), limit_distance=None,
+        )
+    assert [call[0] for call in http.calls] == ["GET"]
+
+
 def _transaction_body(*rows):
     return {
         "transactions": list(rows),
@@ -708,6 +941,24 @@ def test_order_history_requires_a_bounded_period_and_reports_empty_separately():
     with pytest.raises(DemoProtocolError):
         adapter.order_history(starts_at_utc=START, ends_at_utc=NOW)
     assert len(http.calls) == 2
+
+
+def test_working_order_history_preserves_trigger_level_and_broker_action():
+    row = _order_activity(
+        "LIMIT_ORDER_AMENDED", direction="BUY", level=7560.2, occurred="2026-12-08T11:00:00",
+    ) | {"type": "WORKING_ORDER"}
+    body = {"activities": [row], "metadata": {"paging": {"next": None}}}
+    adapter, _ = _adapter(body, body)
+
+    start = NOW - timedelta(minutes=5)
+    (recent,) = adapter.recent_activity(starts_at_utc=start, ends_at_utc=NOW)
+    (historical,) = adapter.order_history(starts_at_utc=start, ends_at_utc=NOW).activities
+    for activity in (recent, historical):
+        assert activity.activity_type == "WORKING_ORDER"
+        assert activity.level == Decimal("7560.2")
+        assert activity.affected_deals == ((DEAL, "LIMIT_ORDER_AMENDED"),)
+        assert activity.deal_reference == REFERENCE
+        assert DEAL not in repr(activity)
 
 
 def test_demo_urllib_blocks_redirect_and_hides_broker_response_details(monkeypatch, caplog):

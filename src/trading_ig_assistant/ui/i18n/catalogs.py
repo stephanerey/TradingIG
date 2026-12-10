@@ -433,6 +433,38 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watchlist.no_market": "Aucun marché de référence sélectionné.",
         "watchlist.no_product": "Aucun produit suivi",
+        "barrier_demo.title": "Barrière et niveau de knock-out · IG DEMO",
+        "barrier_demo.quantity": "Quantité indicative",
+        "barrier_demo.target": "Prime cible (points)",
+        "barrier_demo.none": "Aucune",
+        "barrier_demo.exposure.CALL": "Hausse (Call)",
+        "barrier_demo.exposure.PUT": "Baisse (Put)",
+        "barrier_demo.exposure.unknown": "Inconnue",
+        "barrier_demo.from_label": " d’après le catalogue",
+        "barrier_demo.contract": (
+            "Exposition {side} · KO du sous-jacent {ko} · Échéance {expiry} · État IG {state}"
+        ),
+        "barrier_demo.quote": (
+            "Prime d’achat {premium} points · Cotée {time} · Reçue {received}"
+            " · {source} · Valeur par point et par contrat {unit_value}"
+        ),
+        "barrier_demo.source.rest": "Détails IG",
+        "barrier_demo.source.stream": "Flux de prix IG",
+        "barrier_demo.awaiting_details": "Détails IG du contrat exact non attestés.",
+        "barrier_demo.missing.ko": "niveau de KO",
+        "barrier_demo.missing.premium": "prime d’achat",
+        "barrier_demo.missing.value": "devise ou valeur du point par contrat",
+        "barrier_demo.missing.time": "cotation récente non différée",
+        "barrier_demo.unavailable": "Chiffrage indisponible · Preuves manquantes {fields}",
+        "barrier_demo.estimate": (
+            "Prime totale {prime} {currency} · Perte maximale au KO {loss} {currency}"
+            " · Résultat brut à la prime cible {target}"
+        ),
+        "barrier_demo.constraints": (
+            "Estimations avant frais. Le KO appartient au contrat et le stop CFD est distinct."
+            " Une Barrière Call ou Put"
+            " s’ouvre à l’achat sur la plateforme IG. Envoi du KO par API publique non qualifié."
+        ),
         "watchlist.remove_product": "Retirer de la liste",
         "watchlist.technical.summary": (
             "{market} · Direction {direction} · Décision {decision} · "
@@ -604,8 +636,8 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Aucune position ouverte · dernière lecture chez IG le {timestamp} (heure locale)."
         ),
         "positions.safety_manual_demo": (
-            "Passez et gérez vos ordres dans l’onglet IG DEMO manuel. "
-            "IG LIVE est en lecture seule."
+            "IG DEMO manuel pour les positions au marché. "
+            "En attente pour les ordres STOP et LIMIT. IG LIVE est en lecture seule."
         ),
         "manual_demo.tab": "IG DEMO manuel",
         "manual_demo.unavailable": "Connectez un compte CFD IG DEMO admissible.",
@@ -649,6 +681,57 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.open": "Ouvrir une position au marché avec un stop de protection",
         "manual_demo.confirm.stop": "Resserrer le stop de la position",
         "manual_demo.confirm.close": "Clôturer intégralement la position au marché",
+        "manual_demo.confirm.pending_create": "Placer un ordre en attente chez IG DEMO",
+        "manual_demo.confirm.pending_edit": "Modifier l’ordre en attente sélectionné",
+        "manual_demo.confirm.pending_cancel": "Annuler l’ordre en attente sélectionné",
+        "manual_demo.confirm.previous_entry": "Seuil de déclenchement actuel {value}",
+        "manual_demo.confirm.entry": "Seuil de déclenchement {value}",
+        "manual_demo.pending.confirm.expiry": "Validité · {value}",
+        "manual_demo.pending.heading": "Ordres en attente chez IG DEMO",
+        "manual_demo.pending.new": "Nouvel ordre en attente · France 40 au comptant (CFD EUR)",
+        "manual_demo.pending.direction": "Sens",
+        "manual_demo.pending.type": "Type d’ordre",
+        "manual_demo.pending.type.limit": "Limite (LIMIT)",
+        "manual_demo.pending.type.stop": "Déclenchement (STOP)",
+        "manual_demo.pending.type_hint": (
+            "LIMIT attend un retour à un cours plus favorable. STOP attend un franchissement."
+        ),
+        "manual_demo.pending.size": "Quantité",
+        "manual_demo.pending.entry": "Seuil de déclenchement",
+        "manual_demo.pending.stop": "Distance du stop de protection (pts)",
+        "manual_demo.pending.target": "Distance de prise de bénéfice (pts)",
+        "manual_demo.pending.column.entry": "Seuil",
+        "manual_demo.pending.column.stop": "Stop (pts)",
+        "manual_demo.pending.column.target": "Objectif (pts)",
+        "manual_demo.pending.epic": "Contrat · Devise",
+        "manual_demo.pending.expiry": "Validité",
+        "manual_demo.pending.expiry_enabled": "Fixer une échéance UTC",
+        "manual_demo.pending.gtc": "Jusqu’à annulation",
+        "manual_demo.pending.native": "Une fois confirmé, le seuil est surveillé côté IG.",
+        "manual_demo.pending.prepare": "Préparer l’ordre",
+        "manual_demo.pending.edit": "Modifier l’ordre sélectionné",
+        "manual_demo.pending.cancel": "Annuler l’ordre sélectionné",
+        "manual_demo.pending.unchecked": "Lecture des ordres en attente chez IG DEMO.",
+        "manual_demo.pending.empty": "Aucun ordre en attente sur ce compte IG DEMO.",
+        "manual_demo.pending.checked": "Ordres relus chez IG à {timestamp}.",
+        "manual_demo.pending.keep_target": "Vide · conserver l’objectif actuel",
+        "manual_demo.pending.estimates": (
+            "Au stop {loss} EUR · À l’objectif {gain} EUR · Montants bruts indicatifs"
+        ),
+        "manual_demo.pending.read_only": "Ordre consultable · Hors du périmètre du pilote manuel.",
+        "manual_demo.pending.confirmed": "Opération confirmée par IG DEMO. Ordres relus.",
+        "manual_demo.pending.confirmed_list_unavailable": (
+            "Opération confirmée par IG DEMO. La liste est temporairement indisponible."
+        ),
+        "manual_demo.error.working_orders_unavailable": "Lecture des ordres IG DEMO indisponible.",
+        "manual_demo.error.working_order_changed": (
+            "L’ordre en attente a changé ou n’est plus disponible. Relisez la liste IG."
+        ),
+        "manual_demo.error.trigger_level": (
+            "Le seuil doit rester du côté requis du cours pour ce sens et ce type d’ordre."
+        ),
+        "manual_demo.error.working_order_expiry": "Choisissez une échéance UTC encore à venir.",
+        "manual_demo.error.working_order_risk": "La modification doit respecter le risque initial.",
         "manual_demo.confirm.account": "Compte IG DEMO {account}",
         "manual_demo.confirm.pilot_account": (
             "Les ouvertures de ce pilote seront liées à ce compte DEMO."
@@ -751,6 +834,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "positions.history.close": "Clôture",
         "positions.history.partial_close": "Clôture partielle",
         "positions.history.position": "Opération de position",
+        "positions.history.pending_order": "Activité d’ordre en attente",
+        "positions.history.pending_created": "Ordre en attente créé",
+        "positions.history.pending_edited": "Ordre en attente modifié",
+        "positions.history.pending_removed": "Ordre en attente supprimé",
+        "positions.history.pending_filled": "Ordre en attente exécuté",
         "positions.history.accepted": "Acceptée",
         "positions.history.rejected": "Refusée",
         "positions.history.unknown": "Indéterminé",
@@ -2134,6 +2222,38 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watchlist.no_market": "No reference market is selected.",
         "watchlist.no_product": "No followed product",
+        "barrier_demo.title": "Barrier and knock-out level · IG DEMO",
+        "barrier_demo.quantity": "Indicative quantity",
+        "barrier_demo.target": "Target premium (points)",
+        "barrier_demo.none": "None",
+        "barrier_demo.exposure.CALL": "Bullish (Call)",
+        "barrier_demo.exposure.PUT": "Bearish (Put)",
+        "barrier_demo.exposure.unknown": "Unknown",
+        "barrier_demo.from_label": " from the catalogue",
+        "barrier_demo.contract": (
+            "Exposure {side} · Underlying KO {ko} · Expiry {expiry} · IG market state {state}"
+        ),
+        "barrier_demo.quote": (
+            "Opening premium {premium} points · Quoted {time} · Received {received}"
+            " · {source} · Value per point per contract {unit_value}"
+        ),
+        "barrier_demo.source.rest": "IG market details",
+        "barrier_demo.source.stream": "IG price stream",
+        "barrier_demo.awaiting_details": "IG details for the exact contract are unverified.",
+        "barrier_demo.missing.ko": "knock-out level",
+        "barrier_demo.missing.premium": "opening premium",
+        "barrier_demo.missing.value": "currency or value per point per contract",
+        "barrier_demo.missing.time": "fresh non-delayed quote",
+        "barrier_demo.unavailable": "Estimate unavailable · Missing evidence {fields}",
+        "barrier_demo.estimate": (
+            "Total premium {prime} {currency} · Maximum loss at KO {loss} {currency}"
+            " · Gross result at the target premium {target}"
+        ),
+        "barrier_demo.constraints": (
+            "Estimates before fees. The KO belongs to the contract. A CFD stop is separate."
+            " Buy a Barrier Call or Put"
+            " on the IG platform. KO submission through the public API is unqualified."
+        ),
         "watchlist.remove_product": "Remove from watchlist",
         "watchlist.technical.summary": (
             "{market} · Direction {direction} · Decision {decision} · "
@@ -2302,7 +2422,8 @@ CATALOGS: dict[str, dict[str, str]] = {
             "No open positions · last checked with IG on {timestamp} (local time)."
         ),
         "positions.safety_manual_demo": (
-            "Place and manage orders in the Manual IG DEMO tab. IG LIVE is read-only."
+            "Manual IG DEMO for market entries. Pending for STOP and LIMIT orders. "
+            "IG LIVE is read-only."
         ),
         "manual_demo.tab": "Manual IG DEMO",
         "manual_demo.unavailable": "Connect an eligible IG DEMO CFD account.",
@@ -2344,6 +2465,57 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.open": "Open a market position with a protective stop",
         "manual_demo.confirm.stop": "Tighten the position’s stop",
         "manual_demo.confirm.close": "Close the entire position at market",
+        "manual_demo.confirm.pending_create": "Place a working order with IG DEMO",
+        "manual_demo.confirm.pending_edit": "Edit the selected working order",
+        "manual_demo.confirm.pending_cancel": "Cancel the selected working order",
+        "manual_demo.confirm.previous_entry": "Current trigger level {value}",
+        "manual_demo.confirm.entry": "Trigger level {value}",
+        "manual_demo.pending.confirm.expiry": "Time in force · {value}",
+        "manual_demo.pending.heading": "IG DEMO working orders",
+        "manual_demo.pending.new": "New working order · France 40 cash (EUR CFD)",
+        "manual_demo.pending.direction": "Direction",
+        "manual_demo.pending.type": "Order type",
+        "manual_demo.pending.type.limit": "Limit (LIMIT)",
+        "manual_demo.pending.type.stop": "Trigger (STOP)",
+        "manual_demo.pending.type_hint": (
+            "LIMIT waits for a more favorable price. STOP waits for the price to cross the level."
+        ),
+        "manual_demo.pending.size": "Size",
+        "manual_demo.pending.entry": "Trigger level",
+        "manual_demo.pending.stop": "Protective stop distance (pts)",
+        "manual_demo.pending.target": "Take-profit distance (pts)",
+        "manual_demo.pending.column.entry": "Trigger",
+        "manual_demo.pending.column.stop": "Stop (pts)",
+        "manual_demo.pending.column.target": "Target (pts)",
+        "manual_demo.pending.epic": "Contract · Currency",
+        "manual_demo.pending.expiry": "Time in force",
+        "manual_demo.pending.expiry_enabled": "Set a UTC expiry",
+        "manual_demo.pending.gtc": "Until cancelled",
+        "manual_demo.pending.native": "After confirmation, IG monitors the trigger.",
+        "manual_demo.pending.prepare": "Prepare the order",
+        "manual_demo.pending.edit": "Edit selected order",
+        "manual_demo.pending.cancel": "Cancel selected order",
+        "manual_demo.pending.unchecked": "Checking working orders with IG DEMO.",
+        "manual_demo.pending.empty": "No working order on this IG DEMO account.",
+        "manual_demo.pending.checked": "IG order list checked at {timestamp}.",
+        "manual_demo.pending.keep_target": "Blank · keep the current take-profit",
+        "manual_demo.pending.estimates": (
+            "At stop {loss} EUR · At target {gain} EUR · Indicative gross amounts"
+        ),
+        "manual_demo.pending.read_only": "Read-only order · Outside the manual pilot scope.",
+        "manual_demo.pending.confirmed": "Confirmed by IG DEMO. Order list updated.",
+        "manual_demo.pending.confirmed_list_unavailable": (
+            "Confirmed by IG DEMO. The order list is temporarily unavailable."
+        ),
+        "manual_demo.error.working_orders_unavailable": "Could not read the IG DEMO order list.",
+        "manual_demo.error.working_order_changed": (
+            "The working order changed or is no longer available. Refresh the IG order list."
+        ),
+        "manual_demo.error.trigger_level": (
+            "Keep the trigger on the required side of the price for this order type and direction."
+        ),
+        "manual_demo.error.working_order_expiry": "Choose a future expiry in UTC.",
+        "manual_demo.error.working_order_risk": "The edit must respect the original order risk.",
         "manual_demo.confirm.account": "IG DEMO account {account}",
         "manual_demo.confirm.pilot_account": (
             "Opening orders in this pilot will use this DEMO account."
@@ -2435,6 +2607,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "positions.history.close": "Closure",
         "positions.history.partial_close": "Partial closure",
         "positions.history.position": "Position activity",
+        "positions.history.pending_order": "Working order activity",
+        "positions.history.pending_created": "Working order created",
+        "positions.history.pending_edited": "Working order amended",
+        "positions.history.pending_removed": "Working order removed",
+        "positions.history.pending_filled": "Working order filled",
         "positions.history.accepted": "Accepted",
         "positions.history.rejected": "Rejected",
         "positions.history.unknown": "Unknown",

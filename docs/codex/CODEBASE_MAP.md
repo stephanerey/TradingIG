@@ -41,6 +41,11 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `services/replay_indicator_service.py` : indicateurs réutilisés par
   les préfixes immuables des replays chronologiques du Strategy Lab.
 - `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, arrêt des ouvertures et réconciliation du pilote France 40 CFD en DEMO.
+- `adapters/ig_manual_demo.py`, `services/manual_demo_execution.py` et
+  `ui/pages/manual_demo_working_orders_panel.py` : ordres natifs STOP/LIMIT
+  du pilote, vérification de risque, réservation, confirmation et relecture.
+- `app/projections/barrier_demo.py`, `ui/pages/demo_barrier_panel.py` :
+  qualification du KO et de la prime d’un contrat Barrière IG DEMO.
 - `app/projections/account*.py`, `app/projections/dashboard*.py` : snapshot REST compte IG typé fusionné aux métriques ACCOUNT temps réel attestées et au dashboard PAPER; positions et PnL réalisé restent locaux.
 - `app/projections/scanner*.py` : cinq marchés configurés toujours visibles, prix/fraîcheur, progression OHLC, scores déterministes et raisons d'indisponibilité sans donnée inventée.
 - `app/projections/scanner_observation.py` : état avant soumission pour le

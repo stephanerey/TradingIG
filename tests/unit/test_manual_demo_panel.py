@@ -14,6 +14,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoActivity,
     DemoOrderHistory,
     DemoPosition,
+    DemoWorkingOrder,
 )
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
 from trading_ig_assistant.app import qt_manual_demo_controller
@@ -102,6 +103,8 @@ class _Execution:
         self.history_result = DemoOrderHistory((), truncated=False)
         self.history_reads = 0
         self.history_error: ManualDemoError | None = None
+        self.pending_orders = ()
+        self.working_reads = 0
         self.submissions = []
         self.pending = False
         self.uncertain = False
@@ -122,6 +125,10 @@ class _Execution:
         if self.history_error is not None:
             raise self.history_error
         return self.history_result
+
+    def working_orders(self):
+        self.working_reads += 1
+        return self.pending_orders
 
     def reconcile(self):
         self.pending = False
@@ -156,6 +163,39 @@ class _Execution:
             OrderDirection.SELL, position.size, datetime.now(UTC), position=position,
         )
 
+    def prepare_pending(
+        self, epic, side, size, order_type, level, stop, limit, good_till_date_utc,
+    ):
+        return ManualDemoTicket(
+            "opaque-pending-create", DemoAction.PENDING_CREATE, "demo-ref", epic,
+            OrderDirection(side), Decimal(size), datetime.now(UTC),
+            stop_distance=Decimal(stop), limit_distance=Decimal(limit) if limit else None,
+            order_type=order_type, entry_level=Decimal(level),
+            good_till_date_utc=good_till_date_utc,
+        )
+
+    def prepare_pending_edit(self, deal_id, level, stop_distance, limit_distance):
+        order = self.pending_orders[0]
+        assert order.deal_id == deal_id
+        return replace(
+            self.prepare_pending(
+                order.epic, order.direction, str(order.size), order.order_type, level,
+                stop_distance, limit_distance, order.good_till_date_utc,
+            ),
+            ticket_id="opaque-pending-edit", action=DemoAction.PENDING_EDIT,
+            working_order=order,
+        )
+
+    def prepare_pending_cancel(self, deal_id):
+        order = self.pending_orders[0]
+        assert order.deal_id == deal_id
+        return ManualDemoTicket(
+            "opaque-pending-cancel", DemoAction.PENDING_CANCEL, "demo-ref", order.epic,
+            order.direction, order.size, datetime.now(UTC), order_type=order.order_type,
+            entry_level=order.level, working_order=order, stop_distance=order.stop_distance,
+            limit_distance=order.limit_distance,
+        )
+
     def submit(self, ticket, *, openings_blocked):
         self.submissions.append((ticket, openings_blocked))
         if self.submit_error is not None:
@@ -171,6 +211,17 @@ class _Execution:
         elif ticket.action == DemoAction.STOP:
             limit = self.current[0].limit_level
             self.current = (_verified_position(str(ticket.stop_level), limit),)
+        elif ticket.action in {DemoAction.PENDING_CREATE, DemoAction.PENDING_EDIT}:
+            assert ticket.entry_level is not None and ticket.order_type is not None
+            self.pending_orders = (DemoWorkingOrder(
+                "private-broker-working-order", ticket.epic, ticket.direction, ticket.size,
+                "EUR", ticket.entry_level, ticket.order_type, ticket.stop_distance,
+                ticket.limit_distance,
+                "GOOD_TILL_DATE" if ticket.good_till_date_utc else "GOOD_TILL_CANCELLED",
+                ticket.good_till_date_utc, False, False, "INDICES", "-",
+            ),)
+        elif ticket.action == DemoAction.PENDING_CANCEL:
+            self.pending_orders = ()
         else:
             self.current = ()
         return self.current
@@ -226,6 +277,105 @@ def _confirm_next(integrated_panel, response):
 
     panel.present_confirmation = show
     return seen, controller, panel
+
+
+def test_native_working_order_tab_creates_edits_and_cancels_with_explicit_consent(
+    integrated_panel,
+):
+    _, execution, controller, market_panel = integrated_panel
+    page = market_panel.window().findChild(PositionsPage)
+    panel = page.working_orders_panel
+    assert panel is not None
+    page.tabs.setCurrentWidget(panel)
+    _wait_until_idle(controller)
+    assert execution.working_reads == 1
+    assert "No working order" in panel.status.text()
+
+    responses = iter([QtWidgets.QMessageBox.No, *([QtWidgets.QMessageBox.Yes] * 3)])
+    confirmations = []
+    original = panel.present_confirmation
+
+    def show(ticket_id, summary):
+        confirmations.append(summary)
+        original(ticket_id, summary)
+        response = next(responses)
+        dialog = panel._confirmation
+        assert dialog.defaultButton() == dialog.button(QtWidgets.QMessageBox.No)
+        QtCore.QTimer.singleShot(0, dialog.button(response).click)
+
+    panel.present_confirmation = show
+    panel.arm_openings.click()
+    panel.direction.setCurrentIndex(0)
+    panel.entry_level.setText("120")
+    panel.stop_distance.setText("15")
+    panel.limit_distance.setText("25")
+    panel.expiry_enabled.setChecked(True)
+    assert "At stop -7.50 EUR" in panel.estimates.text()
+    panel.prepare_order.click()
+    _wait_until_idle(controller)
+    assert len(confirmations) == 1
+    assert "Trigger level 120" in confirmations[0] and "UTC" in confirmations[0]
+    assert execution.submissions == []
+
+    panel.prepare_order.click()
+    _wait_until_idle(controller)
+    assert panel.orders.rowCount() == 1
+    assert panel.orders.item(0, 4).text() == "120"
+    assert "private-broker" not in repr(panel._snapshot)
+    assert "Confirmed by IG DEMO" in page.manual_demo_submission.text()
+    panel.orders.selectRow(0)
+
+    def accept_edit():
+        dialog = QtWidgets.QApplication.activeModalWidget()
+        level, stop, _target = dialog.findChildren(QtWidgets.QLineEdit)
+        level.setText("119")
+        stop.setText("14")
+        dialog.accept()
+
+    QtCore.QTimer.singleShot(0, accept_edit)
+    panel.edit_order.click()
+    _wait_until_idle(controller)
+    assert panel.orders.item(0, 4).text() == "119"
+    assert panel.orders.item(0, 5).text() == "14"
+    assert "Current trigger level 120" in confirmations[-1]
+    create, edit = (ticket for ticket, _blocked in execution.submissions)
+    assert create.good_till_date_utc == edit.good_till_date_utc
+    assert create.limit_distance == edit.limit_distance
+
+    panel.arm_openings.click()
+    assert not panel.edit_order.isEnabled() and panel.cancel_order.isEnabled()
+    panel.cancel_order.click()
+    _wait_until_idle(controller)
+    assert panel.orders.rowCount() == 0
+    assert [ticket.action for ticket, _blocked in execution.submissions] == [
+        DemoAction.PENDING_CREATE, DemoAction.PENDING_EDIT, DemoAction.PENDING_CANCEL,
+    ]
+
+
+def test_working_order_confirmation_is_invalidated_on_switch_to_live(integrated_panel):
+    runtime, execution, controller, market_panel = integrated_panel
+    page = market_panel.window().findChild(PositionsPage)
+    panel = page.working_orders_panel
+    assert panel is not None
+    page.tabs.setCurrentWidget(panel)
+    _wait_until_idle(controller)
+    panel.arm_openings.click()
+    panel.direction.setCurrentIndex(0)
+    panel.entry_level.setText("120")
+    panel.stop_distance.setText("15")
+    panel.prepare_order.click()
+    for _ in range(100):
+        QtTest.QTest.qWait(5)
+        if panel._confirmation is not None:
+            break
+    assert panel._confirmation is not None
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE)
+    runtime.generation_id += 1
+    controller.sync_context()
+    assert panel._confirmation is None and not panel.prepare_order.isEnabled()
+    assert not panel.arm_openings.isEnabled() and not panel.refresh.isEnabled()
+    assert panel.orders.rowCount() == 0
+    assert execution.submissions == []
 
 
 def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):

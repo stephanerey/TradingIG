@@ -57,6 +57,7 @@
 - `src/trading_ig_assistant/app/projections/__init__.py`
 - `src/trading_ig_assistant/app/projections/account.py`
 - `src/trading_ig_assistant/app/projections/account_projection.py`
+- `src/trading_ig_assistant/app/projections/barrier_demo.py`
 - `src/trading_ig_assistant/app/projections/catalogue.py`
 - `src/trading_ig_assistant/app/projections/common.py`
 - `src/trading_ig_assistant/app/projections/dashboard.py`
@@ -248,6 +249,7 @@
 - `src/trading_ig_assistant/ui/openai_web_research.py`
 - `src/trading_ig_assistant/ui/pages/__init__.py`
 - `src/trading_ig_assistant/ui/pages/dashboard_page.py`
+- `src/trading_ig_assistant/ui/pages/demo_barrier_panel.py`
 - `src/trading_ig_assistant/ui/pages/diagnostics_page.py`
 - `src/trading_ig_assistant/ui/pages/history_page.py`
 - `src/trading_ig_assistant/ui/pages/ig_profile_form.py`
@@ -255,6 +257,7 @@
 - `src/trading_ig_assistant/ui/pages/manual_demo_history_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_positions_panel.py`
+- `src/trading_ig_assistant/ui/pages/manual_demo_working_orders_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_sentiment_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_watch_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`

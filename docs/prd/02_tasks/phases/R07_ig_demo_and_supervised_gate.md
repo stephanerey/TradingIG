@@ -10,6 +10,13 @@ streaming are validated. One separately authorized minimum-size CFD create/confi
 probe completed with final zero open positions. Barrière, Option, working-order and LIVE execution
 remain `UNSUPPORTED`; general broker execution is not activated.
 
+**Extension du 10 décembre 2026.** Les ordres natifs STOP et LIMIT du
+pilote CFD France 40 ont un parcours manuel DEMO vérifié hors ligne.
+La qualification authentifiée est prévue en séance. La fiche de
+qualification Barrière reste en lecture seule. La sélection du KO à
+l’envoi demande son propre contrat auprès d’IG.
+[Vérification groupée](../../../codex/tasks/2026-12-10_demo-ko-ordres/verification.md)
+
 **Prerequisite:** [R06](R06_paper_and_trade_manager.md) completed with actual evidence. [Canonical source sequence and SR boundaries](../../05_coding_agent/sr41_development_workflow.md).
 
 ## Goal

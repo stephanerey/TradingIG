@@ -82,6 +82,7 @@ from trading_ig_assistant.ui.models.scanner_ticket_status import (
     ScannerTicketStatus,
     record_scanner_ticket_transition,
 )
+from trading_ig_assistant.ui.pages.demo_barrier_panel import DemoBarrierPanel
 from trading_ig_assistant.ui.pages.paper_ticket_preparation import (
     PaperTicketPreparationWidget,
 )
@@ -526,6 +527,7 @@ class WatchlistPage(QtWidgets.QWidget):
             self._language.text("watchlist.remove_product")
         )
         self._default_preparation.retranslate_ui()
+        self.demo_barrier.retranslate_ui()
         for ticket in self._scanner_tickets.values():
             ticket.preparation.retranslate_ui()
         self._queue_scanner_review()
@@ -705,10 +707,22 @@ class WatchlistPage(QtWidgets.QWidget):
         self.remove_product_button.setEnabled(False)
         self.chart.clear_selected_product(self._language.text("watchlist.no_product"))
         self.chart.set_stream_status("WARMING_UP")
+        self.demo_barrier.set_contract(None, None)
         self._refresh_analysis_panels()
 
     def _refresh_paper_ticket(self) -> None:
         product = self._selected_product
+        if (
+            self._environment == "DEMO"
+            and product is not None
+            and product.product_type == "barrier"
+        ):
+            observation = product.demo_barrier
+            if observation is not None and observation.account_ref != self._account_ref:
+                observation = None
+            self.demo_barrier.set_contract((self._account_ref, product.epic), observation)
+        else:
+            self.demo_barrier.set_contract(None, None)
         if product is None:
             return
         self.paper_ticket_preparation.set_snapshot(
@@ -1300,6 +1314,8 @@ class WatchlistPage(QtWidgets.QWidget):
     def _build_trade_plan_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
+        self.demo_barrier = DemoBarrierPanel(self._language, self._now)
+        layout.addWidget(self.demo_barrier)
         scenario_row = QtWidgets.QHBoxLayout()
         self.long_plan_group, self.long_plan_text = self._scenario_group()
         self.short_plan_group, self.short_plan_text = self._scenario_group()

@@ -71,17 +71,11 @@ class ManualDemoPositionsTable(QtWidgets.QTableWidget):
         self.set_positions(self.rows)
 
 
-class ManualDemoPanel(QtWidgets.QWidget):
-    """Collect explicit user intentions without creating or changing an order."""
+class ManualDemoConfirmationPanel(QtWidgets.QWidget):
+    """Apply the same scoped, reject-by-default confirmation to both order tickets."""
 
-    open_prepare_requested = QtCore.pyqtSignal(str, str, str, str, str)
-    stop_prepare_requested = QtCore.pyqtSignal(str, str)
-    close_prepare_requested = QtCore.pyqtSignal(str)
     confirmation_requested = QtCore.pyqtSignal(str)
     confirmation_cancelled = QtCore.pyqtSignal(str)
-    refresh_requested = QtCore.pyqtSignal()
-    reconcile_requested = QtCore.pyqtSignal()
-    openings_blocked_changed = QtCore.pyqtSignal(bool)
 
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
@@ -93,6 +87,137 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self._reconciliation_required = False
         self._confirmation: QtWidgets.QMessageBox | None = None
         self._confirmation_ticket: tuple[str, int] | None = None
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._sync_controls()
+
+    def set_openings_blocked(self, blocked: bool) -> None:
+        self._openings_blocked = blocked
+        with QtCore.QSignalBlocker(self.arm_openings):
+            self.arm_openings.setChecked(not blocked)
+        self._sync_controls()
+
+    def set_reconciliation_required(self, required: bool) -> None:
+        if required and not self._reconciliation_required:
+            self._invalidate_confirmation()
+        self._reconciliation_required = required
+        self._sync_controls()
+
+    def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
+        text = self._language.text
+        decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
+        lines = [
+            text(f"manual_demo.confirm.{ticket.action}"),
+            text("manual_demo.confirm.account").format(account=ticket.account_ref),
+        ]
+        if ticket.action in {"open", "pending_create"}:
+            lines.append(text("manual_demo.confirm.pilot_account"))
+        lines.append(text("manual_demo.confirm.market").format(
+            epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
+        ))
+        if ticket.order_type is not None:
+            lines.append(text(f"manual_demo.pending.type.{ticket.order_type.lower()}"))
+            expiry = (
+                ticket.good_till_date_utc.strftime("%Y-%m-%d %H:%M UTC")
+                if ticket.good_till_date_utc is not None else text("manual_demo.pending.gtc")
+            )
+            lines.append(text("manual_demo.pending.confirm.expiry").format(value=expiry))
+        for field, value in (
+            ("size", ticket.size),
+            ("quote", ticket.quote_price),
+            ("previous_entry", ticket.previous_entry_level if ticket.action == "pending_edit"
+             else None),
+            ("entry", ticket.entry_level),
+            ("stop_distance", ticket.stop_distance),
+            ("limit_distance", ticket.limit_distance),
+            ("previous_stop", ticket.previous_stop_level),
+            ("stop_level", ticket.stop_level),
+        ):
+            if value is not None:
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
+        for field, amount in (
+            ("loss", ticket.estimated_loss),
+            ("gain", ticket.estimated_target_gain),
+            ("budget", ticket.budget),
+        ):
+            if amount is not None:
+                value = format_money(amount, decimal_point=decimal_point)
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=value))
+        if ticket.action in {"open", "pending_create", "pending_edit"}:
+            lines.append(text("manual_demo.confirm.slippage"))
+        if ticket.action in {"pending_create", "pending_edit"}:
+            lines.append(text("manual_demo.pending.native"))
+        self.present_confirmation(ticket.ticket_id, "\n".join(lines))
+
+    def present_confirmation(self, ticket_id: str, summary: str) -> None:
+        if not self._can_mutate() or not self.isVisible() or self._confirmation is not None:
+            self.confirmation_cancelled.emit(ticket_id)
+            return
+        dialog = QtWidgets.QMessageBox(self)
+        dialog.setObjectName("ManualDemoConfirmation")
+        dialog.setIcon(QtWidgets.QMessageBox.Question)
+        dialog.setWindowTitle(self._language.text("manual_demo.confirm_title"))
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        dialog.setText(f"{self._language.text('manual_demo.confirm_text')}\n\n{summary}")
+        dialog.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        dialog.setDefaultButton(QtWidgets.QMessageBox.No)
+        dialog.setEscapeButton(QtWidgets.QMessageBox.No)
+        dialog.button(QtWidgets.QMessageBox.Yes).setText(
+            self._language.text("manual_demo.confirm_yes")
+        )
+        dialog.button(QtWidgets.QMessageBox.No).setText(
+            self._language.text("manual_demo.confirm_no")
+        )
+        self._confirmation = dialog
+        self._confirmation_ticket = (ticket_id, self._epoch)
+        dialog.finished.connect(self._confirmation_finished)
+        dialog.open()
+
+    @QtCore.pyqtSlot(int)
+    def _confirmation_finished(self, answer: int) -> None:
+        dialog, ticket = self._confirmation, self._confirmation_ticket
+        self._confirmation = None
+        self._confirmation_ticket = None
+        if dialog is None or ticket is None:
+            return
+        dialog.deleteLater()
+        ticket_id, epoch = ticket
+        if (
+            answer == QtWidgets.QMessageBox.Yes
+            and self._epoch == epoch
+            and self.isVisible()
+            and self._can_mutate()
+        ):
+            self.confirmation_requested.emit(ticket_id)
+        else:
+            self.confirmation_cancelled.emit(ticket_id)
+
+    def hideEvent(self, event) -> None:
+        self._invalidate_confirmation()
+        super().hideEvent(event)
+
+    def _invalidate_confirmation(self) -> None:
+        self._epoch += 1
+        if self._confirmation is not None:
+            self._confirmation.reject()
+
+    def _can_mutate(self) -> bool:
+        return bool(self._scope) and not self._busy and not self._reconciliation_required
+
+
+class ManualDemoPanel(ManualDemoConfirmationPanel):
+    """Collect explicit user intentions without creating or changing an order."""
+
+    open_prepare_requested = QtCore.pyqtSignal(str, str, str, str, str)
+    stop_prepare_requested = QtCore.pyqtSignal(str, str)
+    close_prepare_requested = QtCore.pyqtSignal(str)
+    refresh_requested = QtCore.pyqtSignal()
+    reconcile_requested = QtCore.pyqtSignal()
+    openings_blocked_changed = QtCore.pyqtSignal(bool)
+
+    def __init__(self, language: LanguageManager) -> None:
+        super().__init__(language)
         self._status_key: str | None = None
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -228,22 +353,6 @@ class ManualDemoPanel(QtWidgets.QWidget):
             self.stop_level.clear()
         self._sync_controls()
 
-    def set_busy(self, busy: bool) -> None:
-        self._busy = busy
-        self._sync_controls()
-
-    def set_openings_blocked(self, blocked: bool) -> None:
-        self._openings_blocked = blocked
-        with QtCore.QSignalBlocker(self.arm_openings):
-            self.arm_openings.setChecked(not blocked)
-        self._sync_controls()
-
-    def set_reconciliation_required(self, required: bool) -> None:
-        if required and not self._reconciliation_required:
-            self._invalidate_confirmation()
-        self._reconciliation_required = required
-        self._sync_controls()
-
     def set_status(self, text: str) -> None:
         self._status_key = None
         self.status.setText(text)
@@ -253,87 +362,6 @@ class ManualDemoPanel(QtWidgets.QWidget):
         self._status_key = key
         self.status.setText(self._language.text(key) if key else "")
         self.status.setVisible(bool(key))
-
-    def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
-        text = self._language.text
-        decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
-        lines = [
-            text(f"manual_demo.confirm.{ticket.action}"),
-            text("manual_demo.confirm.account").format(account=ticket.account_ref),
-        ]
-        if ticket.action == "open":
-            lines.append(text("manual_demo.confirm.pilot_account"))
-        lines.append(text("manual_demo.confirm.market").format(
-            epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
-        ))
-        for field, value in (
-            ("size", ticket.size),
-            ("quote", ticket.quote_price),
-            ("stop_distance", ticket.stop_distance),
-            ("limit_distance", ticket.limit_distance),
-            ("previous_stop", ticket.previous_stop_level),
-            ("stop_level", ticket.stop_level),
-        ):
-            if value is not None:
-                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
-        for field, amount in (
-            ("loss", ticket.estimated_loss),
-            ("gain", ticket.estimated_target_gain),
-            ("budget", ticket.budget),
-        ):
-            if amount is not None:
-                value = format_money(amount, decimal_point=decimal_point)
-                lines.append(text(f"manual_demo.confirm.{field}").format(value=value))
-        if ticket.action == "open":
-            lines.append(text("manual_demo.confirm.slippage"))
-        self.present_confirmation(ticket.ticket_id, "\n".join(lines))
-
-    def present_confirmation(self, ticket_id: str, summary: str) -> None:
-        if not self._can_mutate() or not self.isVisible() or self._confirmation is not None:
-            self.confirmation_cancelled.emit(ticket_id)
-            return
-        dialog = QtWidgets.QMessageBox(self)
-        dialog.setObjectName("ManualDemoConfirmation")
-        dialog.setIcon(QtWidgets.QMessageBox.Question)
-        dialog.setWindowTitle(self._language.text("manual_demo.confirm_title"))
-        dialog.setTextFormat(QtCore.Qt.PlainText)
-        dialog.setText(f"{self._language.text('manual_demo.confirm_text')}\n\n{summary}")
-        dialog.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-        dialog.setDefaultButton(QtWidgets.QMessageBox.No)
-        dialog.setEscapeButton(QtWidgets.QMessageBox.No)
-        dialog.button(QtWidgets.QMessageBox.Yes).setText(
-            self._language.text("manual_demo.confirm_yes")
-        )
-        dialog.button(QtWidgets.QMessageBox.No).setText(
-            self._language.text("manual_demo.confirm_no")
-        )
-        self._confirmation = dialog
-        self._confirmation_ticket = (ticket_id, self._epoch)
-        dialog.finished.connect(self._confirmation_finished)
-        dialog.open()
-
-    @QtCore.pyqtSlot(int)
-    def _confirmation_finished(self, answer: int) -> None:
-        dialog, ticket = self._confirmation, self._confirmation_ticket
-        self._confirmation = None
-        self._confirmation_ticket = None
-        if dialog is None or ticket is None:
-            return
-        dialog.deleteLater()
-        ticket_id, epoch = ticket
-        if (
-            answer == QtWidgets.QMessageBox.Yes
-            and self._epoch == epoch
-            and self.isVisible()
-            and self._can_mutate()
-        ):
-            self.confirmation_requested.emit(ticket_id)
-        else:
-            self.confirmation_cancelled.emit(ticket_id)
-
-    def hideEvent(self, event) -> None:
-        self._invalidate_confirmation()
-        super().hideEvent(event)
 
     def retranslate_ui(self) -> None:
         text = self._language.text
@@ -372,17 +400,9 @@ class ManualDemoPanel(QtWidgets.QWidget):
             self.set_status_key(self._status_key)
         self._sync_controls()
 
-    def _invalidate_confirmation(self) -> None:
-        self._epoch += 1
-        if self._confirmation is not None:
-            self._confirmation.reject()
-
     def _position_selected(self) -> None:
         self.stop_level.clear()
         self._sync_controls()
-
-    def _can_mutate(self) -> bool:
-        return bool(self._scope) and not self._busy and not self._reconciliation_required
 
     def _sync_controls(self, *_args: object) -> None:
         ready = bool(self._scope) and not self._busy

@@ -36,6 +36,15 @@ _ISO_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
 )
+_ISO_ORDER_EXPIRATION = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+_WORKING_ORDERS_PATH = "/workingorders"
+_WORKING_ORDERS_OTC_PATH = f"{_WORKING_ORDERS_PATH}/otc"
+_WORKING_ORDER_TYPES = ("LIMIT", "STOP")
+_GOOD_TILL_CANCELLED = "GOOD_TILL_CANCELLED"
+_GOOD_TILL_DATE = "GOOD_TILL_DATE"
 _EUR_AMOUNT = re.compile(
     r"(?P<sign>[+-]?)(?:€\s*)?(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
 )
@@ -101,6 +110,25 @@ class DemoPosition:
     contract_size: Decimal
     market_status: str
     expiry: str = PILOT_EXPIRY
+
+
+@dataclass(frozen=True)
+class DemoWorkingOrder:
+    deal_id: str = field(repr=False)
+    epic: str
+    direction: OrderDirection
+    size: Decimal
+    currency: str
+    level: Decimal
+    order_type: str
+    stop_distance: Decimal | None
+    limit_distance: Decimal | None
+    time_in_force: str
+    good_till_date_utc: datetime | None
+    guaranteed_stop: bool
+    dma: bool
+    instrument_type: str
+    expiry: str
 
 
 @dataclass(frozen=True)
@@ -182,8 +210,15 @@ class IGManualDemoAdapter:
         return positions
 
     def has_working_orders(self) -> bool:
-        # R07 verified the gateway's path, which differs from the IG Labs reference page name.
-        body = self._request("GET", "/workingorders", version="2")
+        # Exposure is account-wide even when an order is outside the pilot.
+        return bool(self._working_order_rows())
+
+    def working_orders(self) -> tuple[DemoWorkingOrder, ...]:
+        return tuple(_parse_working_order(row) for row in self._working_order_rows())
+
+    def _working_order_rows(self) -> list[dict[str, Any]]:
+        # IG's Java client and R07 attest the spelling used by the gateway.
+        body = self._request("GET", _WORKING_ORDERS_PATH, version="2")
         keys = [key for key in ("workingOrders", "working-orders") if key in body]
         if len(keys) != 1:
             raise DemoProtocolError("IG working orders collection is missing or ambiguous.")
@@ -194,7 +229,7 @@ class IGManualDemoAdapter:
         }
         if len(deal_ids) != len(rows):
             raise DemoProtocolError("IG returned duplicate working orders.")
-        return bool(deal_ids)
+        return rows
 
     def daily_ledger(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
@@ -281,7 +316,7 @@ class IGManualDemoAdapter:
     def order_history(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime
     ) -> DemoOrderHistory:
-        """Return the recent DEMO account's position activity as one bounded page."""
+        """Return recent DEMO position and working-order activity as one bounded page."""
 
         _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(days=30))
         query = urlencode(
@@ -300,7 +335,9 @@ class IGManualDemoAdapter:
         continuation = _optional_string(paging["next"]) if paging["next"] != "" else None
         activities = []
         for row in rows:
-            if row.get("type") not in ("POSITION", "EDIT_STOP_AND_LIMIT", "SYSTEM"):
+            if row.get("type") not in (
+                "POSITION", "EDIT_STOP_AND_LIMIT", "WORKING_ORDER", "SYSTEM",
+            ):
                 continue
             if row.get("epic") is None and row.get("type") == "SYSTEM":
                 continue
@@ -382,6 +419,85 @@ class IGManualDemoAdapter:
             before_send=before_send,
         )
 
+    def create_working_order(
+        self,
+        *,
+        epic: str,
+        direction: OrderDirection,
+        size: Decimal,
+        order_type: str,
+        level: Decimal,
+        stop_distance: Decimal,
+        limit_distance: Decimal | None = None,
+        good_till_date_utc: datetime | None = None,
+        deal_reference: str,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        _require_pilot_instrument(epic, PILOT_EXPIRY, PILOT_CURRENCY)
+        if not isinstance(direction, OrderDirection):
+            raise DemoScopeError("Manual IG DEMO requires a recognized order direction.")
+        if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
+            raise DemoScopeError("Manual IG DEMO requires the exact pilot trade size.")
+        reference = _identifier(deal_reference, _REFERENCE)
+        body = _working_order_body(
+            order_type, level, stop_distance, limit_distance, good_till_date_utc,
+        )
+        body.update(
+            currencyCode=PILOT_CURRENCY,
+            dealReference=reference,
+            direction=direction.value,
+            epic=epic,
+            expiry=PILOT_EXPIRY,
+            forceOpen=True,
+            size=_outbound_decimal(size),
+        )
+        ack = self._mutation(
+            "POST", _WORKING_ORDERS_OTC_PATH, version="2", body=body, before_send=before_send,
+        )
+        if ack != reference:
+            raise DemoProtocolError("IG acknowledgement differs from the requested deal reference.")
+        return ack
+
+    def update_working_order(
+        self,
+        order: DemoWorkingOrder,
+        *,
+        level: Decimal,
+        stop_distance: Decimal,
+        limit_distance: Decimal | None,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        _require_pilot_working_order(order)
+        body = _working_order_body(
+            order.order_type, level, stop_distance, limit_distance, order.good_till_date_utc,
+        )
+        if (
+            (order.stop_distance is not None and stop_distance > order.stop_distance)
+            or (order.limit_distance is not None and limit_distance is None)
+        ):
+            raise DemoScopeError("Manual IG DEMO requires the existing order protections.")
+        return self._mutation(
+            "PUT",
+            f"{_WORKING_ORDERS_OTC_PATH}/{order.deal_id}",
+            version="2",
+            body=body,
+            before_send=before_send,
+        )
+
+    def cancel_working_order(
+        self,
+        order: DemoWorkingOrder,
+        *,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        _require_pilot_working_order(order)
+        return self._mutation(
+            "DELETE",
+            f"{_WORKING_ORDERS_OTC_PATH}/{order.deal_id}",
+            version="2",
+            before_send=before_send,
+        )
+
     def close_position(
         self, position: DemoPosition, *, before_send: Callable[[], None] | None = None
     ) -> str:
@@ -416,7 +532,7 @@ class IGManualDemoAdapter:
         path: str,
         *,
         version: str,
-        body: dict[str, Any],
+        body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> str:
@@ -583,6 +699,49 @@ def _parse_position(body: dict[str, Any]) -> DemoPosition:
     )
 
 
+def _parse_working_order(body: dict[str, Any]) -> DemoWorkingOrder:
+    order = _object(body.get("workingOrderData"))
+    market = _object(body.get("marketData"))
+    epic = _string(order.get("epic"))
+    order_type = _string(order.get("orderType"))
+    time_in_force = _string(order.get("timeInForce"))
+    if epic != market.get("epic") or order_type not in _WORKING_ORDER_TYPES:
+        raise DemoProtocolError("IG working-order instrument or type is inconsistent.")
+    return DemoWorkingOrder(
+        deal_id=_identifier(order.get("dealId"), _IDENTIFIER),
+        epic=epic,
+        direction=_direction(order.get("direction")),
+        size=_positive(order.get("orderSize")),
+        currency=_currency(order.get("currencyCode")),
+        level=_positive(order.get("orderLevel")),
+        order_type=order_type,
+        stop_distance=_optional_positive(order.get("stopDistance")),
+        limit_distance=_optional_positive(order.get("limitDistance")),
+        time_in_force=time_in_force,
+        good_till_date_utc=_working_expiration(time_in_force, order.get("goodTillDateISO")),
+        guaranteed_stop=_boolean(order.get("guaranteedStop")),
+        dma=_boolean(order.get("dma")),
+        instrument_type=_string(market.get("instrumentType")),
+        expiry=_string(market.get("expiry")),
+    )
+
+
+def _working_expiration(time_in_force: str, date_iso: Any) -> datetime | None:
+    if time_in_force == _GOOD_TILL_CANCELLED and date_iso in (None, ""):
+        return None
+    if time_in_force != _GOOD_TILL_DATE:
+        raise DemoProtocolError("IG working-order expiration is inconsistent.")
+    raw = _string(date_iso)
+    if _ISO_ORDER_EXPIRATION.fullmatch(raw) is None:
+        raise DemoProtocolError("IG working-order expiration is not an ISO-8601 timestamp.")
+    try:
+        parsed = datetime.fromisoformat(raw)
+        # IG can omit the UTC offset and seconds in this V2 field.
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise DemoProtocolError("IG working-order expiration is invalid.") from None
+
+
 def _parse_confirmation(body: dict[str, Any], reference: str) -> DemoConfirmation:
     if body.get("dealReference") != reference:
         raise DemoProtocolError("IG confirmation differs from the requested deal reference.")
@@ -655,7 +814,10 @@ def _parse_activity(
         stop_level=_optional_positive(details.get("stopLevel")),
         affected_deals=affected,
         occurred_at_utc=occurred,
-        level=_optional_positive(details.get("level")) if include_trade_fields else None,
+        level=(
+            _optional_positive(details.get("level"))
+            if include_trade_fields or row.get("type") == "WORKING_ORDER" else None
+        ),
         market_name=_optional_string(details.get("marketName")) if include_trade_fields else None,
     )
 
@@ -676,6 +838,54 @@ def _require_pilot_position(position: DemoPosition) -> None:
         or position.size != PILOT_SIZE
     ):
         raise DemoScopeError("Manual IG DEMO requires an attested pilot position.")
+
+
+def _require_pilot_working_order(order: DemoWorkingOrder) -> None:
+    _require_pilot_instrument(order.epic, order.expiry, order.currency)
+    _identifier(order.deal_id, _IDENTIFIER)
+    time_in_force = _GOOD_TILL_CANCELLED if order.good_till_date_utc is None else _GOOD_TILL_DATE
+    if (
+        order.instrument_type != "INDICES"
+        or not isinstance(order.direction, OrderDirection)
+        or not isinstance(order.size, Decimal)
+        or not order.size.is_finite()
+        or order.size != PILOT_SIZE
+        or order.guaranteed_stop is not False
+        or order.dma is not False
+        or order.order_type not in _WORKING_ORDER_TYPES
+        or order.time_in_force != time_in_force
+    ):
+        raise DemoScopeError("Manual IG DEMO requires an attested pilot working order.")
+
+
+def _working_order_body(
+    order_type: str,
+    level: Decimal,
+    stop_distance: Decimal,
+    limit_distance: Decimal | None,
+    good_till_date_utc: datetime | None,
+) -> dict[str, Any]:
+    if order_type not in _WORKING_ORDER_TYPES:
+        raise DemoScopeError("Manual IG DEMO requires a STOP or LIMIT working order.")
+    body: dict[str, Any] = {
+        "guaranteedStop": False,
+        "level": _outbound_decimal(level),
+        "stopDistance": _outbound_decimal(stop_distance),
+        "timeInForce": _GOOD_TILL_CANCELLED,
+        "type": order_type,
+    }
+    if limit_distance is not None:
+        body["limitDistance"] = _outbound_decimal(limit_distance)
+    if good_till_date_utc is not None:
+        if (
+            not isinstance(good_till_date_utc, datetime)
+            or good_till_date_utc.utcoffset() != timedelta()
+            or good_till_date_utc.microsecond
+        ):
+            raise DemoScopeError("IG working-order expiration requires exact UTC seconds.")
+        body["goodTillDate"] = good_till_date_utc.strftime("%Y/%m/%d %H:%M:%S")
+        body["timeInForce"] = _GOOD_TILL_DATE
+    return body
 
 
 def _object(value: Any) -> dict[str, Any]:

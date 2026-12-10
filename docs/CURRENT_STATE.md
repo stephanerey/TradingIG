@@ -1,5 +1,21 @@
 # CURRENT_STATE.md — TradingIG
 
+## Barrières et ordres en attente IG DEMO — 2026-12-10
+
+- **Positions et ordres → En attente** lit les ordres chez IG DEMO.
+  Le pilote France 40 CFD EUR prépare les ordres natifs STOP et LIMIT,
+  jusqu’à annulation ou jusqu’à une échéance UTC. Création, modification
+  et annulation demandent une confirmation par action. IG surveille
+  ensuite le seuil. Le journal et la relecture broker attestent l’effet.
+- **Valeurs suivies → Plan de trade** présente la fiche Barrière IG DEMO.
+  Le KO explicite, l’échéance et la prime sont affichés lorsqu’ils sont
+  attestés. La perte au KO et le résultat brut à une prime cible utilisent
+  la cotation du contrat exact et la valeur du point. L’ouverture demande
+  encore une preuve de soumission et de sélection du KO auprès d’IG.
+- Le lot technique est exercé avec un courtier fictif. La recette
+  authentifiée IG DEMO reste groupée. IG LIVE est en lecture seule.
+  [Vérification](codex/tasks/2026-12-10_demo-ko-ordres/verification.md)
+
 ## Suite R11 pendant la collecte — 2026-12-10
 
 - **Tableau de bord** ouvre le suivi de simulation. Il montre les

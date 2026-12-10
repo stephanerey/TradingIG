@@ -10,7 +10,7 @@ from trading_ig_assistant.app.qt_catalogue_controller import CatalogueSearchCont
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import Account, MarketDetails, MarketSummary
-from trading_ig_assistant.domain.market_data import Quote
+from trading_ig_assistant.domain.market_data import Quote, opaque_ig_account_ref
 from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryResult,
@@ -153,6 +153,43 @@ def test_selected_product_details_enrich_metadata_without_replacing_live_quote()
     assert row.metadata_source == "ig-rest-market-details"
     assert row.bid is not None and str(row.bid) == "8130.0"
     assert row.provenance.source == "ig-lightstreamer"
+
+
+def test_catalogue_reads_fixed_barrier_metadata_only_for_the_exact_demo_scope() -> None:
+    class BarrierAdapter(FakeSearchAdapter):
+        def search_markets(self, query: str) -> list[MarketSummary]:
+            self.queries.append(query)
+            return [MarketSummary(
+                "FIXTURE.BARRIER.FR", "France 40 Barrières Vente", "KNOCKOUTS_INDICES",
+            )]
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            return MarketDetails(epic, "France 40 Barrières Vente", {
+                "instrument": {
+                    "epic": epic, "type": "KNOCKOUTS_INDICES", "knockoutLevel": 8310,
+                },
+                "snapshot": {"marketStatus": "TRADEABLE"},
+            })
+
+    app = _application()
+    adapter = BarrierAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.search("France 40")
+    _wait(controller)
+    summary = runtime.read_catalogue().rows[0]
+    assert summary.demo_barrier is None
+    controller.resolve_product_details(summary)
+    _wait_details(controller)
+    app.processEvents()
+    row = runtime.read_catalogue().rows[0]
+    assert adapter.details_calls == ["FIXTURE.BARRIER.FR"]
+    assert row.demo_barrier is not None
+    assert row.demo_barrier.account_ref == opaque_ig_account_ref("DEMO-A")
+    assert row.demo_barrier.knockout == 8310
+    assert row.demo_barrier.exposure == "PUT"
+    assert row.demo_barrier.offer is None
 
 
 def test_scanner_page_imports_independently_and_fits_1366_width() -> None:

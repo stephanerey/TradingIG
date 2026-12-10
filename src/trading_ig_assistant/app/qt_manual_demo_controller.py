@@ -16,6 +16,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoActivity,
     DemoPosition,
     DemoScopeError,
+    DemoWorkingOrder,
 )
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
 from trading_ig_assistant.app.config import IGEnvironment
@@ -24,11 +25,13 @@ from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnecti
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.services.manual_demo_execution import (
+    DemoAction,
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoNotSentError,
     ManualDemoTicket,
     is_pilot_position,
+    is_pilot_working_order,
 )
 
 
@@ -64,6 +67,33 @@ class ManualDemoConfirmation:
     budget: Decimal | None
     limit_distance: Decimal | None = None
     estimated_target_gain: Decimal | None = None
+    order_type: str | None = None
+    entry_level: Decimal | None = None
+    good_till_date_utc: datetime | None = None
+    previous_entry_level: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class ManualDemoWorkingOrderRow:
+    order_id: str
+    epic: str
+    direction: str
+    size: Decimal
+    currency: str
+    order_type: str
+    entry_level: Decimal
+    stop_distance: Decimal | None
+    limit_distance: Decimal | None
+    time_in_force: str
+    good_till_date_utc: datetime | None
+    manageable: bool
+
+
+@dataclass(frozen=True)
+class ManualDemoWorkingOrdersSnapshot:
+    rows: tuple[ManualDemoWorkingOrderRow, ...]
+    checked_at_utc: datetime | None
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +138,8 @@ class _Outcome:
     ticket: ManualDemoTicket | None = None
     submission_status: ManualDemoSubmissionStatus | None = None
     history: ManualDemoHistorySnapshot | None = None
+    working_orders: tuple[DemoWorkingOrder, ...] | None = None
+    working_orders_unavailable: bool = False
 
 
 _ERROR_CODES = frozenset({
@@ -116,10 +148,14 @@ _ERROR_CODES = frozenset({
     "exposure_unavailable", "ledger", "risk", "changed",
     "spread_changed", "dealing_rules_changed", "session_attestation",
     "blocked", "expired", "position", "unavailable",
+    "working_orders_unavailable", "working_order_changed", "trigger_level",
+    "working_order_expiry", "working_order_risk",
 })
+_SUBMISSION_ACTIONS = frozenset({"submit", "submit_pending"})
 _ExecutionOperation = Callable[
     [ManualDemoExecution],
-    ManualDemoTicket | tuple[DemoPosition, ...] | ManualDemoHistorySnapshot | None,
+    ManualDemoTicket | tuple[DemoPosition, ...] | tuple[DemoWorkingOrder, ...]
+    | ManualDemoHistorySnapshot | None,
 ]
 
 
@@ -133,9 +169,14 @@ class _DemoWorker(QtCore.QThread):
         self.action = action
         self.perform = perform
         self.outcome = _Outcome("manual_demo.error.unavailable")
-        if action == "submit":
+        if action in _SUBMISSION_ACTIONS:
             self.outcome = _Outcome(
-                "", submission_status=ManualDemoSubmissionStatus("manual_demo.error.uncertain")
+                "", submission_status=ManualDemoSubmissionStatus("manual_demo.error.uncertain"),
+                working_orders_unavailable=action == "submit_pending",
+            )
+        elif action == "working_orders":
+            self.outcome = _Outcome(
+                "manual_demo.error.working_orders_unavailable", working_orders_unavailable=True,
             )
 
     def run(self) -> None:
@@ -152,6 +193,7 @@ class ManualDemoController(QtCore.QObject):
     positions_changed = QtCore.pyqtSignal(object)
     positions_checked_at_changed = QtCore.pyqtSignal(object)
     history_changed = QtCore.pyqtSignal(object)
+    working_orders_changed = QtCore.pyqtSignal(object)
     busy_changed = QtCore.pyqtSignal(bool)
     openings_blocked_changed = QtCore.pyqtSignal(bool)
     reconciliation_required_changed = QtCore.pyqtSignal(bool)
@@ -172,6 +214,8 @@ class ManualDemoController(QtCore.QObject):
         self._positions: dict[str, DemoPosition] = {}
         self._positions_checked_at: datetime | None = None
         self._history: ManualDemoHistorySnapshot | None = None
+        self._orders: dict[str, DemoWorkingOrder] = {}
+        self._working_orders: ManualDemoWorkingOrdersSnapshot | None = None
         self._pending: ManualDemoTicket | None = None
         self._references: dict[str, str] = {}
         self._openings_blocked = True
@@ -189,6 +233,7 @@ class ManualDemoController(QtCore.QObject):
         self.positions_changed.emit(self._rows())
         self.positions_checked_at_changed.emit(self._positions_checked_at)
         self.history_changed.emit(self._history)
+        self.working_orders_changed.emit(self._working_orders)
         self.busy_changed.emit(self.busy)
         self.openings_blocked_changed.emit(self._openings_blocked)
         self.reconciliation_required_changed.emit(self._reconciliation_required)
@@ -230,6 +275,8 @@ class ManualDemoController(QtCore.QObject):
         self._positions.clear()
         self._positions_checked_at = None
         self._history = None
+        self._orders.clear()
+        self._working_orders = None
         self._pending = None
         self._openings_blocked = True
         self._reconciliation_required = True
@@ -243,7 +290,9 @@ class ManualDemoController(QtCore.QObject):
         self._openings_blocked = (
             blocked or self._scope is None or self.busy or self._reconciliation_required
         )
-        if self._openings_blocked and self._pending and self._pending.action == "open":
+        if self._openings_blocked and self._pending and self._pending.action in {
+            DemoAction.OPEN, DemoAction.PENDING_CREATE, DemoAction.PENDING_EDIT,
+        }:
             self._pending = None
         self.openings_blocked_changed.emit(self._openings_blocked)
 
@@ -265,6 +314,15 @@ class ManualDemoController(QtCore.QObject):
     def refresh_history_if_unchecked(self) -> None:
         if self._history is None:
             self.refresh_history()
+
+    @QtCore.pyqtSlot()
+    def refresh_working_orders(self) -> None:
+        if self._pending is None:
+            self._start("working_orders", lambda execution: execution.working_orders())
+
+    def refresh_working_orders_if_unchecked(self) -> None:
+        if self._working_orders is None:
+            self.refresh_working_orders()
 
     @QtCore.pyqtSlot()
     def reconcile(self) -> None:
@@ -306,6 +364,39 @@ class ManualDemoController(QtCore.QObject):
             return
         self._start("prepare", lambda execution: execution.prepare_close(position.deal_id))
 
+    def prepare_pending(
+        self, direction: str, size: str, order_type: str, level: str, stop_distance: str,
+        limit_distance: str, good_till_date_utc: datetime | None,
+    ) -> None:
+        if self._openings_blocked:
+            self._set_status("manual_demo.error.blocked")
+            return
+        self._start("prepare", lambda execution: execution.prepare_pending(
+            PILOT_EPIC, direction, size, order_type, level, stop_distance,
+            limit_distance, good_till_date_utc,
+        ))
+
+    def prepare_pending_edit(
+        self, order_id: str, level: str, stop_distance: str, limit_distance: str
+    ) -> None:
+        if self._openings_blocked:
+            self._set_status("manual_demo.error.blocked")
+            return
+        order = self._orders.get(order_id)
+        if order is None or order.stop_distance is None or not is_pilot_working_order(order):
+            self._set_status("manual_demo.error.working_order_changed")
+            return
+        self._start("prepare", lambda execution: execution.prepare_pending_edit(
+            order.deal_id, level, stop_distance, limit_distance,
+        ))
+
+    def prepare_pending_cancel(self, order_id: str) -> None:
+        order = self._orders.get(order_id)
+        if order is None or not is_pilot_working_order(order):
+            self._set_status("manual_demo.error.working_order_changed")
+            return
+        self._start("prepare", lambda execution: execution.prepare_pending_cancel(order.deal_id))
+
     @QtCore.pyqtSlot(str)
     def confirm(self, ticket_id: str) -> None:
         self.sync_context()
@@ -319,7 +410,8 @@ class ManualDemoController(QtCore.QObject):
         def submit(execution: ManualDemoExecution) -> tuple[DemoPosition, ...]:
             return execution.submit(pending, openings_blocked=openings_blocked)
 
-        self._start("submit", submit)
+        action = "submit_pending" if pending.action.startswith("pending_") else "submit"
+        self._start(action, submit)
 
     @QtCore.pyqtSlot(str)
     def cancel_confirmation(self, ticket_id: str) -> None:
@@ -343,11 +435,13 @@ class ManualDemoController(QtCore.QObject):
         scope = self._scope
         if self.busy or self._closing or scope is None:
             return
-        if self._reconciliation_required and action not in ("refresh", "reconcile", "history"):
+        if self._reconciliation_required and action not in (
+            "refresh", "reconcile", "history", "working_orders"
+        ):
             self._set_status("manual_demo.error.pending")
             return
         self._pending = None
-        if action == "submit":
+        if action in _SUBMISSION_ACTIONS:
             self._set_submission_status(None)
         worker = _DemoWorker(
             scope,
@@ -393,14 +487,23 @@ class ManualDemoController(QtCore.QObject):
                         or execution.reconciliation_required()
                     )
                     status_key = f"manual_demo.error.{code}"
-                    if action == "submit":
+                    if action in _SUBMISSION_ACTIONS:
                         submission = ManualDemoSubmissionStatus(status_key)
                         if isinstance(exc, ManualDemoNotSentError):
                             submission = ManualDemoSubmissionStatus(
                                 "manual_demo.submission.not_sent", status_key
                             )
-                        return _Outcome("", required, submission_status=submission)
-                    return _Outcome(status_key, required)
+                        return _Outcome(
+                            "", required, submission_status=submission,
+                            working_orders_unavailable=(
+                                action == "submit_pending" and code in {
+                                    "uncertain", "rejected", "working_order_changed",
+                                }
+                            ),
+                        )
+                    return _Outcome(
+                        status_key, required, working_orders_unavailable=action == "working_orders",
+                    )
                 required = execution.reconciliation_required()
                 if action == "prepare":
                     if not isinstance(result, ManualDemoTicket):
@@ -408,6 +511,21 @@ class ManualDemoController(QtCore.QObject):
                     return _Outcome("manual_demo.prepared", required, ticket=result)
                 if not isinstance(result, tuple):
                     return _Outcome("manual_demo.error.unavailable")
+                if action == "working_orders":
+                    return _Outcome("", required, working_orders=result)
+                if action == "submit_pending":
+                    try:
+                        orders = execution.working_orders()
+                    except ManualDemoError:
+                        orders = None
+                    suffix = "confirmed" if orders is not None else "confirmed_list_unavailable"
+                    return _Outcome(
+                        "", required, positions=result, working_orders=orders,
+                        working_orders_unavailable=orders is None,
+                        submission_status=ManualDemoSubmissionStatus(
+                            f"manual_demo.pending.{suffix}"
+                        ),
+                    )
                 status = "manual_demo.error.pending" if required else {
                     "refresh": "manual_demo.refreshed",
                     "reconcile": "manual_demo.reconciled",
@@ -425,7 +543,7 @@ class ManualDemoController(QtCore.QObject):
     @staticmethod
     def _context_changed(action: str) -> _Outcome:
         status = "manual_demo.error.context_changed"
-        if action == "submit":
+        if action in _SUBMISSION_ACTIONS:
             return _Outcome(
                 "", submission_status=ManualDemoSubmissionStatus(
                     "manual_demo.submission.not_sent", status
@@ -454,7 +572,7 @@ class ManualDemoController(QtCore.QObject):
             )
             self.busy_changed.emit(False)
             return
-        if worker.action in ("submit", "reconcile") and self._history is not None:
+        if worker.action in (*_SUBMISSION_ACTIONS, "reconcile") and self._history is not None:
             self._set_history(None)
         self._reconciliation_required = outcome.reconciliation_required
         if self._reconciliation_required:
@@ -462,8 +580,14 @@ class ManualDemoController(QtCore.QObject):
         self.reconciliation_required_changed.emit(outcome.reconciliation_required)
         if outcome.positions is not None:
             self._set_positions(outcome.positions, checked_at=datetime.now(UTC))
-        elif self._reconciliation_required:
+        elif self._reconciliation_required and worker.action != "working_orders":
             self._set_positions((), checked_at=None)
+        if outcome.working_orders is not None or outcome.working_orders_unavailable:
+            self._set_working_orders(
+                outcome.working_orders, unavailable=outcome.working_orders_unavailable,
+            )
+        elif worker.action == "reconcile":
+            self._set_working_orders(None)
         status_key = outcome.status_key
         if outcome.submission_status is not None:
             self._set_submission_status(outcome.submission_status)
@@ -492,6 +616,29 @@ class ManualDemoController(QtCore.QObject):
     def _set_submission_status(self, status: ManualDemoSubmissionStatus | None) -> None:
         self._submission_status = status
         self.submission_status_changed.emit(status)
+
+    def _set_working_orders(
+        self, orders: tuple[DemoWorkingOrder, ...] | None, *, unavailable: bool = False,
+    ) -> None:
+        known = {order.deal_id: token for token, order in self._orders.items()}
+        self._orders = {
+            known.get(order.deal_id) or uuid4().hex: order for order in orders or ()
+        }
+        snapshot = None
+        if orders is not None or unavailable:
+            rows = tuple(
+                ManualDemoWorkingOrderRow(
+                    token, order.epic, order.direction.value, order.size, order.currency,
+                    order.order_type, order.level, order.stop_distance, order.limit_distance,
+                    order.time_in_force, order.good_till_date_utc, is_pilot_working_order(order),
+                )
+                for token, order in self._orders.items()
+            )
+            snapshot = ManualDemoWorkingOrdersSnapshot(
+                rows, datetime.now(UTC) if orders is not None else None, unavailable,
+            )
+        self._working_orders = snapshot
+        self.working_orders_changed.emit(snapshot)
 
     def _set_positions(
         self, positions: tuple[DemoPosition, ...], *, checked_at: datetime | None
@@ -550,15 +697,27 @@ def _history_row(activity: DemoActivity) -> ManualDemoHistoryRow | None:
         kind = "close"
     elif "POSITION_PARTIALLY_CLOSED" in actions:
         kind = "partial_close"
+    elif actions & {"LIMIT_ORDER_FILLED", "STOP_ORDER_FILLED"}:
+        kind = "pending_filled"
     elif "POSITION_OPENED" in actions:
         kind = "open"
+    elif actions & {"LIMIT_ORDER_OPENED", "STOP_ORDER_OPENED"}:
+        kind = "pending_created"
+    elif actions & {"LIMIT_ORDER_AMENDED", "STOP_ORDER_AMENDED"}:
+        kind = "pending_edited"
+    elif actions & {"LIMIT_ORDER_DELETED", "STOP_ORDER_DELETED", "WORKING_ORDER_DELETED"}:
+        kind = "pending_removed"
+    elif activity.activity_type == "WORKING_ORDER":
+        kind = "pending_order"
     elif activity.activity_type == "EDIT_STOP_AND_LIMIT":
         kind = "amend"
     elif activity.activity_type == "POSITION":
         kind = "position"
     else:
         return None
-    level = activity.level if kind in {"open", "close", "partial_close"} else None
+    level = activity.level if kind in {
+        "open", "close", "partial_close", "pending_created", "pending_edited", "pending_filled",
+    } else None
     return ManualDemoHistoryRow(
         timestamp_utc=activity.occurred_at_utc,
         kind=kind,
@@ -617,4 +776,10 @@ def _confirmation(ticket: ManualDemoTicket) -> ManualDemoConfirmation:
         budget=ticket.budget,
         limit_distance=ticket.limit_distance,
         estimated_target_gain=ticket.estimated_target_gain,
+        order_type=ticket.order_type,
+        entry_level=ticket.entry_level,
+        good_till_date_utc=ticket.good_till_date_utc,
+        previous_entry_level=(
+            ticket.working_order.level if ticket.working_order is not None else None
+        ),
     )

@@ -1185,7 +1185,7 @@ class JournalEventRepository:
         return _event_from_row(row) if row is not None else None
 
     def manual_demo_opening_account_allowed(self, account_ref: str) -> bool:
-        """The first confirmed or unresolved opening binds the pilot to its DEMO account."""
+        """Bind exposure-increasing operations to the first confirmed or unresolved account."""
 
         with self._store.connection() as connection:
             return self._manual_demo_opening_account_allowed(connection, account_ref)
@@ -1200,7 +1200,7 @@ class JournalEventRepository:
             if self._pending_manual_demo_row(connection, event.account_ref) is not None:
                 return False
             if (
-                event.payload.get("action") == "open"
+                event.payload.get("action") in ("open", "pending_create", "pending_edit")
                 and not self._manual_demo_opening_account_allowed(connection, event.account_ref)
             ):
                 return False
@@ -1224,7 +1224,8 @@ class JournalEventRepository:
             """
             SELECT 1 FROM journal_events AS started
             WHERE started.event_type = 'ig_demo_started' AND started.account_ref <> ?
-              AND json_extract(started.payload_json, '$.action') = 'open'
+              AND json_extract(started.payload_json, '$.action')
+                  IN ('open', 'pending_create', 'pending_edit')
               AND NOT EXISTS (
                 SELECT 1 FROM journal_events AS terminal
                 WHERE terminal.event_id = started.correlation_id || ':terminal'

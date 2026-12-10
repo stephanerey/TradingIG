@@ -25,6 +25,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoPosition,
     DemoPreflightError,
     DemoScopeError,
+    DemoWorkingOrder,
     IGManualDemoAdapter,
 )
 from trading_ig_assistant.adapters.ig_rest import IGAPIError
@@ -67,6 +68,14 @@ class DemoAction(StrEnum):
     OPEN = "open"
     STOP = "stop"
     CLOSE = "close"
+    PENDING_CREATE = "pending_create"
+    PENDING_EDIT = "pending_edit"
+    PENDING_CANCEL = "pending_cancel"
+
+
+_EXPOSURE_ACTIONS = (DemoAction.OPEN, DemoAction.PENDING_CREATE, DemoAction.PENDING_EDIT)
+_PENDING_ACTIONS = (DemoAction.PENDING_CREATE, DemoAction.PENDING_EDIT, DemoAction.PENDING_CANCEL)
+_WORKING_TYPES = frozenset({"LIMIT", "STOP"})
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,10 @@ class ManualDemoTicket:
     position: DemoPosition | None = field(default=None, repr=False)
     limit_distance: Decimal | None = None
     estimated_target_gain: Decimal | None = None
+    order_type: str | None = None
+    entry_level: Decimal | None = None
+    good_till_date_utc: datetime | None = None
+    working_order: DemoWorkingOrder | None = field(default=None, repr=False)
 
 
 class ManualDemoExecution:
@@ -134,6 +147,16 @@ class ManualDemoExecution:
             starts_at_utc=ends_at - timedelta(days=30), ends_at_utc=ends_at
         )
 
+    def working_orders(self) -> tuple[DemoWorkingOrder, ...]:
+        self._account()
+        return self._working_orders()
+
+    def _working_orders(self) -> tuple[DemoWorkingOrder, ...]:
+        try:
+            return self._broker.working_orders()
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("working_orders_unavailable") from exc
+
     def prepare_open(
         self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
     ) -> ManualDemoTicket:
@@ -157,6 +180,67 @@ class ManualDemoExecution:
         self._require_clear()
         return self._position_ticket(DemoAction.CLOSE, position_id)
 
+    def prepare_pending(
+        self, epic: str, direction: str, size: str, order_type: str, level: str,
+        stop_distance: str, limit_distance: str = "", good_till_date_utc: datetime | None = None,
+    ) -> ManualDemoTicket:
+        if (
+            epic != PILOT_EPIC or direction not in (OrderDirection.BUY, OrderDirection.SELL)
+            or order_type not in _WORKING_TYPES
+        ):
+            raise ManualDemoError("invalid_input")
+        self._require_clear()
+        self._require_opening_account()
+        return self._opening_ticket(
+            f"TIGD{uuid4().hex[:24]}",
+            OrderDirection(direction),
+            _parse_input(size),
+            _parse_input(stop_distance),
+            limit_distance=_parse_input(limit_distance) if limit_distance.strip() else None,
+            order_type=order_type,
+            entry_level=_parse_input(level),
+            good_till_date_utc=good_till_date_utc,
+        )
+
+    def prepare_pending_edit(
+        self, deal_id: str, level: str, stop_distance: str, limit_distance: str = "",
+    ) -> ManualDemoTicket:
+        self._require_clear()
+        self._require_opening_account()
+        order = self._find_working_order(self.working_orders(), deal_id)
+        return self._opening_ticket(
+            f"TIGD{uuid4().hex[:24]}",
+            order.direction,
+            order.size,
+            _parse_input(stop_distance),
+            limit_distance=(
+                _parse_input(limit_distance) if limit_distance.strip() else order.limit_distance
+            ),
+            order_type=order.order_type,
+            entry_level=_parse_input(level),
+            good_till_date_utc=order.good_till_date_utc,
+            working_order=order,
+        )
+
+    def prepare_pending_cancel(self, deal_id: str) -> ManualDemoTicket:
+        self._require_clear()
+        order = self._find_working_order(self.working_orders(), deal_id)
+        return ManualDemoTicket(
+            f"TIGD{uuid4().hex[:24]}",
+            DemoAction.PENDING_CANCEL,
+            self._account_ref,
+            PILOT_EPIC,
+            order.direction,
+            order.size,
+            self._now(),
+            stop_distance=order.stop_distance,
+            limit_distance=order.limit_distance,
+            order_type=order.order_type,
+            entry_level=order.level,
+            good_till_date_utc=order.good_till_date_utc,
+            working_order=order,
+        )
+
     def submit(
         self, ticket: ManualDemoTicket, *, openings_blocked: bool
     ) -> tuple[DemoPosition, ...]:
@@ -164,7 +248,7 @@ class ManualDemoExecution:
             raise ManualDemoNotSentError("invalid_input")
         if ticket.account_ref != self._account_ref or ticket.epic != PILOT_EPIC:
             raise ManualDemoNotSentError("context_changed")
-        if ticket.action == DemoAction.OPEN and openings_blocked:
+        if ticket.action in _EXPOSURE_ACTIONS and openings_blocked:
             raise ManualDemoNotSentError("blocked")
         try:
             self._require_valid_age(ticket)
@@ -174,7 +258,7 @@ class ManualDemoExecution:
         started = self._start_event(ticket)
         if not self._journal.reserve_manual_demo_event(started):
             if (
-                ticket.action == DemoAction.OPEN
+                ticket.action in _EXPOSURE_ACTIONS
                 and not self._journal.manual_demo_opening_account_allowed(self._account_ref)
             ):
                 raise ManualDemoNotSentError("account_scope")
@@ -190,7 +274,9 @@ class ManualDemoExecution:
             raise ManualDemoNotSentError(exc.code) from exc
         except _READ_ERRORS as exc:
             raise ManualDemoError("uncertain") from exc
-        if ticket.action == DemoAction.OPEN and acknowledged != ticket.ticket_id:
+        if ticket.action in (DemoAction.OPEN, DemoAction.PENDING_CREATE) and (
+            acknowledged != ticket.ticket_id
+        ):
             raise ManualDemoError("uncertain")
         self._references[ticket.ticket_id] = acknowledged
         outcome, positions = self._resolve(started, acknowledged)
@@ -204,7 +290,7 @@ class ManualDemoExecution:
         if event is None:
             return True
         reference = self._references.get(event.correlation_id)
-        if event.payload.get("action") == DemoAction.OPEN:
+        if event.payload.get("action") in (DemoAction.OPEN, DemoAction.PENDING_CREATE):
             reference = event.correlation_id
         elif reference is None:
             reference = self._reference_from_activity(event)
@@ -254,6 +340,8 @@ class ManualDemoExecution:
             raise ManualDemoError("market") from exc
         statuses = {
             DemoAction.OPEN: ("TRADEABLE",),
+            DemoAction.PENDING_CREATE: ("TRADEABLE",),
+            DemoAction.PENDING_EDIT: ("TRADEABLE", "EDITS_ONLY"),
             DemoAction.STOP: ("TRADEABLE", "EDITS_ONLY"),
             DemoAction.CLOSE: ("TRADEABLE", "CLOSINGS_ONLY", "DEAL_NO_EDIT"),
         }
@@ -297,16 +385,16 @@ class ManualDemoExecution:
         *,
         limit_distance: Decimal | None = None,
         market: DemoMarket | None = None,
+        order_type: str | None = None,
+        entry_level: Decimal | None = None,
+        good_till_date_utc: datetime | None = None,
+        working_order: DemoWorkingOrder | None = None,
     ) -> ManualDemoTicket:
+        action = DemoAction.OPEN
+        if order_type is not None:
+            action = DemoAction.PENDING_EDIT if working_order else DemoAction.PENDING_CREATE
         account = self._account()
-        try:
-            positions = self._broker.positions()
-            if positions:
-                raise ManualDemoError("open_position")
-            if self._broker.has_working_orders():
-                raise ManualDemoError("working_order")
-        except _READ_ERRORS as exc:
-            raise ManualDemoError("exposure_unavailable") from exc
+        self._require_single_exposure(working_order)
         day_start = self._day_start(self._now())
         try:
             ledger = self._broker.daily_ledger(
@@ -332,12 +420,12 @@ class ManualDemoExecution:
             raise ManualDemoError("ledger")
 
         if market is None:
-            market = self._market(DemoAction.OPEN)
+            market = self._market(action)
         if (
             size != PILOT_SIZE
             or size != market.min_size
             or not market.force_open_allowed
-            or not market.market_order_allowed
+            or (action == DemoAction.OPEN and not market.market_order_allowed)
             or market.lot_size != Decimal(1)
             or market.contract_size != Decimal(1)
             or not _is_one(market.value_of_one_pip)
@@ -345,7 +433,16 @@ class ManualDemoExecution:
         ):
             raise ManualDemoError("market")
         quote = self._live_quote()
-        if (
+        if action in _PENDING_ACTIONS:
+            _validate_pending_geometry(
+                order_type, direction, entry_level, stop_distance, limit_distance, market, quote,
+            )
+            self._require_working_order_expiry(good_till_date_utc)
+            if working_order is not None and (
+                working_order.stop_distance is None or stop_distance > working_order.stop_distance
+            ):
+                raise ManualDemoError("working_order_risk")
+        elif (
             not _within_distance_rules(stop_distance, market, quote)
             or not _on_scale(stop_distance, market.decimal_places)
             or not _valid_limit_distance(limit_distance, direction, market, quote)
@@ -381,7 +478,7 @@ class ManualDemoExecution:
             raise ManualDemoError("risk")
         return ManualDemoTicket(
             ticket_id,
-            DemoAction.OPEN,
+            action,
             self._account_ref,
             PILOT_EPIC,
             direction,
@@ -395,7 +492,43 @@ class ManualDemoExecution:
             estimated_target_gain=_cfd_amount(size, limit_distance)
             if limit_distance is not None
             else None,
+            order_type=order_type,
+            entry_level=entry_level,
+            good_till_date_utc=good_till_date_utc,
+            working_order=working_order,
         )
+
+    def _require_single_exposure(self, working_order: DemoWorkingOrder | None) -> None:
+        try:
+            if self._broker.positions():
+                raise ManualDemoError("open_position")
+            if working_order is None:
+                if self._broker.has_working_orders():
+                    raise ManualDemoError("working_order")
+            else:
+                orders = self._broker.working_orders()
+                if self._find_working_order(orders, working_order.deal_id) != working_order:
+                    raise ManualDemoError("working_order_changed")
+                if len(orders) != 1:
+                    raise ManualDemoError("working_order")
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("exposure_unavailable") from exc
+
+    @staticmethod
+    def _find_working_order(
+        orders: tuple[DemoWorkingOrder, ...], deal_id: str,
+    ) -> DemoWorkingOrder:
+        order = next((order for order in orders if order.deal_id == deal_id), None)
+        if order is None or not is_pilot_working_order(order):
+            raise ManualDemoError("working_order_changed")
+        return order
+
+    def _require_working_order_expiry(self, value: datetime | None) -> None:
+        if value is not None and (
+            not isinstance(value, datetime) or value.utcoffset() != timedelta()
+            or value.microsecond != 0 or value <= self._now()
+        ):
+            raise ManualDemoError("working_order_expiry")
 
     def _day_start(self, now: datetime) -> datetime:
         try:
@@ -440,9 +573,12 @@ class ManualDemoExecution:
             position=position,
         )
 
-    def _revalidate(self, ticket: ManualDemoTicket) -> DemoMarket:
+    def _revalidate(self, ticket: ManualDemoTicket) -> DemoMarket | None:
+        if ticket.action == DemoAction.PENDING_CANCEL:
+            self._require_same_working_order(ticket, self.working_orders())
+            return None
         market = self._market(ticket.action)
-        if ticket.action == DemoAction.OPEN:
+        if ticket.action in _EXPOSURE_ACTIONS:
             assert ticket.stop_distance is not None
             latest = self._opening_ticket(
                 ticket.ticket_id,
@@ -451,6 +587,10 @@ class ManualDemoExecution:
                 ticket.stop_distance,
                 limit_distance=ticket.limit_distance,
                 market=market,
+                order_type=ticket.order_type,
+                entry_level=ticket.entry_level,
+                good_till_date_utc=ticket.good_till_date_utc,
+                working_order=ticket.working_order,
             )
             assert latest.budget is not None and ticket.estimated_loss is not None
             if latest.budget < ticket.estimated_loss:
@@ -464,11 +604,20 @@ class ManualDemoExecution:
             raise ManualDemoError("changed")
         return market
 
-    def _check_before_send(self, ticket: ManualDemoTicket, market: DemoMarket) -> None:
+    def _check_before_send(self, ticket: ManualDemoTicket, market: DemoMarket | None) -> None:
         self._require_valid_age(ticket)
-        if ticket.action == DemoAction.OPEN:
+        if ticket.action == DemoAction.PENDING_CANCEL:
+            self._require_same_working_order(ticket, self._working_orders())
+            self._require_valid_age(ticket)
+            return
+        assert market is not None
+        if ticket.action in _EXPOSURE_ACTIONS:
             assert ticket.stop_distance is not None
             assert ticket.estimated_loss is not None
+            if ticket.action in _PENDING_ACTIONS:
+                self._require_single_exposure(ticket.working_order)
+                self._require_valid_age(ticket)
+                self._require_working_order_expiry(ticket.good_till_date_utc)
             if self._day_start(ticket.created_at_utc) != self._day_start(self._now()):
                 raise ManualDemoError("ledger")
             quote = self._live_quote()
@@ -479,7 +628,12 @@ class ManualDemoExecution:
             )
             if loss > ticket.estimated_loss:
                 raise ManualDemoError("spread_changed")
-            if not _within_distance_rules(
+            if ticket.action in _PENDING_ACTIONS:
+                _validate_pending_geometry(
+                    ticket.order_type, ticket.direction, ticket.entry_level,
+                    ticket.stop_distance, ticket.limit_distance, market, quote,
+                )
+            elif not _within_distance_rules(
                 ticket.stop_distance, market, quote
             ) or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote):
                 raise ManualDemoError("dealing_rules_changed")
@@ -487,8 +641,41 @@ class ManualDemoExecution:
             assert ticket.position is not None
             _validate_stop_geometry(ticket.position, ticket.stop_level, market, self._live_quote())
 
+    def _require_same_working_order(
+        self, ticket: ManualDemoTicket, orders: tuple[DemoWorkingOrder, ...],
+    ) -> None:
+        order = ticket.working_order
+        if order is None or self._find_working_order(orders, order.deal_id) != order:
+            raise ManualDemoError("working_order_changed")
+
     def _start_event(self, ticket: ManualDemoTicket) -> JournalEvent:
         position = ticket.position
+        pending = ticket.working_order
+        payload = {
+            "action": ticket.action.value,
+            "direction": ticket.direction.value,
+            "size": str(ticket.size),
+            "stop_distance": str(ticket.stop_distance)
+            if ticket.stop_distance is not None
+            else None,
+            "limit_distance": str(ticket.limit_distance)
+            if ticket.limit_distance is not None
+            else None,
+            "stop_level": str(ticket.stop_level) if ticket.stop_level is not None else None,
+            "position_fingerprint": _fingerprint(position.deal_id) if position else None,
+            "limit_level": str(position.limit_level)
+            if position and position.limit_level is not None
+            else None,
+        }
+        if ticket.action in _PENDING_ACTIONS:
+            payload.update({
+                "order_type": ticket.order_type,
+                "entry_level": str(ticket.entry_level) if ticket.entry_level is not None else None,
+                "good_till_date_utc": (
+                    ticket.good_till_date_utc.isoformat() if ticket.good_till_date_utc else None
+                ),
+                "working_order_fingerprint": _fingerprint(pending.deal_id) if pending else None,
+            })
         return JournalEvent(
             f"{ticket.ticket_id}:started",
             self._now(),
@@ -496,25 +683,38 @@ class ManualDemoExecution:
             ticket.ticket_id,
             self._account_ref,
             PILOT_EPIC,
-            payload={
-                "action": ticket.action.value,
-                "direction": ticket.direction.value,
-                "size": str(ticket.size),
-                "stop_distance": str(ticket.stop_distance)
-                if ticket.stop_distance is not None
-                else None,
-                "limit_distance": str(ticket.limit_distance)
-                if ticket.limit_distance is not None
-                else None,
-                "stop_level": str(ticket.stop_level) if ticket.stop_level is not None else None,
-                "position_fingerprint": _fingerprint(position.deal_id) if position else None,
-                "limit_level": str(position.limit_level)
-                if position and position.limit_level is not None
-                else None,
-            },
+            payload=payload,
         )
 
     def _send(self, ticket: ManualDemoTicket, before_send: Callable[[], None]) -> str:
+        if ticket.action == DemoAction.PENDING_CREATE:
+            assert ticket.order_type is not None and ticket.entry_level is not None
+            assert ticket.stop_distance is not None
+            return self._broker.create_working_order(
+                epic=PILOT_EPIC,
+                direction=ticket.direction,
+                size=ticket.size,
+                order_type=ticket.order_type,
+                level=ticket.entry_level,
+                stop_distance=ticket.stop_distance,
+                limit_distance=ticket.limit_distance,
+                good_till_date_utc=ticket.good_till_date_utc,
+                deal_reference=ticket.ticket_id,
+                before_send=before_send,
+            )
+        if ticket.action == DemoAction.PENDING_EDIT:
+            assert ticket.working_order is not None and ticket.entry_level is not None
+            assert ticket.stop_distance is not None
+            return self._broker.update_working_order(
+                ticket.working_order,
+                level=ticket.entry_level,
+                stop_distance=ticket.stop_distance,
+                limit_distance=ticket.limit_distance,
+                before_send=before_send,
+            )
+        if ticket.action == DemoAction.PENDING_CANCEL:
+            assert ticket.working_order is not None
+            return self._broker.cancel_working_order(ticket.working_order, before_send=before_send)
         if ticket.action == DemoAction.OPEN:
             assert ticket.stop_distance is not None
             return self._broker.open_position(
@@ -538,6 +738,8 @@ class ManualDemoExecution:
 
     def _reference_from_activity(self, event: JournalEvent) -> str | None:
         action = event.payload["action"]
+        if action in (DemoAction.PENDING_EDIT, DemoAction.PENDING_CANCEL):
+            return self._pending_reference_from_activity(event)
         if action == DemoAction.STOP:
             activity_type, effect = "EDIT_STOP_AND_LIMIT", "STOP_LIMIT_AMENDED"
             stop = Decimal(event.payload["stop_level"])
@@ -573,7 +775,46 @@ class ManualDemoExecution:
         }
         return next(iter(references)) if len(references) == 1 else None
 
+    def _pending_reference_from_activity(self, event: JournalEvent) -> str | None:
+        expected = event.payload
+        editing = expected["action"] == DemoAction.PENDING_EDIT
+        prefix = expected["order_type"]
+        effects = {f"{prefix}_ORDER_AMENDED"} if editing else {
+            f"{prefix}_ORDER_DELETED", "WORKING_ORDER_DELETED",
+        }
+        expected_level = Decimal(expected["entry_level"]) if editing else None
+        starts_at = event.timestamp_utc.replace(microsecond=0)
+        ends_at = min(self._now(), starts_at + timedelta(minutes=5))
+        if ends_at <= starts_at:
+            return None
+        try:
+            activities = self._broker.recent_activity(starts_at_utc=starts_at, ends_at_utc=ends_at)
+        except _READ_ERRORS:
+            return None
+        references = {
+            item.deal_reference
+            for item in activities
+            if item.channel == "PUBLIC_WEB_API"
+            and item.status == "ACCEPTED"
+            and item.activity_type == "WORKING_ORDER"
+            and item.deal_reference is not None
+            and item.epic == PILOT_EPIC
+            and item.currency in (None, PILOT_CURRENCY)
+            and item.direction in (None, expected["direction"])
+            and item.size in (None, Decimal(expected["size"]))
+            and (expected_level is None or item.level == expected_level)
+            and any(
+                effect in effects and _fingerprint(deal_id) == expected["working_order_fingerprint"]
+                for deal_id, effect in item.affected_deals
+            )
+        }
+        return next(iter(references)) if len(references) == 1 else None
+
     def _resolve(self, event: JournalEvent, reference: str) -> tuple[str, tuple[DemoPosition, ...]]:
+        pending = event.payload["action"] in _PENDING_ACTIONS
+        inconclusive_reasons = (
+            {"UNKNOWN", "DUPLICATE_ORDER_ERROR", "CONFLICTING_ORDER"} if pending else {"UNKNOWN"}
+        )
         for delay in (0, 0.25, 0.75):
             if delay:
                 self._sleep(delay)
@@ -581,22 +822,38 @@ class ManualDemoExecution:
                 confirmation = self._broker.confirmation(reference)
                 if confirmation.deal_reference != reference:
                     continue
-                if confirmation.deal_status == "REJECTED" and confirmation.reason != "UNKNOWN":
+                if (
+                    confirmation.deal_status == "REJECTED"
+                    and confirmation.reason not in inconclusive_reasons
+                ):
                     self._finish(event, "rejected")
                     return "rejected", ()
                 if confirmation.deal_status == "ACCEPTED":
                     positions = self._broker.positions()
-                    if _confirmed_effect(event, confirmation, positions):
-                        self._finish(event, "confirmed")
+                    if pending:
+                        effect = _confirmed_pending_effect(
+                            event, confirmation, self._broker.working_orders(), positions,
+                        )
+                    else:
+                        effect = "position" if _confirmed_effect(
+                            event, confirmation, positions
+                        ) else None
+                    if effect is not None:
+                        self._finish(event, "confirmed", effect=effect if pending else None)
                         return "confirmed", positions
             except (*_READ_ERRORS, sqlite3.Error):
                 continue
         return "uncertain", ()
 
-    def _finish(self, event: JournalEvent, outcome: str, *, reason: str | None = None) -> None:
+    def _finish(
+        self, event: JournalEvent, outcome: str, *,
+        reason: str | None = None, effect: str | None = None,
+    ) -> None:
         payload = {"action": event.payload["action"], "result": outcome}
         if reason is not None:
             payload["reason"] = reason
+        if effect is not None:
+            payload["effect"] = effect
         try:
             self._journal.append(
                 JournalEvent(
@@ -622,6 +879,105 @@ def is_pilot_position(position: DemoPosition) -> bool:
         and position.currency == PILOT_CURRENCY
         and position.contract_size == 1
         and position.size == PILOT_SIZE
+    )
+
+
+def is_pilot_working_order(order: DemoWorkingOrder) -> bool:
+    return (
+        order.epic == PILOT_EPIC
+        and order.expiry == PILOT_EXPIRY
+        and order.instrument_type == PILOT_INSTRUMENT_TYPE
+        and order.currency == PILOT_CURRENCY
+        and order.size == PILOT_SIZE
+        and order.order_type in _WORKING_TYPES
+        and order.dma is False
+        and order.guaranteed_stop is False
+        and (
+            (order.time_in_force == "GOOD_TILL_CANCELLED" and order.good_till_date_utc is None)
+            or (order.time_in_force == "GOOD_TILL_DATE" and order.good_till_date_utc is not None)
+        )
+    )
+
+
+def _confirmed_pending_effect(
+    event: JournalEvent, confirmation: DemoConfirmation, orders: tuple[DemoWorkingOrder, ...],
+    positions: tuple[DemoPosition, ...],
+) -> str | None:
+    expected = event.payload
+    action = expected["action"]
+    status, affected_status = {
+        DemoAction.PENDING_CREATE: ("OPEN", "OPENED"),
+        DemoAction.PENDING_EDIT: ("AMENDED", "AMENDED"),
+        DemoAction.PENDING_CANCEL: ("DELETED", "DELETED"),
+    }[action]
+    if (
+        confirmation.status != status
+        or confirmation.epic not in (None, PILOT_EPIC)
+        or confirmation.direction not in (None, expected["direction"])
+        or confirmation.size not in (None, Decimal(expected["size"]))
+    ):
+        return None
+    identified = {
+        deal_id for deal_id, effect in confirmation.affected_deals if effect == affected_status
+    }
+    if confirmation.deal_id is not None:
+        identified.add(confirmation.deal_id)
+    target = expected["working_order_fingerprint"]
+    if action == DemoAction.PENDING_CANCEL:
+        if (
+            any(_fingerprint(deal_id) == target for deal_id in identified)
+            and all(_fingerprint(order.deal_id) != target for order in orders)
+        ):
+            return "working_order_deleted"
+        return None
+
+    level = Decimal(expected["entry_level"])
+    stop_distance = Decimal(expected["stop_distance"])
+    limit_text = expected["limit_distance"]
+    limit_distance = Decimal(limit_text) if limit_text is not None else None
+    good_till_text = expected["good_till_date_utc"]
+    good_till = datetime.fromisoformat(good_till_text) if good_till_text is not None else None
+    for order in orders:
+        if (
+            order.deal_id in identified
+            and is_pilot_working_order(order)
+            and (target is None or _fingerprint(order.deal_id) == target)
+            and order.direction == expected["direction"]
+            and order.level == level
+            and order.stop_distance == stop_distance
+            and order.limit_distance == limit_distance
+            and order.order_type == expected["order_type"]
+            and order.good_till_date_utc == good_till
+            and confirmation.level in (None, level)
+        ):
+            return "working_order"
+    if action == DemoAction.PENDING_CREATE and not orders:
+        if _confirmed_pending_fill(
+            event.correlation_id, expected["direction"], identified, positions,
+            stop_distance, limit_distance,
+        ):
+            return "position_opened"
+    return None
+
+
+def _confirmed_pending_fill(
+    reference: str, direction: str, identified: set[str], positions: tuple[DemoPosition, ...],
+    stop_distance: Decimal, limit_distance: Decimal | None,
+) -> bool:
+    if len(positions) != 1:
+        return False
+    position = positions[0]
+    if (
+        position.deal_id not in identified or position.deal_reference != reference
+        or not is_pilot_position(position) or position.direction != direction
+        or position.controlled_risk or position.trailing
+    ):
+        return False
+    sign = 1 if position.direction == OrderDirection.BUY else -1
+    limit = position.level + sign * limit_distance if limit_distance is not None else None
+    return (
+        position.stop_level == position.level - sign * stop_distance
+        and position.limit_level == limit
     )
 
 
@@ -739,15 +1095,50 @@ def _valid_limit_distance(
     )
 
 
-def _within_distance_rules(value: Decimal, market: DemoMarket, quote: DemoQuote) -> bool:
+def _validate_pending_geometry(
+    order_type: str | None, direction: OrderDirection, level: Decimal | None,
+    stop_distance: Decimal, limit_distance: Decimal | None, market: DemoMarket, quote: DemoQuote,
+) -> None:
+    if (
+        order_type not in _WORKING_TYPES or level is None or not _positive(level)
+        or not _on_scale(level, market.decimal_places)
+    ):
+        raise ManualDemoError("invalid_input")
+    if direction == OrderDirection.BUY:
+        quotes = (quote.offer, market.offer or quote.offer)
+    else:
+        quotes = (quote.bid, market.bid or quote.bid)
+    above = (direction == OrderDirection.BUY) == (order_type == "STOP")
+    if (above and level <= max(quotes)) or (not above and level >= min(quotes)):
+        raise ManualDemoError("trigger_level")
+
+    distances = (stop_distance,) if limit_distance is None else (stop_distance, limit_distance)
+    if (
+        not all(
+            _within_distance_rules(distance, market, quote, reference_level=level)
+            and _on_scale(distance, market.decimal_places)
+            for distance in distances
+        )
+        or (direction == OrderDirection.BUY and stop_distance >= level)
+        or (
+            direction == OrderDirection.SELL and limit_distance is not None
+            and limit_distance >= level
+        )
+    ):
+        raise ManualDemoError("invalid_input")
+
+
+def _within_distance_rules(
+    value: Decimal, market: DemoMarket, quote: DemoQuote, *, reference_level: Decimal | None = None,
+) -> bool:
     minimum = market.min_stop.value
     maximum = market.max_stop.value
     if market.min_stop.unit == "PERCENTAGE":
-        minimum *= max(quote.offer, market.offer or quote.offer) / 100
+        minimum *= (reference_level or max(quote.offer, market.offer or quote.offer)) / 100
     elif market.min_stop.unit != "POINTS":
         return False
     if market.max_stop.unit == "PERCENTAGE":
-        maximum *= min(quote.bid, market.bid or quote.bid) / 100
+        maximum *= (reference_level or min(quote.bid, market.bid or quote.bid)) / 100
     elif market.max_stop.unit != "POINTS":
         return False
     return _positive(value) and minimum <= value <= maximum

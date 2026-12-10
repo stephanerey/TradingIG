@@ -646,7 +646,9 @@ def _classify_product_type(text: str, summary: MarketSummary) -> ProductType:
     # identifies the instrument itself as a share. OPT_SHARES remains a derivative.
     if instrument_type == "SHARES":
         return ProductType.CASH_OR_DFB
-    if any(token in text for token in ("barrier", "knockout", "knock-out", "knock out")):
+    if any(
+        token in text for token in ("barrier", "barrière", "knockout", "knock-out", "knock out")
+    ):
         return ProductType.BARRIER
     if any(token in text for token in (" option", "option ", "vanilla", " call ", " put ")):
         return ProductType.OPTION
@@ -666,9 +668,13 @@ def _classify_direction(text: str, product_type: ProductType) -> ProductDirectio
         if any(token in padded for token in (" put ", " puts ")):
             return ProductDirection.PUT
     if product_type == ProductType.BARRIER:
-        if any(token in padded for token in (" buy ", " bull ", " long ", " up ")):
+        if any(token in padded for token in (
+            " buy ", " achat ", " call ", " bull ", " long ", " up ",
+        )):
             return ProductDirection.BUY
-        if any(token in padded for token in (" sell ", " bear ", " short ", " down ")):
+        if any(token in padded for token in (
+            " sell ", " vente ", " put ", " bear ", " short ", " down ",
+        )):
             return ProductDirection.SELL
     return ProductDirection.UNKNOWN
 

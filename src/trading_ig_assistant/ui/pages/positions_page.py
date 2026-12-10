@@ -6,6 +6,7 @@ from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.qt_manual_demo_controller import (
+    ManualDemoConfirmation,
     ManualDemoController,
     ManualDemoSubmissionStatus,
 )
@@ -14,6 +15,9 @@ from trading_ig_assistant.ui.models.position_table_model import PositionTableMod
 from trading_ig_assistant.ui.pages.manual_demo_history_panel import ManualDemoHistoryPanel
 from trading_ig_assistant.ui.pages.manual_demo_panel import ManualDemoPanel
 from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
+from trading_ig_assistant.ui.pages.manual_demo_working_orders_panel import (
+    ManualDemoWorkingOrdersPanel,
+)
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
 
@@ -62,7 +66,12 @@ class PositionsPage(QtWidgets.QWidget):
             self.open_table = self.open_panel.table
         self.tabs.addTab(self.open_panel, "")
         self._messages: dict[str, QtWidgets.QLabel] = {}
-        self.tabs.addTab(self._message_panel("positions.pending_unavailable"), "")
+        self.working_orders_panel: ManualDemoWorkingOrdersPanel | None = None
+        if manual_demo is None:
+            self.tabs.addTab(self._message_panel("positions.pending_unavailable"), "")
+        else:
+            self.working_orders_panel = ManualDemoWorkingOrdersPanel(language, manual_demo)
+            self.tabs.addTab(self.working_orders_panel, "")
         self.order_history_panel: ManualDemoHistoryPanel | None = None
         if manual_demo is None:
             self.tabs.addTab(self._message_panel("positions.order_history_unavailable"), "")
@@ -103,9 +112,17 @@ class PositionsPage(QtWidgets.QWidget):
         controller.reconciliation_required_changed.connect(panel.set_reconciliation_required)
         controller.status_changed.connect(panel.set_status_key)
         controller.submission_status_changed.connect(self._set_submission_status)
-        controller.confirmation_ready.connect(panel.show_ticket)
+        controller.confirmation_ready.connect(self._show_manual_demo_ticket)
         controller.publish_current()
         return panel
+
+    def _show_manual_demo_ticket(self, ticket: ManualDemoConfirmation) -> None:
+        panel = (
+            self.working_orders_panel if ticket.action.startswith("pending_")
+            else self.manual_demo_panel
+        )
+        if panel is not None:
+            panel.show_ticket(ticket)
 
     def _set_submission_status(self, status: ManualDemoSubmissionStatus | None) -> None:
         self._submission_status = status
@@ -209,6 +226,8 @@ class PositionsPage(QtWidgets.QWidget):
             self.open_model.retranslate_ui()
         if self.order_history_panel is not None:
             self.order_history_panel.retranslate_ui()
+        if self.working_orders_panel is not None:
+            self.working_orders_panel.retranslate_ui()
         for key, message in self._messages.items():
             message.setText(self._language.text(key))
         self.paper_save_button.setText(self._language.text("paper.save"))

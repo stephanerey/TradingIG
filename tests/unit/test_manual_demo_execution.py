@@ -20,6 +20,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoPosition,
     DemoPreflightError,
     DemoProtocolError,
+    DemoWorkingOrder,
     IGManualDemoAdapter,
 )
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
@@ -28,6 +29,7 @@ from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.manual_demo_execution import (
+    DemoAction,
     DemoQuote,
     ManualDemoError,
     ManualDemoExecution,
@@ -68,7 +70,9 @@ class FakeDemoBroker:
         self.open_stop_override: Decimal | None = None
         self.open_fill_level: Decimal | None = None
         self.leave_position_on_close = False
-        self.working_orders = False
+        self.external_working_order = False
+        self.pending_orders: dict[str, DemoWorkingOrder] = {}
+        self.fill_pending_immediately = False
         self.other_accounts: tuple[Account, ...] = ()
         self.after_session_attestation: Callable[[], None] | None = None
         self.ledger = DemoDayLedger(Decimal(0), False, False, 0)
@@ -116,7 +120,87 @@ class FakeDemoBroker:
         return tuple(self.open_positions.values())
 
     def has_working_orders(self) -> bool:
-        return self.working_orders
+        return self.external_working_order or bool(self.pending_orders)
+
+    def working_orders(self) -> tuple[DemoWorkingOrder, ...]:
+        return tuple(self.pending_orders.values())
+
+    def create_working_order(
+        self, *, epic: str, direction: OrderDirection, size: Decimal, order_type: str,
+        level: Decimal, stop_distance: Decimal, limit_distance: Decimal | None,
+        good_till_date_utc: datetime | None, deal_reference: str,
+        before_send: Callable[[], None] | None = None,
+    ) -> str:
+        self._run_before_send(before_send)
+        self._record_write("pending_create", epic, direction, order_type, level)
+        order = DemoWorkingOrder(
+            deal_id="PENDING-1", epic=epic, direction=direction, size=size, currency="EUR",
+            level=level, order_type=order_type, stop_distance=stop_distance,
+            limit_distance=limit_distance,
+            time_in_force="GOOD_TILL_DATE" if good_till_date_utc else "GOOD_TILL_CANCELLED",
+            good_till_date_utc=good_till_date_utc, guaranteed_stop=False, dma=False,
+            instrument_type="INDICES", expiry="-",
+        )
+        if self.reject_open:
+            self.confirmations[deal_reference] = DemoConfirmation(
+                deal_reference, None, "REJECTED", None, None, None, None, None, None, (),
+                reason="WRONG_SIDE_OF_MARKET",
+            )
+        elif self.fill_pending_immediately:
+            sign = 1 if direction == OrderDirection.BUY else -1
+            position = DemoPosition(
+                deal_id="FILLED-1", deal_reference=deal_reference,
+                epic=epic, direction=direction, size=size, currency="EUR", level=level,
+                stop_level=level - sign * stop_distance,
+                limit_level=level + sign * limit_distance if limit_distance else None,
+                controlled_risk=False, trailing=False, instrument_type="INDICES",
+                contract_size=Decimal(1), market_status="TRADEABLE",
+            )
+            self.open_positions[position.deal_id] = position
+            self._accept(deal_reference, position, "OPEN", "OPENED", direction)
+        else:
+            self.pending_orders[order.deal_id] = order
+            self._accept_order(deal_reference, order, "OPEN", "OPENED")
+        return self._acknowledge(deal_reference)
+
+    def update_working_order(
+        self, order: DemoWorkingOrder, *, level: Decimal, stop_distance: Decimal,
+        limit_distance: Decimal | None, before_send: Callable[[], None] | None = None,
+    ) -> str:
+        self._run_before_send(before_send)
+        self._record_write("pending_edit", order.deal_id, level, stop_distance, limit_distance)
+        assert self.pending_orders[order.deal_id] == order
+        changed = replace(
+            order, level=level, stop_distance=stop_distance, limit_distance=limit_distance,
+        )
+        self.pending_orders[order.deal_id] = changed
+        self._accept_order("ORDER-EDIT", changed, "AMENDED", "AMENDED")
+        return self._acknowledge("ORDER-EDIT")
+
+    def cancel_working_order(
+        self, order: DemoWorkingOrder, *, before_send: Callable[[], None] | None = None,
+    ) -> str:
+        self._run_before_send(before_send)
+        self._record_write("pending_cancel", order.deal_id)
+        assert self.pending_orders.pop(order.deal_id) == order
+        self._accept_order("ORDER-DELETE", order, "DELETED", "DELETED")
+        return self._acknowledge("ORDER-DELETE")
+
+    def _accept_order(
+        self, reference: str, order: DemoWorkingOrder, status: str, affected_status: str,
+    ) -> None:
+        self.confirmations[reference] = DemoConfirmation(
+            deal_reference=reference, deal_id=order.deal_id, deal_status="ACCEPTED", status=status,
+            direction=order.direction, epic=order.epic, size=order.size, level=order.level,
+            stop_level=None, affected_deals=((order.deal_id, affected_status),),
+        )
+        self.activities = (*self.activities, DemoActivity(
+            deal_reference=reference, epic=order.epic, currency=order.currency,
+            activity_type="WORKING_ORDER", status="ACCEPTED", channel="PUBLIC_WEB_API",
+            direction=order.direction, size=order.size, stop_level=None,
+            affected_deals=((order.deal_id, f"{order.order_type}_ORDER_{affected_status}"),),
+            occurred_at_utc=NOW + timedelta(seconds=1), level=order.level,
+        ))
 
     def daily_ledger(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
@@ -658,7 +742,7 @@ def test_working_order_blocks_opening_with_specific_reason(
     setup_execution: ExecutionHarness,
 ) -> None:
     state = setup_execution
-    state.broker.working_orders = True
+    state.broker.external_working_order = True
 
     with pytest.raises(ManualDemoError) as blocked:
         state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
@@ -777,7 +861,7 @@ def test_unexecuted_first_opening_leaves_other_account_eligible(
     state = setup_execution
     other_broker, other_execution = state.second_account()
     ticket = state.execution.prepare_open(EPIC, "BUY", str(SIZE), "6")
-    state.broker.working_orders = failure == "working_order"
+    state.broker.external_working_order = failure == "working_order"
     state.broker.reject_open = failure == "rejected"
 
     with pytest.raises(ManualDemoError) as initial_failure:
@@ -1169,3 +1253,248 @@ def test_restart_recovers_ambiguous_mutation_from_exact_activity_and_position_st
     assert restarted.reconcile()
     assert not state.reopen().reconciliation_required()
     assert [write[0] for write in broker.writes] == ["open", action]
+
+
+@pytest.mark.parametrize(
+    ("side", "order_type", "level"),
+    [
+        ("BUY", "LIMIT", "7980"),
+        ("BUY", "STOP", "8010"),
+        ("SELL", "LIMIT", "8010"),
+        ("SELL", "STOP", "7980"),
+    ],
+)
+def test_native_working_order_lifecycle_uses_protection_and_broker_state(
+    setup_execution: ExecutionHarness, side: str, order_type: str, level: str,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    expiry = NOW + timedelta(hours=5)
+    ticket = execution.prepare_pending(EPIC, side, str(SIZE), order_type, level, "8", "16", expiry)
+    assert ticket.action == DemoAction.PENDING_CREATE
+    assert ticket.estimated_loss == Decimal("5")
+    assert ticket.estimated_target_gain == Decimal("8")
+    assert not broker.writes
+    assert execution.submit(ticket, openings_blocked=False) == ()
+    (order,) = execution.working_orders()
+    assert order.good_till_date_utc == expiry
+    assert order.stop_distance == 8 and order.limit_distance == 16
+    assert state.journal.list_events()[-1].payload["effect"] == "working_order"
+    with pytest.raises(ManualDemoError, match="working_order"):
+        execution.prepare_open(EPIC, side, str(SIZE), "8")
+
+    next_level = str(Decimal(level) + 1)
+    edit = execution.prepare_pending_edit(order.deal_id, next_level, "7")
+    assert edit.working_order == order and edit.limit_distance == 16
+    with pytest.raises(ManualDemoNotSentError, match="blocked"):
+        execution.submit(edit, openings_blocked=True)
+    assert execution.submit(edit, openings_blocked=False) == ()
+    (changed,) = execution.working_orders()
+    assert changed.level == Decimal(next_level) and changed.stop_distance == 7
+    assert changed.good_till_date_utc == expiry
+    assert changed.order_type == order_type and changed.limit_distance == 16
+
+    broker.instrument = replace(broker.instrument, status="CLOSED")
+    delete = execution.prepare_pending_cancel(changed.deal_id)
+    assert execution.submit(delete, openings_blocked=True) == ()
+    assert execution.working_orders() == ()
+    assert state.journal.list_events()[-1].payload["effect"] == "working_order_deleted"
+    assert [write[0] for write in broker.writes] == [
+        "pending_create", "pending_edit", "pending_cancel",
+    ]
+    assert order.deal_id not in str([row.payload for row in state.journal.list_events()])
+
+
+@pytest.mark.parametrize(
+    ("side", "order_type", "level"),
+    [
+        ("BUY", "LIMIT", "8001"),
+        ("BUY", "STOP", "8000"),
+        ("SELL", "LIMIT", "8000"),
+        ("SELL", "STOP", "8001"),
+    ],
+)
+def test_working_trigger_requires_the_correct_bid_ask_side(
+    setup_execution: ExecutionHarness, side: str, order_type: str, level: str,
+) -> None:
+    with pytest.raises(ManualDemoError, match="trigger_level"):
+        setup_execution.execution.prepare_pending(EPIC, side, str(SIZE), order_type, level, "6")
+    assert not setup_execution.broker.writes
+
+
+def test_pending_trigger_crossed_after_session_attestation_is_not_submitted(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6")
+
+    def cross_trigger() -> None:
+        state.clock.bid = Decimal("8010")
+        state.clock.offer = Decimal("8011")
+
+    state.broker.after_session_attestation = cross_trigger
+    with pytest.raises(ManualDemoNotSentError, match="trigger_level"):
+        state.execution.submit(ticket, openings_blocked=False)
+    assert not state.broker.writes
+    assert not state.reopen().reconciliation_required()
+    assert state.journal.list_events()[-1].event_type == "ig_demo_cancelled"
+
+
+def test_pending_edit_never_expands_a_stop_and_cancel_checks_same_remote_order(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    ticket = state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6")
+    state.execution.submit(ticket, openings_blocked=False)
+    (order,) = state.execution.working_orders()
+    with pytest.raises(ManualDemoError, match="working_order_risk"):
+        state.execution.prepare_pending_edit(order.deal_id, "8015", "7")
+
+    deletion = state.execution.prepare_pending_cancel(order.deal_id)
+
+    def order_changed_remotely() -> None:
+        state.broker.pending_orders[order.deal_id] = replace(order, level=Decimal("8011"))
+
+    state.broker.after_session_attestation = order_changed_remotely
+    with pytest.raises(ManualDemoNotSentError, match="working_order_changed"):
+        state.execution.submit(deletion, openings_blocked=True)
+    assert [write[0] for write in state.broker.writes] == ["pending_create"]
+    assert not state.reopen().reconciliation_required()
+
+
+def test_pending_expiration_and_protections_are_validated_at_exact_entry(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    with pytest.raises(ManualDemoError, match="working_order_expiry"):
+        state.execution.prepare_pending(
+            EPIC, "BUY", str(SIZE), "STOP", "8010", "6", good_till_date_utc=NOW,
+        )
+    with pytest.raises(ManualDemoError, match="invalid_input"):
+        state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "LIMIT", "6", "6")
+    state.broker.instrument = replace(
+        state.broker.instrument, min_stop=DemoDistance(Decimal("0.1"), "PERCENTAGE"),
+    )
+    with pytest.raises(ManualDemoError, match="invalid_input"):
+        state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8100", "8")
+    assert not state.broker.writes
+
+
+def test_lost_pending_create_ack_binds_scope_but_reconciles_without_resending(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    broker = state.broker
+    ticket = state.execution.prepare_pending(EPIC, "SELL", str(SIZE), "STOP", "7980", "6")
+    broker.timeout_after_write = True
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        state.execution.submit(ticket, openings_blocked=False)
+    _, other_account = state.second_account()
+    with pytest.raises(ManualDemoError, match="account_scope"):
+        other_account.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6")
+    restarted = state.reopen()
+    assert restarted.reconciliation_required()
+    assert restarted.reconcile()
+    assert not restarted.reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["pending_create"]
+
+
+def test_pending_create_requires_exact_listed_protection_to_reconcile(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    broker = state.broker
+    ticket = state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6", "12")
+    broker.timeout_after_write = True
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        state.execution.submit(ticket, openings_blocked=False)
+    (order,) = broker.working_orders()
+    broker.pending_orders[order.deal_id] = replace(order, stop_distance=Decimal("7"))
+    assert not state.reopen().reconcile()
+    assert state.reopen().reconciliation_required()
+    broker.pending_orders[order.deal_id] = order
+    assert state.reopen().reconcile()
+    assert [write[0] for write in broker.writes] == ["pending_create"]
+
+
+@pytest.mark.parametrize("operation", ["edit", "cancel"])
+def test_pending_edit_or_cancel_recovers_only_unique_exact_activity_after_restart(
+    setup_execution: ExecutionHarness, operation: str,
+) -> None:
+    state = setup_execution
+    broker = state.broker
+    ticket = state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6", "12")
+    state.execution.submit(ticket, openings_blocked=False)
+    (order,) = state.execution.working_orders()
+    pending = (
+        state.execution.prepare_pending_edit(order.deal_id, "8015", "6")
+        if operation == "edit" else state.execution.prepare_pending_cancel(order.deal_id)
+    )
+    broker.timeout_after_write = True
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        state.execution.submit(pending, openings_blocked=False)
+    exact = broker.activities[-1]
+    state.clock.now = NOW + timedelta(seconds=2)
+    broker.activities = (replace(exact, affected_deals=(("OTHER-ID", "STOP_ORDER_DELETED"),)),)
+    assert not state.reopen().reconcile()
+    broker.activities = (exact, replace(exact, deal_reference="ANOTHER-REF"))
+    assert not state.reopen().reconcile()
+    broker.activities = (exact,)
+    assert state.reopen().reconcile()
+    assert not state.reopen().reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["pending_create", f"pending_{operation}"]
+
+
+@pytest.mark.parametrize("effect", ["rejection", "immediate_fill"])
+def test_pending_acceptance_can_distinguish_rejection_and_attested_fast_fill(
+    setup_execution: ExecutionHarness, effect: str,
+) -> None:
+    state = setup_execution
+    broker = state.broker
+    broker.reject_open = effect == "rejection"
+    broker.fill_pending_immediately = effect == "immediate_fill"
+    ticket = state.execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6", "12")
+    if broker.reject_open:
+        with pytest.raises(ManualDemoError, match="rejected"):
+            state.execution.submit(ticket, openings_blocked=False)
+        assert state.journal.list_events()[-1].event_type == "ig_demo_rejected"
+        assert not broker.positions()
+    else:
+        (position,) = state.execution.submit(ticket, openings_blocked=False)
+        assert position.deal_reference == ticket.ticket_id
+        assert state.journal.list_events()[-1].payload["effect"] == "position_opened"
+    assert not state.reopen().reconciliation_required()
+    assert not state.execution.working_orders()
+    assert [write[0] for write in broker.writes] == ["pending_create"]
+
+
+def test_filled_order_after_amendment_stays_uncertain_without_attested_identity(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = setup_execution
+    execution, broker = state.execution, state.broker
+    ticket = execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6", "12")
+    execution.submit(ticket, openings_blocked=False)
+    (order,) = execution.working_orders()
+    edit = execution.prepare_pending_edit(order.deal_id, "8012", "6")
+    update = broker.update_working_order
+
+    def update_and_trigger(*args, **kwargs) -> str:
+        reference = update(*args, **kwargs)
+        changed = broker.pending_orders.pop(order.deal_id)
+        broker.open_positions["FILLEDAFTEREDIT"] = DemoPosition(
+            deal_id="FILLEDAFTEREDIT", deal_reference="FILL-REFERENCE", epic=EPIC,
+            direction=changed.direction, size=changed.size, currency="EUR",
+            level=changed.level, stop_level=Decimal("8006"), limit_level=Decimal("8024"),
+            controlled_risk=False, trailing=False, instrument_type="INDICES",
+            contract_size=Decimal(1), market_status="TRADEABLE",
+        )
+        return reference
+
+    monkeypatch.setattr(broker, "update_working_order", update_and_trigger)
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        execution.submit(edit, openings_blocked=False)
+    assert not broker.working_orders() and broker.positions()
+    assert state.journal.list_events()[-1].event_type == "ig_demo_started"
+    assert state.reopen().reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["pending_create", "pending_edit"]

@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-10_demo-ko-ordres"
+status: verified
+objective: "Livrer la lecture Barrière et les ordres natifs CFD IG DEMO vérifiables hors ligne."
+scope:
+  allowed: ["IG DEMO manuel", "qualification Barrière en lecture", "SQLite existant"]
+  excluded: ["ordre IG authentifié par Codex", "IG LIVE en écriture", "migration SQLite"]
+requirements: ["SR Method 4.1", "confirmation par action", "collecte en cours préservée"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1284 tests", "Qt Windows 100 % et 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Faire la recette groupée et qualifier le contrat public de soumission Barrière."
+stop_reason: null

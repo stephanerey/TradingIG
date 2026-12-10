@@ -619,10 +619,13 @@ class PageRouter(QtCore.QObject):
             self.followed_product_epics_changed.emit(self._followed_product_epics)
         self.open_page("watchlist")
         page = self._pages.get("watchlist")
+        demo_barrier = self._chart_environment == "DEMO" and value.product_type == "barrier"
         if isinstance(page, WatchlistPage):
             page.set_tracked_products(self._resolved_followed_products())
             page.select_reference_epic(value.epic)
-        if binding is not None:
+            if demo_barrier:
+                page.tabs.setCurrentWidget(page.trade_plan_panel)
+        if binding is not None or demo_barrier:
             self.catalogue_product_details_requested.emit(value)
 
     @QtCore.pyqtSlot(str)

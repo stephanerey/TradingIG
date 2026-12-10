@@ -6,6 +6,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from trading_ig_assistant.app.projections.barrier_demo import (
+    DemoBarrierObservation,
+    merge_demo_barrier_quote,
+)
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.products import TradableProduct
@@ -31,6 +35,7 @@ class ProductRowVM:
     ko_level: Decimal | None = None
     strike: Decimal | None = None
     metadata_source: str | None = None
+    demo_barrier: DemoBarrierObservation | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +143,7 @@ def merge_catalogue_product_details(
     snapshot: CatalogueVM,
     *,
     product: TradableProduct,
+    demo_barrier: DemoBarrierObservation | None = None,
 ) -> CatalogueVM | None:
     """Merge one explicit REST details lookup without replacing live quote evidence."""
 
@@ -153,9 +159,10 @@ def merge_catalogue_product_details(
                 row,
                 name=product.name or row.name,
                 product_type=(
-                    row.product_type
-                    if row.product_type != "unknown"
-                    else product.product_type.value
+                    "barrier" if demo_barrier is not None else (
+                        row.product_type if row.product_type != "unknown"
+                        else product.product_type.value
+                    )
                 ),
                 direction=(
                     row.direction if row.direction != "unknown" else product.direction.value
@@ -171,6 +178,7 @@ def merge_catalogue_product_details(
                 ko_level=_decimal(product.ko_level),
                 strike=_decimal(product.strike),
                 metadata_source="ig-rest-market-details",
+                demo_barrier=demo_barrier,
             )
         )
     return replace(snapshot, rows=tuple(rows)) if matched else None
@@ -190,9 +198,14 @@ def mark_stream_rows_stale(
             rows.append(row)
             continue
         changed = True
+        barrier = row.demo_barrier
         rows.append(
             replace(
                 row,
+                demo_barrier=(
+                    replace(barrier, undelayed=False)
+                    if barrier is not None and barrier.quote_source == "stream" else barrier
+                ),
                 provenance=replace(
                     row.provenance,
                     received_at_utc=received_at_utc,
@@ -244,6 +257,12 @@ def merge_live_quote(
                     else row.percent_change
                 ),
                 status=quote.market_state or row.status,
+                demo_barrier=merge_demo_barrier_quote(
+                    row.demo_barrier,
+                    quote=quote,
+                    quoted_at=observed_at,
+                    received_at=received_at_utc,
+                ),
                 provenance=DataProvenance(
                     source="ig-lightstreamer",
                     observed_at_utc=observed_at,

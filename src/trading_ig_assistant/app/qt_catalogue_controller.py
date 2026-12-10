@@ -9,6 +9,7 @@ from pathlib import Path
 from PyQt5 import QtCore
 
 from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.barrier_demo import build_demo_barrier_observation
 from trading_ig_assistant.app.projections.catalogue import (
     ProductRowVM,
     build_catalogue_projection,
@@ -17,6 +18,7 @@ from trading_ig_assistant.app.projections.catalogue import (
 )
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import MarketSummary
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryService,
     read_discovery_report,
@@ -80,6 +82,9 @@ class _CatalogueDetailsWorker(QtCore.QObject):
             generation_id = self._runtime.generation_id
             service = ProductDiscoveryService(connection.adapter)
             details = connection.adapter.get_market_details(self._row.epic)
+            received_at = datetime.now(UTC)
+            if details.epic != self._row.epic:
+                raise RuntimeError("catalogue.product_changed")
             product = service.classify_product(
                 MarketSummary(
                     epic=self._row.epic,
@@ -89,7 +94,18 @@ class _CatalogueDetailsWorker(QtCore.QObject):
                 details,
             )
             current = self._runtime.read_catalogue()
-            snapshot = merge_catalogue_product_details(current, product=product)
+            barrier = (
+                build_demo_barrier_observation(
+                    details, expected_epic=self._row.epic, direction=product.direction,
+                    received_at=received_at,
+                    account_ref=opaque_ig_account_ref(connection.current_account_id),
+                )
+                if connection.environment is IGEnvironment.DEMO and connection.current_account_id
+                else None
+            )
+            snapshot = merge_catalogue_product_details(
+                current, product=product, demo_barrier=barrier,
+            )
             if snapshot is None:
                 raise RuntimeError("catalogue.product_changed")
             if generation_id != self._runtime.generation_id or not self._runtime.publish_catalogue(
