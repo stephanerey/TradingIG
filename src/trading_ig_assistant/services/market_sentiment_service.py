@@ -259,6 +259,9 @@ def _directional_evidence(
 
         headline = normalize_headline(item.title)
         link = canonicalize_source_url(item.source_url)
+        if "census-economic-indicators-rss" in item.tags:
+            # The Census Bureau links different releases to the same rolling landing page.
+            link = item.item_id
         if link in seen_links:
             evidence.append(SentimentEvidence(item, None, "duplicate_evidence", expires))
             continue
@@ -266,7 +269,10 @@ def _directional_evidence(
         fed_action = _attested_fed_action(market, item, headline)
         rule = _headline_rule(market, item, headline, fed_action)
         if rule is None:
-            reason = "fed_rate_hold" if fed_action == "maintain" else "unsupported_claim"
+            if "national-macro-release" in item.tags:
+                reason = "national_release_without_consensus"
+            else:
+                reason = "fed_rate_hold" if fed_action == "maintain" else "unsupported_claim"
             evidence.append(SentimentEvidence(item, None, reason, expires))
             continue
         if headline in seen_titles:

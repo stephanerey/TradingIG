@@ -15,13 +15,7 @@ from trading_ig_assistant.domain.analysis import (
     StrategyId,
     StrategySignal,
 )
-from trading_ig_assistant.services.indicator_service import (
-    atr,
-    ema,
-    recent_levels,
-    rsi,
-    volume_ratio,
-)
+from trading_ig_assistant.services.indicator_service import IndicatorService
 from trading_ig_assistant.services.strategy_clock_service import candle_available_at
 
 
@@ -114,17 +108,20 @@ class PullbackConfig:
 class TrendFollowStrategy:
     strategy_id = StrategyId.TREND_FOLLOW.value
 
-    def __init__(self, config: TrendFollowConfig) -> None:
+    def __init__(
+        self, config: TrendFollowConfig, *, indicators: IndicatorService | None = None,
+    ) -> None:
         self._config = config
+        self._indicators = indicators if indicators is not None else IndicatorService()
 
     def evaluate(self, indicator_input: IndicatorInput) -> StrategySignal:
         generated_at = _decision_time(indicator_input)
         configuration = _configuration_provenance(self._config)
-        fast = ema(indicator_input, self._config.fast_ema_period)
-        slow = ema(indicator_input, self._config.slow_ema_period)
-        volatility = atr(indicator_input, self._config.atr_period)
+        fast = self._indicators.ema(indicator_input, self._config.fast_ema_period)
+        slow = self._indicators.ema(indicator_input, self._config.slow_ema_period)
+        volatility = self._indicators.atr(indicator_input, self._config.atr_period)
         previous_input = _without_latest(indicator_input, self._config.slope_lookback)
-        previous_slow = ema(previous_input, self._config.slow_ema_period)
+        previous_slow = self._indicators.ema(previous_input, self._config.slow_ema_period)
         indicators = (fast, slow, volatility, previous_slow)
         not_ready = _not_ready_signal(
             self.strategy_id,
@@ -212,17 +209,20 @@ class TrendFollowStrategy:
 class BreakoutStrategy:
     strategy_id = StrategyId.BREAKOUT.value
 
-    def __init__(self, config: BreakoutConfig) -> None:
+    def __init__(
+        self, config: BreakoutConfig, *, indicators: IndicatorService | None = None,
+    ) -> None:
         self._config = config
+        self._indicators = indicators if indicators is not None else IndicatorService()
 
     def evaluate(self, indicator_input: IndicatorInput) -> StrategySignal:
         generated_at = _decision_time(indicator_input)
         configuration = _configuration_provenance(self._config)
         prior_input = _without_latest(indicator_input, 1)
-        levels = recent_levels(prior_input, self._config.level_lookback)
-        volatility = atr(indicator_input, self._config.atr_period)
+        levels = self._indicators.recent_levels(prior_input, self._config.level_lookback)
+        volatility = self._indicators.atr(indicator_input, self._config.atr_period)
         volume = (
-            volume_ratio(indicator_input, self._config.volume_period)
+            self._indicators.volume_ratio(indicator_input, self._config.volume_period)
             if self._config.volume_period is not None
             else None
         )
@@ -364,16 +364,19 @@ class BreakoutStrategy:
 class PullbackStrategy:
     strategy_id = StrategyId.PULLBACK.value
 
-    def __init__(self, config: PullbackConfig) -> None:
+    def __init__(
+        self, config: PullbackConfig, *, indicators: IndicatorService | None = None,
+    ) -> None:
         self._config = config
+        self._indicators = indicators if indicators is not None else IndicatorService()
 
     def evaluate(self, indicator_input: IndicatorInput) -> StrategySignal:
         generated_at = _decision_time(indicator_input)
         configuration = _configuration_provenance(self._config)
-        fast = ema(indicator_input, self._config.fast_ema_period)
-        slow = ema(indicator_input, self._config.slow_ema_period)
-        oscillator = rsi(indicator_input, self._config.rsi_period)
-        volatility = atr(indicator_input, self._config.atr_period)
+        fast = self._indicators.ema(indicator_input, self._config.fast_ema_period)
+        slow = self._indicators.ema(indicator_input, self._config.slow_ema_period)
+        oscillator = self._indicators.rsi(indicator_input, self._config.rsi_period)
+        volatility = self._indicators.atr(indicator_input, self._config.atr_period)
         indicators = (fast, slow, oscillator, volatility)
         not_ready = _not_ready_signal(
             self.strategy_id,

@@ -13,13 +13,13 @@ from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.replay import ReplayDataset, ReplayExperimentConfig, ReplayMode
 from trading_ig_assistant.domain.replay_validation import ReplayPartition, ReplayValidationPlan
 from trading_ig_assistant.services.historical_context_replay_service import ConsultativeDirection
-from trading_ig_assistant.services.replay_strategy_service import run_strategy_replay
+from trading_ig_assistant.services.replay_strategy_service import iter_strategy_replay
 from trading_ig_assistant.services.replay_validation_service import (
     assert_plan_matches_dataset,
     fingerprint_replay_dataset,
 )
 
-MAX_SENTIMENT_REPLAY_CANDLES = 2_000
+MAX_SENTIMENT_REPLAY_CANDLES = 8_000
 
 
 @dataclass(frozen=True)
@@ -84,23 +84,25 @@ def run_market_sentiment_replay(
     elif test_fold_number != 1:
         raise ValueError("market sentiment replay requires a validation plan to select a fold")
 
-    signals = run_strategy_replay(
+    signals = iter_strategy_replay(
         config,
         dataset,
         strategy,
         required_warmup_points=required_warmup_points,
         checkpoint=checkpoint,
     )
-    if partition is not None:
-        signals = signals[partition.start_index : partition.end_index_exclusive]
-
     decisions = []
     for evidence in signals:
+        index = evidence.frame.sequence_number - 1
+        if partition is not None and not (
+            partition.start_index <= index < partition.end_index_exclusive
+        ):
+            continue
         signal = evidence.signal
         candle_close = evidence.frame.latest_source_at_utc
         if signal.generated_at_utc != candle_close:
             raise ValueError("market sentiment comparison requires a signal at candle close")
-        decision_at = dataset.candle_available_at(evidence.frame.sequence_number - 1)
+        decision_at = dataset.candle_available_at(index)
         context = sentiment_at(market, decision_at)
         validate_replay_context(context, market, decision_at)
 

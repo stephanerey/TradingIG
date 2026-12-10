@@ -1,5 +1,27 @@
 # CURRENT_STATE.md — TradingIG
 
+## Suite R11 pendant la collecte — 2026-12-10
+
+- **Tableau de bord** ouvre le suivi de simulation. Il montre les
+  tickets prêts, en attente ou bloqués et les positions simulées ouvertes.
+  Les préparations précédentes restent consultables après relance, avec
+  leur motif et leur échéance. Une ouverture repart d’une évaluation sur
+  signal frais et requiert la confirmation manuelle.
+- **Diagnostics → Qualité des données** affiche la base de prix. Un
+  double-clic sur une série M1 admissible préremplit le marché, le compte,
+  les dates et la base de prix dans **Strategy Lab**. Le rejeu est lancé
+  explicitement. Les archives restent soumises aux contrôles de continuité.
+- **Strategy Lab** accepte jusqu’à 8 000 bougies M1 contiguës sur un
+  marché et 4 000 par marché pour une comparaison de portefeuille. Le
+  comparatif rend visibles le volume effectivement qualifié, les fenêtres
+  de test et le nombre de décisions par résultat.
+- **Macro / IA → Veille mondiale** lit aussi les publications BEA et
+  U.S. Census toutes les trois minutes. Le PIB réel américain affiche la
+  variation trimestrielle annualisée déclarée, lorsque sa période est
+  vérifiable. Les statistiques sans consensus attesté restent contextuelles.
+- Validation groupée des flux et du pilote IG DEMO en séance.
+  [Vérification](codex/tasks/2026-12-10_suite-r11/verification.md)
+
 ## Passe groupée R11 — 2026-12-10
 
 - **Historique / Analyses → Strategy Lab** lance désormais les replays

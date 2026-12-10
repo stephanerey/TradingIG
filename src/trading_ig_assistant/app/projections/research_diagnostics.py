@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from trading_ig_assistant.persistence.repositories import MarketCandleScope
 
 
 class DataQualityStatus(StrEnum):
@@ -27,6 +31,7 @@ class MarketSeriesHealthVM:
     status: DataQualityStatus
     reason_codes: tuple[str, ...]
     dataset_version: str | None = None
+    scope: MarketCandleScope | None = None
 
     def __post_init__(self) -> None:
         if not self.instrument_id.strip() or not self.source_epic.strip():

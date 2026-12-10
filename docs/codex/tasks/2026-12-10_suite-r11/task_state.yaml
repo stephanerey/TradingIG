@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-10_suite-r11"
+status: verified
+objective: "Poursuivre les lots R11 durant la collecte sans redémarrage."
+scope:
+  allowed: ["veille publique déjà cadrée", "replay et archives locaux", "journal et interface Qt"]
+  excluded: ["modification de la session IG", "AUTO", "ordre broker", "migration SQLite"]
+requirements: ["SR Method 4.1", "confirmation manuelle", "preuve à la date des faits"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1232 tests", "Qt Windows 100 % et 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Charger la nouvelle version à la fin de la collecte et effectuer la recette en séance."
+stop_reason: null

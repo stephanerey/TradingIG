@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime
 from math import ceil
 
 import pyqtgraph as pg
 from PyQt5 import QtCore, QtWidgets
 
-from trading_ig_assistant.app.projections.common import Amount
+from trading_ig_assistant.app.projections.common import Amount, Availability
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
 from trading_ig_assistant.app.projections.paper_history import PaperHistoryVM
@@ -20,6 +21,7 @@ from trading_ig_assistant.domain.journal import PnlPeriod
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.position_table_model import PositionTableModel
+from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
 from trading_ig_assistant.ui.pages.manual_demo_positions_panel import ManualDemoPositionsPanel
 from trading_ig_assistant.ui.pages.simulation_monitoring_panel import SimulationMonitoringPanel
 from trading_ig_assistant.utils.money import format_money
@@ -36,6 +38,7 @@ class DashboardPage(QtWidgets.QWidget):
         self._scanner_snapshot: ScannerVM | None = None
         self._scanner_generation: int | None = None
         self._scanner_feed = ("disconnected", "disconnected")
+        self._scanner_tickets: tuple[ScannerTicketStatus, ...] = ()
         self._market_sentiments: tuple[MarketSentiment, ...] = ()
         self._scanner_timer = QtCore.QTimer(self)
         self._scanner_timer.setSingleShot(True)
@@ -58,6 +61,12 @@ class DashboardPage(QtWidgets.QWidget):
             QtWidgets.QSizePolicy.Preferred,
         )
         layout.addWidget(self.scope_label)
+
+        self.monitoring_summary = QtWidgets.QLabel()
+        self.monitoring_summary.setObjectName("dashboardMonitoringSummary")
+        self.monitoring_summary.setWordWrap(True)
+        self.monitoring_summary.setTextFormat(QtCore.Qt.PlainText)
+        layout.addWidget(self.monitoring_summary)
 
         self.tabs = QtWidgets.QTabWidget()
         self.overview = QtWidgets.QWidget()
@@ -150,9 +159,6 @@ class DashboardPage(QtWidgets.QWidget):
 
         self.simulation_monitoring = SimulationMonitoringPanel(language)
 
-        self.tabs.addTab(self.overview, "")
-        self.tabs.addTab(self.performance, "")
-        self.tabs.addTab(self.ai_improvement, "")
         self.tabs.addTab(self.simulation_monitoring, "")
         self.manual_demo_dashboard: ManualDemoPositionsPanel | None = None
         if manual_demo is not None:
@@ -160,8 +166,12 @@ class DashboardPage(QtWidgets.QWidget):
                 language, manual_demo, allow_refresh=False
             )
             self.tabs.addTab(self.manual_demo_dashboard, "")
+        self.tabs.addTab(self.overview, "")
+        self.tabs.addTab(self.performance, "")
+        self.tabs.addTab(self.ai_improvement, "")
         self.tabs.currentChanged.connect(self._refresh_scope)
         self.tabs.currentChanged.connect(self._queue_scanner_refresh)
+        self.tabs.currentChanged.connect(self._refresh_performance)
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -185,6 +195,11 @@ class DashboardPage(QtWidgets.QWidget):
         self._scanner_snapshot = snapshot
         self._queue_scanner_refresh()
 
+    def set_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
+        self._scanner_tickets = rows
+        self.simulation_monitoring.set_scanner_tickets(rows)
+        self._refresh_monitoring_summary()
+
     def set_market_sentiments(self, sentiments: tuple[MarketSentiment, ...]) -> None:
         if sentiments != self._market_sentiments:
             self._market_sentiments = sentiments
@@ -193,10 +208,13 @@ class DashboardPage(QtWidgets.QWidget):
     def set_scanner_status(
         self, *, generation_id: int | None, rest_status: str, stream_status: str
     ) -> None:
+        self._scanner_feed = (rest_status, stream_status)
         if self._scanner_generation != generation_id:
             self._scanner_generation = generation_id
             self.simulation_monitoring.set_scanner_observations(())
-        self._scanner_feed = (rest_status, stream_status)
+            self.set_scanner_tickets(())
+        else:
+            self._refresh_monitoring_summary()
         self._queue_scanner_refresh()
 
     def showEvent(self, event) -> None:
@@ -242,10 +260,13 @@ class DashboardPage(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         self.title_label.setText(self._language.text("nav.dashboard"))
-        self.tabs.setTabText(0, self._language.text("tab.overview"))
-        self.tabs.setTabText(1, self._language.text("tab.performance"))
-        self.tabs.setTabText(2, self._language.text("tab.ai_improvement"))
-        self.tabs.setTabText(3, self._language.text("tab.simulation_monitoring"))
+        for panel, label in (
+            (self.simulation_monitoring, "tab.simulation_monitoring"),
+            (self.overview, "dashboard.tab.account"),
+            (self.performance, "tab.performance"),
+            (self.ai_improvement, "tab.ai_improvement"),
+        ):
+            self.tabs.setTabText(self.tabs.indexOf(panel), self._language.text(label))
         if self.manual_demo_dashboard is not None:
             index = self.tabs.indexOf(self.manual_demo_dashboard)
             self.tabs.setTabText(index, self._language.text("tab.dashboard_ig_demo"))
@@ -292,6 +313,10 @@ class DashboardPage(QtWidgets.QWidget):
         self._refresh_optimization()
 
     def _refresh_scope(self) -> None:
+        self.monitoring_summary.setVisible(
+            self.tabs.currentWidget() is self.simulation_monitoring
+        )
+        self._refresh_monitoring_summary()
         text = self._language.text
         if self.manual_demo_dashboard is not None and (
             self.tabs.currentWidget() is self.manual_demo_dashboard
@@ -305,6 +330,24 @@ class DashboardPage(QtWidgets.QWidget):
                     timestamp=_utc_text(self._snapshot.generated_at_utc)
                 )
             )
+
+    def _refresh_monitoring_summary(self) -> None:
+        counts = Counter(ticket.state for ticket in self._scanner_tickets)
+        ready = counts["ready"] if self._scanner_feed == ("connected", "live") else "—"
+        positions = (
+            len(self._snapshot.open_positions)
+            if (
+                self._snapshot is not None
+                and self._snapshot.availability is Availability.READY
+                and self._scanner_generation in (None, self._snapshot.generation_id)
+            )
+            else "—"
+        )
+        summary = self._language.text("dashboard.monitoring.summary").format(
+            ready=ready, waiting=counts["waiting"], blocked=counts["blocked"], positions=positions,
+        )
+        if self.monitoring_summary.text() != summary:
+            self.monitoring_summary.setText(summary)
 
     def _refresh_values(self) -> None:
         self._refresh_scope()
@@ -321,8 +364,7 @@ class DashboardPage(QtWidgets.QWidget):
             self.equity_history_message.setText(
                 self._language.text("dashboard.performance.no_equity_history")
             )
-            self._clear_performance_plot()
-            self._refresh_optimization()
+            self._refresh_performance()
             return
         self._kpis["balance"].set_value(_amount(snapshot.account_balance))
         self._kpis["equity"].set_value(_amount(snapshot.equity))
@@ -344,12 +386,10 @@ class DashboardPage(QtWidgets.QWidget):
         self._kpis["drawdown"].set_value(_amount(snapshot.drawdown))
         self.positions_empty.setText(self._language.text("dashboard.positions.empty"))
         self.positions_empty.setVisible(not snapshot.open_positions)
-        self._sync_performance_currencies()
         self._refresh_performance()
         self.equity_history_message.setText(
             self._language.text("dashboard.performance.no_equity_history")
         )
-        self._refresh_optimization()
 
     def _refresh_optimization(self) -> None:
         snapshot = self._optimization
@@ -400,20 +440,31 @@ class DashboardPage(QtWidgets.QWidget):
             if snapshot is None
             else tuple(sorted({item.amount.currency.upper() for item in snapshot.realized_pnl}))
         )
+        current = tuple(
+            self.performance_currency.itemData(index)
+            for index in range(self.performance_currency.count())
+        )
+        if currencies == current:
+            return
         selected = self.performance_currency.currentData()
-        self.performance_currency.blockSignals(True)
-        self.performance_currency.clear()
-        for currency in currencies:
-            self.performance_currency.addItem(currency, currency)
-        index = self.performance_currency.findData(selected)
-        self.performance_currency.setCurrentIndex(index if index >= 0 else 0)
-        self.performance_currency.blockSignals(False)
+        with QtCore.QSignalBlocker(self.performance_currency):
+            self.performance_currency.clear()
+            for currency in currencies:
+                self.performance_currency.addItem(currency, currency)
+            index = self.performance_currency.findData(selected)
+            self.performance_currency.setCurrentIndex(index if index >= 0 else 0)
 
     @QtCore.pyqtSlot()
     def _refresh_performance(self, *_args: object) -> None:
+        if self.tabs.currentWidget() is not self.performance:
+            return
+        self._sync_performance_currencies()
         snapshot = self._snapshot
         if snapshot is None:
             self._clear_performance_plot()
+            self.performance_message.setText(
+                self._language.text("dashboard.performance.unavailable")
+            )
             return
         if self.performance_mode.currentData() == "percent":
             self._clear_performance_plot()

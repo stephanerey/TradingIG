@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -14,7 +15,10 @@ from trading_ig_assistant.domain.replay import (
     ReplayExperimentConfig,
     ReplayPricePrecision,
 )
+from trading_ig_assistant.services.replay_economics_example import build_market_replay_example
+from trading_ig_assistant.services.replay_indicator_service import ReplayIndicatorService
 from trading_ig_assistant.services.replay_strategy_service import run_strategy_replay
+from trading_ig_assistant.services.scanner_preview_service import default_scanner_strategy_profile
 from trading_ig_assistant.services.technical_strategy_service import (
     BreakoutConfig,
     BreakoutStrategy,
@@ -31,6 +35,46 @@ LEVELS = LevelParameters(
     stop_atr=Decimal("1"),
     target_atr=Decimal("2"),
 )
+
+
+@pytest.mark.parametrize("kind", ("trend_follow", "breakout", "pullback"))
+def test_replay_series_match_direct_strategies_without_future_candles(kind):
+    profile = default_scanner_strategy_profile()
+    strategies = {
+        "trend_follow": (TrendFollowStrategy, profile.trend_follow),
+        "breakout": (
+            BreakoutStrategy,
+            replace(profile.breakout, volume_period=8, minimum_volume_ratio=Decimal("1.2")),
+        ),
+        "pullback": (PullbackStrategy, profile.pullback),
+    }
+    strategy_type, strategy_config = strategies[kind]
+    original, _, _ = build_market_replay_example()
+    dataset = replace(original, candles=tuple(
+        replace(candle, volume=Decimal(0 if index < 12 else index % 20))
+        for index, candle in enumerate(original.candles)
+    ))
+    config = ReplayExperimentConfig(
+        experiment_id="indicator-equivalence",
+        dataset_id=dataset.dataset_id,
+        dataset_version=dataset.dataset_version,
+        strategy_id=kind,
+        rules_version=profile.profile_id,
+        code_revision="test",
+        management_mode="test",
+        currency="EUR",
+        fill_model_version="test",
+        price_precision=ReplayPricePrecision.OHLC_APPROXIMATION,
+    )
+    optimized = strategy_type(strategy_config, indicators=ReplayIndicatorService(dataset))
+    expected = run_strategy_replay(config, dataset, strategy_type(strategy_config))
+    assert run_strategy_replay(config, dataset, optimized) == expected
+
+    last = replace(dataset.candles[-1], high=Decimal("10000"), close=Decimal("9999"))
+    changed = replace(dataset, candles=(*dataset.candles[:-1], last))
+    optimized_changed = strategy_type(strategy_config, indicators=ReplayIndicatorService(changed))
+    changed_result = run_strategy_replay(config, changed, optimized_changed)
+    assert changed_result[:-1] == expected[:-1]
 
 
 def _input(

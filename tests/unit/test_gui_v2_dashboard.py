@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from PyQt5 import QtCore, QtWidgets
@@ -216,6 +217,8 @@ def test_dashboard_page_renders_read_only_paper_rows_and_honest_na() -> None:
     assert "snapshot" in page.equity_history_message.text().lower()
     assert page._kpis["win_rate"].value.text() == "100.00%"
     assert page._kpis["drawdown"].value.text() == "0.00 EUR"
+    assert page.performance_plot.getPlotItem().items == []
+    page.tabs.setCurrentWidget(page.performance)
     assert len(page.performance_plot.getPlotItem().items) == 1
 
     page.performance_mode.setCurrentIndex(page.performance_mode.findData("percent"))
@@ -229,6 +232,113 @@ def test_dashboard_page_renders_read_only_paper_rows_and_honest_na() -> None:
     page.close()
     language.close()
     app.processEvents()
+
+
+def test_dashboard_opens_on_live_simulation_supervision_and_resets_ticket_counts() -> None:
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
+    from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
+
+    app = _application()
+    language = LanguageManager("fr_FR")
+    page = DashboardPage(language)
+    page.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    page.show()
+    try:
+        assert page.tabs.currentWidget() is page.simulation_monitoring
+        assert page.monitoring_summary.isVisible()
+        assert "Prêts à confirmer —" in page.monitoring_summary.text()
+
+        page.set_scanner_status(generation_id=1, rest_status="connected", stream_status="live")
+        page.set_scanner_tickets((
+            ScannerTicketStatus("READY", "France 40", "buy", "ready", "", None, NOW, True),
+            ScannerTicketStatus("WAIT", "US Tech 100", "sell", "waiting", "Fed", NOW, NOW, False),
+            ScannerTicketStatus("BLOCK", "Or Spot", "buy", "blocked", "Risk", None, NOW, False),
+        ))
+        page.set_snapshot(build_paper_dashboard_projection(
+            generation_id=1,
+            positions=(PaperPositionSnapshot(position=_position(), mark_price=None, net_pnl=None),),
+            events=(),
+            generated_at_utc=NOW,
+        ))
+        assert page.monitoring_summary.text() == (
+            "Prêts à confirmer 1  ·  En attente 1  ·  Bloqués 1  ·  Positions simulées ouvertes 1"
+        )
+
+        page.tabs.setCurrentWidget(page.overview)
+        assert page.monitoring_summary.isHidden()
+        page.tabs.setCurrentWidget(page.simulation_monitoring)
+        page.set_scanner_status(generation_id=1, rest_status="connected", stream_status="stale")
+        assert "Prêts à confirmer —" in page.monitoring_summary.text()
+        page.set_scanner_status(generation_id=2, rest_status="connected", stream_status="live")
+        assert page.monitoring_summary.text().startswith(
+            "Prêts à confirmer 0  ·  En attente 0  ·  Bloqués 0"
+        )
+        assert page.monitoring_summary.text().endswith("Positions simulées ouvertes —")
+        assert page.simulation_monitoring.scanner_ticket_table.model().rowCount() == 0
+
+        language.set_locale("en_US")
+        page.retranslate_ui()
+        assert "Ready to confirm 0" in page.monitoring_summary.text()
+        assert page.tabs.tabText(page.tabs.indexOf(page.overview)) == "Account and positions"
+    finally:
+        page.close()
+        language.close()
+        app.processEvents()
+
+
+def test_diagnostics_prepares_only_an_exact_account_archive_in_strategy_lab() -> None:
+    from trading_ig_assistant.app.projections.research_diagnostics import (
+        DataQualityStatus,
+        MarketSeriesHealthVM,
+    )
+    from trading_ig_assistant.domain.market_data import ChartPriceBasis, opaque_ig_account_ref
+    from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+    from trading_ig_assistant.persistence.repositories import MarketCandleScope
+    from trading_ig_assistant.services.strategy_lab_runner import StrategyLabRunner
+    from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
+    from trading_ig_assistant.ui.pages.history_page import HistoryPage
+    from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
+
+    app = _application()
+    window = MainWindowV2(strategy_lab_runner=StrategyLabRunner())
+    window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    window.show()
+    try:
+        market, epic = INITIAL_IG_REFERENCE_EPICS[0]
+        scope = MarketCandleScope(
+            "demo", opaque_ig_account_ref("fixture-archive"), epic, ChartPriceBasis.BID,
+        )
+        series = MarketSeriesHealthVM(
+            market.value, epic, "60s", 120, NOW - timedelta(minutes=120),
+            NOW - timedelta(minutes=1), 60, 0, DataQualityStatus.READY, (), scope=scope,
+        )
+        window.router.set_market_context("DEMO", "fixture-archive")
+        window.router.set_data_quality_snapshot((series,))
+        window.router.open_page("diagnostics")
+        diagnostics = window.findChild(DiagnosticsPage)
+        assert diagnostics.quality_table.item(0, 2).text() == "BID"
+        diagnostics.quality_table.cellDoubleClicked.emit(0, 0)
+
+        assert window.router.current_key == "history"
+        history = window.findChild(HistoryPage)
+        lab = history.strategy_lab
+        assert history.tabs.currentWidget() is history.strategy_lab_tab
+        assert lab.mode.currentData() == "archive"
+        assert lab.market.currentData() == market.value
+        assert lab.price_basis.currentData() == ChartPriceBasis.BID
+        assert int(lab.end_at.dateTime().toSecsSinceEpoch()) == int(NOW.timestamp())
+        assert lab.run_button.isEnabled() and lab.result_table.rowCount() == 0
+
+        window.router.open_page("diagnostics")
+        other_account = replace(scope, account_ref=opaque_ig_account_ref("other-archive"))
+        window.router.set_data_quality_snapshot((replace(series, scope=other_account),))
+        diagnostics.quality_table.cellDoubleClicked.emit(0, 0)
+        assert window.router.current_key == "diagnostics"
+        assert "ne peut pas" in diagnostics.archive_hint.text()
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_positions_page_reuses_paper_projection_with_local_persistence_only() -> None:

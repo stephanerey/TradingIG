@@ -13,6 +13,7 @@ from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
     WatchItem,
+    WatchValue,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_news_analysis import (
@@ -268,6 +269,45 @@ def test_france_market_distinguishes_fundamental_context_from_a_short_term_score
     panel.close()
     language.close()
     app.processEvents()
+
+
+def test_us_annualized_gdp_is_displayed_independently_of_the_market_score():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    market = CanonicalUnderlyingId.US_TECH_100
+    release = WatchItem(
+        "bea-gdp",
+        "GDP, 3rd Quarter 2026",
+        "U.S. Bureau of Economic Analysis",
+        "https://www.bea.gov/news/2026/gdp-q3",
+        ContextCategory.GROWTH,
+        NOW,
+        published_at_utc=NOW - timedelta(minutes=45),
+        markets=(market,),
+        tags=("us", "national-macro-release"),
+        published_value=WatchValue("us_real_gdp_annualized_qoq_pct", Decimal("4.3")),
+    )
+    sentiments = tuple(
+        score_market_sentiment(market, (release,), as_of_utc=NOW, horizon=horizon)
+        for horizon in SentimentHorizon
+    )
+    try:
+        panel.market_combo.setCurrentIndex(panel.market_combo.findData(market.value))
+        panel.set_watch_snapshot(MarketWatchSnapshot(
+            True, False, False, (release,), (), sentiments=sentiments
+        ))
+        assert panel._metrics["sentiment"].value.text() == "Inconnu"
+        assert panel.evidence_table.item(0, 3).text() == "—"
+        assert "consensus indisponible" in panel.detail.text()
+        assert "variation trimestrielle annualisée +4,3 %" in panel.detail.text()
+        language.set_locale("en_US")
+        panel.retranslate_ui()
+        assert "annualized quarterly change +4.3%" in panel.detail.text()
+    finally:
+        panel.close()
+        language.close()
+        app.processEvents()
 
 
 def test_technical_note_uses_transport_status_to_explain_wait_for_candles():

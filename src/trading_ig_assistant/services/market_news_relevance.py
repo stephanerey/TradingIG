@@ -66,6 +66,10 @@ def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
 
     url = urlsplit(item.source_url)
     title = normalize_headline(item.title)
+    if "national-macro-release" in item.tags:
+        if url.hostname == "www.bea.gov" and url.path.startswith("/news/"):
+            return 1 if market in {Market.US_TECH_100, Market.SPOT_GOLD} else 0
+        return 1 if url.hostname == "www.census.gov" and market is Market.US_TECH_100 else 0
     if (
         url.hostname == "www.whitehouse.gov"
         and url.path.startswith("/presidential-actions/")

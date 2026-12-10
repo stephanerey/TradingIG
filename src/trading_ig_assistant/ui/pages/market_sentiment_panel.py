@@ -549,6 +549,11 @@ class MarketSentimentPanel(QtWidgets.QWidget):
             item = proof.item
             attribution = text(f"watch.verification.{item.verification}")
             description = f"{attribution} · {self._evidence_reason(proof)}"
+            if item.published_value is not None:
+                figure = item.published_value
+                decimal_separator = QtCore.QLocale(self._language.locale).decimalPoint()
+                value = format(figure.change_pct, "+f").replace(".", decimal_separator)
+                description += " · " + text(f"sentiment.value.{figure.metric}").format(value=value)
             if self._evidence_from_news:
                 if proof.fact_excerpt:
                     description += " · " + text("sentiment.news.fact").format(

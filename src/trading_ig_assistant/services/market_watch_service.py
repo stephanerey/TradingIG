@@ -29,6 +29,7 @@ from trading_ig_assistant.domain.market_watch import (
     WatchResult,
     WatchSource,
     WatchSourceState,
+    WatchValue,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.persistence.repositories import (
@@ -430,6 +431,10 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
     elif is_calendar:
         group = f"calendar:{source_id}:{item.item_id}"
         instrument = _CALENDAR_RECEIPTS
+    elif source_id == "census-economic-indicators-rss":
+        # Release pages can share a rolling overview URL. The feed identity includes the date.
+        group = f"census-release:{item.item_id}"
+        instrument = _NEWS_RECEIPTS
     else:
         group = f"article:{url or f'{source_id}:{item.item_id}'}"
         instrument = _NEWS_RECEIPTS
@@ -452,6 +457,11 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
             "year": item.gdp_release.year,
             "quarter": item.gdp_release.quarter,
             "change_pct": str(item.gdp_release.change_pct),
+        }
+    if item.published_value is not None:
+        payload["published_value"] = {
+            "metric": item.published_value.metric,
+            "change_pct": str(item.published_value.change_pct),
         }
     correlation_id = sha256(group.encode()).hexdigest()
     version = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -531,6 +541,7 @@ def _recent_items(
             updated is not None and updated > observed
         ):
             observed = event.timestamp_utc
+        figure = fields.get("published_value")
         item = WatchItem(
             key,
             fields["title"],
@@ -550,6 +561,9 @@ def _recent_items(
             evidence_received_at_utc=event.timestamp_utc
             if observed != event.timestamp_utc
             else None,
+            published_value=(
+                WatchValue(figure["metric"], Decimal(figure["change_pct"])) if figure else None
+            ),
         )
         (calendar if is_calendar else news).append(item)
     calendar.sort(key=_calendar_order)

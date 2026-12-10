@@ -54,6 +54,7 @@ class PageRouter(QtCore.QObject):
     paper_close_requested = QtCore.pyqtSignal(str)
     paper_submission_requested = QtCore.pyqtSignal(object)
     scanner_draft_archival_requested = QtCore.pyqtSignal(object)
+    scanner_draft_observed = QtCore.pyqtSignal(object)
     macro_news_refresh_requested = QtCore.pyqtSignal()
     macro_ai_analysis_requested = QtCore.pyqtSignal(str, int, str)
 
@@ -135,7 +136,7 @@ class PageRouter(QtCore.QObject):
                 monitoring.scanner_ticket_requested.connect(self._open_scanner_ticket)
                 watchlist = self._pages.get("watchlist")
                 if isinstance(watchlist, WatchlistPage):
-                    monitoring.set_scanner_tickets(watchlist.scanner_ticket_statuses)
+                    dashboard.set_scanner_tickets(watchlist.scanner_ticket_statuses)
                 if self._manual_demo_controller is not None:
                     self._manual_demo_controller.publish_current()
                 page = dashboard
@@ -178,6 +179,7 @@ class PageRouter(QtCore.QObject):
                 watchlist.scanner_draft_archival_requested.connect(
                     self.scanner_draft_archival_requested
                 )
+                watchlist.scanner_draft_observed.connect(self.scanner_draft_observed)
                 watchlist.scanner_ticket_statuses_changed.connect(self._update_scanner_tickets)
                 watchlist.macro_open_requested.connect(lambda: self.open_page("macro"))
                 watchlist.product_remove_requested.connect(
@@ -201,7 +203,10 @@ class PageRouter(QtCore.QObject):
                     positions.set_snapshot(self._dashboard_snapshot)
                 page = positions
             elif key == "diagnostics":
-                diagnostics = DiagnosticsPage(self._language)
+                diagnostics = DiagnosticsPage(
+                    self._language, archive_navigation=self._strategy_lab_controller is not None,
+                )
+                diagnostics.archive_requested.connect(self._open_archive_in_strategy_lab)
                 diagnostics.set_health(self._health_snapshot)
                 diagnostics.set_data_quality(self._data_quality_snapshot)
                 diagnostics.set_research(self._research_snapshot)
@@ -355,7 +360,7 @@ class PageRouter(QtCore.QObject):
     def _update_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
         dashboard = self._pages.get("dashboard")
         if isinstance(dashboard, DashboardPage):
-            dashboard.simulation_monitoring.set_scanner_tickets(rows)
+            dashboard.set_scanner_tickets(rows)
 
     @QtCore.pyqtSlot(str)
     def _open_scanner_ticket(self, epic: str) -> None:
@@ -428,6 +433,28 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("diagnostics")
         if isinstance(page, DiagnosticsPage):
             page.set_health(snapshots)
+
+    @QtCore.pyqtSlot(object)
+    def _open_archive_in_strategy_lab(self, selection: MarketSeriesHealthVM) -> None:
+        if (
+            selection not in self._data_quality_snapshot or selection.scope is None
+            or selection.first_candle_at_utc is None or selection.last_candle_at_utc is None
+        ):
+            return
+        self.open_page("history")
+        history = self._pages["history"]
+        if (
+            isinstance(history, HistoryPage) and history.strategy_lab is not None
+            and history.strategy_lab.prefill_archive(
+                selection.scope, selection.first_candle_at_utc, selection.last_candle_at_utc
+            )
+        ):
+            history.tabs.setCurrentWidget(history.strategy_lab_tab)
+            return
+        self.open_page("diagnostics")
+        diagnostics = self._pages["diagnostics"]
+        if isinstance(diagnostics, DiagnosticsPage):
+            diagnostics.show_archive_unavailable()
 
     def set_data_quality_snapshot(
         self,

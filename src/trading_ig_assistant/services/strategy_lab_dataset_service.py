@@ -42,9 +42,16 @@ class DatasetQualificationReason(StrEnum):
 class StrategyLabDatasetUnavailable(ValueError):
     """Raised when an attested SQLite selection cannot support an experiment."""
 
-    def __init__(self, reason: DatasetQualificationReason, message: str) -> None:
+    def __init__(
+        self,
+        reason: DatasetQualificationReason,
+        message: str,
+        *,
+        first_gap_utc: tuple[datetime, datetime] | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
+        self.first_gap_utc = first_gap_utc
 
 
 @dataclass(frozen=True)
@@ -247,18 +254,13 @@ def _require_continuous_receipts(
     as_of_utc: datetime,
 ) -> None:
     step = timedelta(seconds=request.scope.resolution_seconds)
-    if (
-        candles[0].timestamp != request.starts_at_utc
-        or candles[-1].timestamp + step != request.ends_at_utc
-        or any(
-            following.timestamp - previous.timestamp != step
-            for previous, following in zip(candles, candles[1:], strict=False)
-        )
-    ):
-        raise StrategyLabDatasetUnavailable(
-            DatasetQualificationReason.DATASET_GAP,
-            "The requested interval is not fully covered by original closed stream candles.",
-        )
+    expected_at = request.starts_at_utc
+    for candle in candles:
+        if candle.timestamp != expected_at:
+            _raise_receipt_gap(expected_at, candle.timestamp)
+        expected_at += step
+    if expected_at != request.ends_at_utc:
+        _raise_receipt_gap(expected_at, request.ends_at_utc)
 
     previous_receipt = None
     for candle, receipt in zip(candles, receipts, strict=True):
@@ -273,6 +275,19 @@ def _require_continuous_receipts(
                 "Original stream candle receipts must follow closes in strict UTC order.",
             )
         previous_receipt = receipt
+
+
+def _raise_receipt_gap(expected_at: datetime, actual_at: datetime) -> None:
+    if expected_at < actual_at:
+        raise StrategyLabDatasetUnavailable(
+            DatasetQualificationReason.DATASET_GAP,
+            "The requested interval is not fully covered by original closed stream candles.",
+            first_gap_utc=(expected_at, actual_at),
+        )
+    raise StrategyLabDatasetUnavailable(
+        DatasetQualificationReason.DATASET_GAP,
+        "The original closed stream candles do not align with the requested interval.",
+    )
 
 
 def _require_utc(value: datetime) -> None:

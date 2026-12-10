@@ -99,6 +99,8 @@ _INSTRUCTIONS = (
     "name and associated national figure in the same factual excerpt and use low impact. "
     "A national_official_source reports its own domestic release even when its headline "
     "omits the country's name. Use only a specific change stated in the headline. "
+    "A national_release_without_consensus describes a published statistic without a "
+    "contemporary estimate. Classify that row unknown, reason insufficient. "
     "A shared ECB decision is a possible transmission mechanism for member markets, "
     "while a prospective or already expected decision is not evidence of a surprise. "
     "For a meaningful, specific and attributable event with a plausible direct transmission "
@@ -328,6 +330,8 @@ def _string_enum(values: Iterable[str]) -> dict[str, object]:
 
 
 def _evidence_scope(market: CanonicalUnderlyingId, item: WatchItem) -> str:
+    if "national-macro-release" in item.tags:
+        return "national_release_without_consensus"
     country = _COUNTRY_REFERENCES.get(market)
     if country is None or item.source_url is None:
         return "market_context"
@@ -500,10 +504,14 @@ def _classify_evidence(
     if bias is DirectionalBias.UNKNOWN:
         if impact != "unknown" or reason not in _UNKNOWN_REASONS:
             raise _invalid_assessment()
+        if _evidence_scope(request.market, item) == "national_release_without_consensus":
+            reason = "national_release_without_consensus"
         return MarketNewsEvidence(item, None, reason, excerpt, bias), impact
     if impact not in _IMPACT_WEIGHTS or reason not in _MECHANISMS or excerpt is None:
         raise _invalid_assessment()
     scope = _evidence_scope(request.market, item)
+    if scope == "national_release_without_consensus":
+        return MarketNewsEvidence(item, None, scope, excerpt, DirectionalBias.UNKNOWN), "unknown"
     if scope == "regional_context" or (
         scope == "country_reference"
         and item.source_url is not None

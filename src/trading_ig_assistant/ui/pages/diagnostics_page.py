@@ -11,15 +11,25 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
     MarketSeriesHealthVM,
     ResearchExperimentVM,
 )
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 from trading_ig_assistant.utils.money import format_money
 
+_MARKETS_BY_EPIC = {epic: market.value for market, epic in INITIAL_IG_REFERENCE_EPICS}
+_QUALITY_REASONS = {
+    "NO_ATTESTED_CANDLES": "diagnostics.quality.no_attested_candles",
+    "STALE_SERIES": "diagnostics.quality.stale",
+}
+
 
 class DiagnosticsPage(QtWidgets.QWidget):
-    def __init__(self, language: LanguageManager) -> None:
+    archive_requested = QtCore.pyqtSignal(object)
+
+    def __init__(self, language: LanguageManager, *, archive_navigation: bool = False) -> None:
         super().__init__()
         self._language = language
+        self._archive_navigation = archive_navigation
         self._health: tuple[HealthServiceVM, ...] = ()
         self._series_health: tuple[MarketSeriesHealthVM, ...] = ()
         self._research: tuple[ResearchExperimentVM, ...] = ()
@@ -45,10 +55,19 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.quality_summary = QtWidgets.QLabel()
         self.quality_summary.setWordWrap(True)
         quality_layout.addWidget(self.quality_summary)
-        self.quality_table = QtWidgets.QTableWidget(0, 9)
+        self.archive_hint = QtWidgets.QLabel()
+        self.archive_hint.setWordWrap(True)
+        self.archive_hint.setProperty("role", "muted")
+        self.archive_hint.hide()
+        quality_layout.addWidget(self.archive_hint)
+        self.quality_table = QtWidgets.QTableWidget(0, 10)
         self.quality_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.quality_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.quality_table.horizontalHeader().setStretchLastSection(True)
+        self.quality_table.verticalHeader().hide()
+        quality_header = self.quality_table.horizontalHeader()
+        quality_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        quality_header.setSectionResizeMode(9, QtWidgets.QHeaderView.Stretch)
+        self.quality_table.cellDoubleClicked.connect(self._request_archive)
         quality_layout.addWidget(self.quality_table)
         self.tabs.addTab(quality_panel, "")
         research_panel = QtWidgets.QWidget()
@@ -102,16 +121,12 @@ class DiagnosticsPage(QtWidgets.QWidget):
             )
         )
         self.quality_table.setHorizontalHeaderLabels(
-            (
-                "Marché",
-                "EPIC source",
-                "UT",
-                "Bougies",
-                "Première",
-                "Dernière",
-                "Âge",
-                "Gaps",
-                "État / raisons",
+            tuple(
+                self._language.text(f"diagnostics.quality.{key}")
+                for key in (
+                    "market", "epic", "basis", "resolution", "candles", "first",
+                    "last", "age", "gaps", "state",
+                )
             )
         )
         self.research_table.setHorizontalHeaderLabels(
@@ -152,15 +167,29 @@ class DiagnosticsPage(QtWidgets.QWidget):
 
     def _refresh_data_quality(self) -> None:
         degraded = sum(item.status.value != "ready" for item in self._series_health)
-        self.quality_summary.setText(
-            f"{len(self._series_health)} série(s) attestée(s) · {degraded} dégradée(s). "
-            "Aucune fermeture de marché ni bougie manquante n'est inventée."
-        )
+        text = self._language.text
+        if self._series_health:
+            self.quality_summary.setText(text("diagnostics.quality.summary").format(
+                total=len(self._series_health), degraded=degraded
+            ))
+        else:
+            self.quality_summary.setText(text("diagnostics.quality.empty"))
+        self.archive_hint.setText(text("diagnostics.quality.archive_hint"))
+        self.archive_hint.setVisible(any(
+            self._can_request_archive(item) for item in self._series_health
+        ))
         self.quality_table.setRowCount(len(self._series_health))
         for row, snapshot in enumerate(self._series_health):
+            market = _MARKETS_BY_EPIC.get(snapshot.source_epic)
+            status = text(f"diagnostics.quality.status.{snapshot.status.value}")
+            reasons = tuple(
+                text(_QUALITY_REASONS[code]) if code in _QUALITY_REASONS else code
+                for code in snapshot.reason_codes
+            )
             values = (
-                snapshot.instrument_id,
+                text(f"lab.market.{market}") if market else snapshot.instrument_id,
                 snapshot.source_epic,
+                snapshot.scope.price_basis.value.upper() if snapshot.scope else "—",
                 snapshot.timeframe,
                 str(snapshot.candle_count),
                 _utc_text(snapshot.first_candle_at_utc),
@@ -171,10 +200,34 @@ class DiagnosticsPage(QtWidgets.QWidget):
                     else "N/A"
                 ),
                 str(snapshot.gap_count),
-                f"{snapshot.status.value.upper()} · {', '.join(snapshot.reason_codes) or 'N/A'}",
+                " · ".join((status, *reasons)),
             )
             for column, value in enumerate(values):
-                self.quality_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
+                cell = QtWidgets.QTableWidgetItem(value)
+                tooltips = [value]
+                if self._can_request_archive(snapshot):
+                    tooltips.append(text("diagnostics.quality.archive_hint"))
+                cell.setToolTip("\n".join(tooltips))
+                self.quality_table.setItem(row, column, cell)
+
+    def _can_request_archive(self, row: MarketSeriesHealthVM) -> bool:
+        return (
+            self._archive_navigation and row.scope is not None
+            and row.scope.source_epic in _MARKETS_BY_EPIC
+            and row.scope.resolution_seconds == 60 and row.candle_count > 0
+            and row.first_candle_at_utc is not None and row.last_candle_at_utc is not None
+        )
+
+    @QtCore.pyqtSlot(int, int)
+    def _request_archive(self, row: int, _column: int) -> None:
+        if 0 <= row < len(self._series_health):
+            selection = self._series_health[row]
+            if self._can_request_archive(selection):
+                self.archive_requested.emit(selection)
+
+    def show_archive_unavailable(self) -> None:
+        self.archive_hint.setText(self._language.text("diagnostics.quality.archive_unavailable"))
+        self.archive_hint.show()
 
     def _refresh_research(self) -> None:
         self.research_summary.setText(

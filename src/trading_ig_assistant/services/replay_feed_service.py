@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 from trading_ig_assistant.domain.analysis import AnalysisCandle, IndicatorInput
@@ -64,28 +65,36 @@ def build_chronological_frames(
     *,
     required_warmup_points: int = 0,
 ) -> tuple[ReplayFrame, ...]:
+    return tuple(
+        iter_chronological_frames(
+            config, dataset, required_warmup_points=required_warmup_points
+        )
+    )
+
+
+def iter_chronological_frames(
+    config: ReplayExperimentConfig,
+    dataset: ReplayDataset,
+    *,
+    required_warmup_points: int = 0,
+) -> Iterator[ReplayFrame]:
     if required_warmup_points < 0:
         raise ValueError("replay warmup points must not be negative")
     if config.dataset_id != dataset.dataset_id or config.dataset_version != dataset.dataset_version:
         raise ValueError("replay experiment and dataset provenance do not match")
 
-    frames = []
     for index in range(len(dataset.candles)):
-        visible_candles = dataset.candles[: index + 1]
-        frames.append(
-            ReplayFrame(
-                dataset_id=dataset.dataset_id,
-                dataset_version=dataset.dataset_version,
-                sequence_number=index + 1,
-                required_warmup_points=required_warmup_points,
-                resolution_seconds=dataset.resolution_seconds,
-                indicator_input=IndicatorInput(
-                    instrument_id=dataset.instrument_id,
-                    timeframe=dataset.timeframe,
-                    source=dataset.source,
-                    price_basis=dataset.price_basis,
-                    candles=visible_candles,
-                ),
-            )
+        yield ReplayFrame(
+            dataset_id=dataset.dataset_id,
+            dataset_version=dataset.dataset_version,
+            sequence_number=index + 1,
+            required_warmup_points=required_warmup_points,
+            resolution_seconds=dataset.resolution_seconds,
+            indicator_input=IndicatorInput(
+                instrument_id=dataset.instrument_id,
+                timeframe=dataset.timeframe,
+                source=dataset.source,
+                price_basis=dataset.price_basis,
+                candles=dataset.candles[: index + 1],
+            ),
         )
-    return tuple(frames)

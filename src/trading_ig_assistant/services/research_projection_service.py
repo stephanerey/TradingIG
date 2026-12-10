@@ -95,6 +95,7 @@ def project_market_series_health(
         status=status,
         reason_codes=tuple(dict.fromkeys(reasons)),
         dataset_version=dataset_version,
+        scope=scope,
     )
 
 

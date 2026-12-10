@@ -91,6 +91,7 @@ class ResearchDashboardVM:
     positions: tuple[PositionReviewVM, ...]
     decisions: tuple[RecentDecisionVM, ...]
     simulation_only: bool = True
+    scanner_draft_observations: tuple[ProposalWatchVM, ...] = ()
 
     def __post_init__(self) -> None:
         _require_utc(self.generated_at_utc)

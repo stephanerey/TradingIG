@@ -6,9 +6,11 @@ import pytest
 
 from trading_ig_assistant.adapters.official_market_watch import (
     BEA_CALENDAR_URL,
+    BEA_NEWS_URL,
     BLS_CALENDAR_URL,
     BOE_NEWS_URL,
     BOJ_NEWS_URL,
+    CENSUS_INDICATORS_URL,
     COUNCIL_NEWS_URL,
     EUROSTAT_CALENDAR_REFERENCE,
     EUROSTAT_CALENDAR_URL,
@@ -83,11 +85,12 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
     sources = official_market_watch_sources()
     priority = {
         "insee-conjoncture-rss", "eurostat-euro-indicators-atom", "federal-reserve-monetary-rss",
-        "ecb-press-rss", "eia-today-in-energy",
+        "ecb-press-rss", "eia-today-in-energy", "bea-national-releases-rss",
+        "census-economic-indicators-rss",
     }
 
-    assert len({source.source_id for source in sources}) == len(sources) == 14
-    assert sum(source.kind == "official" for source in sources) == 10
+    assert len({source.source_id for source in sources}) == len(sources) == 16
+    assert sum(source.kind == "official" for source in sources) == 12
     assert sum(source.kind == "calendar" for source in sources) == 4
     assert all(not source.uses_credits for source in sources)
     assert {source.source_id for source in sources if source.interval_seconds == 180} == priority
@@ -95,6 +98,110 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
     assert official["eurostat-fr-gdp"] == 3600
     assert set(official.values()) == {180, 300, 3600}
     assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
+
+
+def test_us_economic_releases_preserve_official_figures_and_receipt_time_during_failure(
+    tmp_path,
+) -> None:
+    gdp = "GDP, (Second Estimate) and Corporate Profits, 3rd Quarter 2026"
+    pce = "Personal Income and Outlays, October 2026"
+    pending = "Personal Income and Outlays, November 2026"
+    census_advanced = "Advance Monthly Manufacturers' Shipments, Inventories, and Orders"
+    census_final = "Manufacturers' Shipments, Inventories, and Orders"
+    published_tag = "<pubDate>Tue, 08 Dec 2026 08:30:00 EST</pubDate>"
+    future = "<pubDate>Wed, 09 Dec 2026 08:30:00 EST</pubDate>"
+    figure_text = (
+        "<description><![CDATA[<p>Real gross domestic product (GDP) decreased at an annual "
+        "rate of 4.3 percent in the third quarter of 2026.</p><p>Previous quarter 2.2%."
+        "</p>]]></description>"
+    )
+    bea_report = "https://www.bea.gov/news/2026/"
+    census_report = "https://www.census.gov/manufacturing/m3/"
+    documents = {
+        BEA_NEWS_URL: _rss(
+            f"<item><title>{gdp}</title><link>{bea_report}gdp-q3</link>"
+            f"{published_tag}{figure_text}</item>"
+            f"<item><title>{pce}</title><link>{bea_report}pce-oct</link>{published_tag}</item>"
+            f"<item><title>{pending}</title><link>{bea_report}pce-nov</link>{future}</item>"
+            "<item><title>GDP by State, 3rd Quarter 2026</title>"
+            f"<link>{bea_report}state-gdp</link>{published_tag}</item>"
+            f"<item><title>{gdp}</title><link>https://unrelated.example/news/2026/gdp</link>"
+            f"{published_tag}{figure_text}</item>"
+        ),
+        CENSUS_INDICATORS_URL: _rss(
+            f"<item><title>{census_advanced}</title><link>{census_report}</link>"
+            f"<guid>durable_goods</guid>{published_tag}</item>"
+            f"<item><title>{census_final}</title><link>{census_report}</link>"
+            f"<guid>mfg_orders</guid>{published_tag}</item>"
+            "<item><title>U.S. International Trade in Goods and Services</title>"
+            f"<link>https://www.census.gov/foreign-trade/</link>{published_tag}</item>"
+        ),
+    }
+    clock = [NOW]
+    availability = [True]
+
+    def fetch(url, timeout, max_bytes, agent):
+        assert timeout == 5 and max_bytes == 500_000
+        assert agent.startswith("TradingIG-context/")
+        if not availability[0]:
+            raise OSError("temporarily unavailable")
+        return FetchedDocument(documents[url].encode(), url, "text/xml")
+
+    sources = tuple(_source(identity, fetch) for identity in (
+        "bea-national-releases-rss", "census-economic-indicators-rss"
+    ))
+    store = SQLiteStore(tmp_path / "us-release-watch.sqlite")
+    store.initialize()
+    repo = JournalEventRepository(store)
+    service = MarketWatchService(sources, repo, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    snapshot = service.snapshot(running=True, busy=False, discovery_enabled=False)
+    assert [source.status for source in snapshot.sources] == ["partial", "available"]
+    assert [source.next_due_at_utc for source in snapshot.sources] == [
+        NOW + timedelta(minutes=3), NOW + timedelta(minutes=3),
+    ]
+    events = {item.title: item for item in snapshot.events}
+    assert set(events) == {gdp, pce, census_advanced, census_final}
+    assert events[gdp].published_at_utc == datetime(2026, 12, 8, 13, 30, tzinfo=UTC)
+    assert events[gdp].observed_at_utc == NOW
+    assert events[gdp].published_value is not None
+    assert str(events[gdp].published_value.change_pct) == "-4.3"
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    us_tech = CanonicalUnderlyingId.US_TECH_100
+    assert events[pce].markets == (us_tech, gold)
+    assert events[census_advanced].markets == (us_tech,)
+
+    availability[0] = False
+    clock[0] += timedelta(minutes=3)
+    reopened = MarketWatchService(sources, repo, now=lambda: clock[0])
+    reopened.collect(discovery_enabled=False, cancelled=lambda: False)
+    after = reopened.snapshot(running=True, busy=False, discovery_enabled=False)
+    assert [source.status for source in after.sources] == ["unavailable", "unavailable"]
+    (restored,) = [item for item in after.events if item.title == gdp]
+    assert restored == events[gdp]
+    decision_before_receipt = NOW - timedelta(seconds=1)
+    before = reopened.prepare_replay_history(starts_at_utc=decision_before_receipt, ends_at_utc=NOW)
+    assert before.score(us_tech, decision_before_receipt).evidence == ()
+    result = before.score(us_tech, NOW)
+    assert result.score is None
+    assert {proof.item.title for proof in result.evidence} == set(events)
+    assert {proof.reason_code for proof in result.evidence} == {
+        "national_release_without_consensus",
+    }
+
+
+def test_bea_keeps_release_context_when_description_reports_a_different_quarter() -> None:
+    url = "https://www.bea.gov/news/2026/gdp-q3"
+    body = _rss(
+        "<item><title>Gross Domestic Product, Third Quarter 2026</title>"
+        f"<link>{url}</link><pubDate>Tue, 08 Dec 2026 13:30:00 GMT</pubDate>"
+        "<description>Real gross domestic product (GDP) increased at an annual rate of "
+        "2.2 percent in the second quarter of 2026.</description></item>"
+    )
+    source = _source("bea-national-releases-rss", _document(BEA_NEWS_URL, "text/xml", body))
+    (item,) = source.poll(NOW).items
+    assert item.published_value is None
+    assert item.source_url == url
 
 
 def test_insee_keeps_dated_french_industrial_news_and_excludes_generic_items() -> None:

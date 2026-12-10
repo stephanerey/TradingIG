@@ -195,6 +195,7 @@
 - `src/trading_ig_assistant/services/replay_capacity_example.py`
 - `src/trading_ig_assistant/services/replay_economics_example.py`
 - `src/trading_ig_assistant/services/replay_feed_service.py`
+- `src/trading_ig_assistant/services/replay_indicator_service.py`
 - `src/trading_ig_assistant/services/replay_metrics_service.py`
 - `src/trading_ig_assistant/services/replay_postmortem_export.py`
 - `src/trading_ig_assistant/services/replay_postmortem_service.py`
@@ -206,6 +207,7 @@
 - `src/trading_ig_assistant/services/research_read_model_service.py`
 - `src/trading_ig_assistant/services/risk_engine.py`
 - `src/trading_ig_assistant/services/scanner_component_service.py`
+- `src/trading_ig_assistant/services/scanner_draft_observation.py`
 - `src/trading_ig_assistant/services/scanner_market_input_service.py`
 - `src/trading_ig_assistant/services/scanner_preview_service.py`
 - `src/trading_ig_assistant/services/scanner_profile_resolver.py`

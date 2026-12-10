@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from trading_ig_assistant.app.projections.research_dashboard import ResearchDashboardVM
@@ -10,6 +11,7 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
     MarketSeriesHealthVM,
     ResearchExperimentVM,
 )
+from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.proposal_lifecycle import (
     ProposalCorrelationRecord,
@@ -17,6 +19,8 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
     proposal_scope_ref,
 )
 from trading_ig_assistant.persistence.repositories import (
+    DuplicateJournalEventError,
+    JournalEventRepository,
     MarketCandleRepository,
     MarketDataEventRepository,
     ResearchExperimentRepository,
@@ -28,10 +32,11 @@ from trading_ig_assistant.services.research_projection_service import (
     project_research_dashboard,
     project_research_experiment,
 )
+from trading_ig_assistant.services.scanner_draft_observation import project_scanner_draft
 
 
 class ResearchReadModelService:
-    """Read-only, bounded access to persisted R10 evidence."""
+    """Bounded access to persisted research and Scanner review evidence."""
 
     def __init__(self, store: SQLiteStore) -> None:
         store.initialize()
@@ -39,6 +44,14 @@ class ResearchReadModelService:
         self._events = MarketDataEventRepository(store)
         self._experiments = ResearchExperimentRepository(store)
         self._proposals = TradeProposalRepository(store)
+        self._journal = JournalEventRepository(store)
+
+    def record_scanner_draft(self, event: JournalEvent) -> None:
+        try:
+            self._journal.append(event)
+        except DuplicateJournalEventError:
+            # The event identity includes all canonical observation content.
+            return
 
     def data_quality(
         self,
@@ -100,10 +113,16 @@ class ResearchReadModelService:
         correlations: dict[str, list[ProposalCorrelationRecord]] = defaultdict(list)
         for correlation in journal.correlations:
             correlations[correlation.proposal_id].append(correlation)
-        return project_research_dashboard(
+        dashboard = project_research_dashboard(
             generated_at_utc=generated,
             proposals=journal.proposals,
             transitions={key: tuple(value) for key, value in transitions.items()},
             correlations={key: tuple(value) for key, value in correlations.items()},
             ordered_transitions=journal.transitions,
         )
+        observations = tuple(
+            row for event in self._journal.recent_scanner_draft_observations(
+                account_ref=account_ref, limit=max_proposals,
+            ) if (row := project_scanner_draft(event)) is not None
+        )
+        return replace(dashboard, scanner_draft_observations=observations)

@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from time import monotonic
 
 import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
@@ -368,6 +369,10 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
     binding = IGProductMarketBinding(epic, GOLD, epic, provenance=("test:exact-binding",))
     database_path = tmp_path / "scanner-paper.sqlite"
     account_id = "GUI-V2-TEST-ACCOUNT"
+    runtime.publish_account_header(replace(
+        runtime.read_account_header(), account_id=account_id, ig_environment="demo",
+        ig_rest_status="connected", ig_stream_status="live",
+    ))
     controller = PaperSessionController(
         runtime=runtime, database_path=database_path, now_provider=now,
     )
@@ -375,6 +380,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         config=AppConfig(product_market_bindings=(binding,)),
         facade=RuntimeUIFacade(runtime),
         paper_session_controller=controller,
+        research_read_model_service=ResearchReadModelService(SQLiteStore(database_path)),
     )
     router = window.router
 
@@ -405,6 +411,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
     try:
         window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
         window.show()
+        window._activate_watchlist_context("DEMO", account_id)
         router.open_page("watchlist")
         watchlist = window.findChild(WatchlistPage)
         assert watchlist is not None
@@ -412,7 +419,6 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         preparation = watchlist.paper_ticket_preparation
         draft = preparation.draft
         monkeypatch.setattr(draft, "_now_provider", now)
-        watchlist.set_market_context("DEMO", account_id)
         catalogue()
         router.set_followed_product_epics((epic,))
         router.set_market_data_status(
@@ -428,7 +434,10 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         preparation.back_button.click()
 
         watchlist.technical_table.cellDoubleClicked.emit(0, 0)
-        QtTest.QTest.qWait(20)
+        deadline = monotonic() + 5
+        while not reopen_journal().scanner_draft_observations and monotonic() < deadline:
+            QtTest.QTest.qWait(20)
+        (observed_preparation,) = reopen_journal().scanner_draft_observations
 
         assert watchlist.tabs.currentWidget() is watchlist.trade_plan_panel
         assert "FOMC" in draft.scanner_status.text()
@@ -520,6 +529,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
 
         reopened = reopen_journal()
         (proposal,) = reopened.proposals
+        assert reopened.scanner_draft_observations == ()
         assert proposal.state == "executed"
         assert proposal.created_at_utc == now() > requested_at
         assert proposal.instrument_id == epic
@@ -527,6 +537,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         assert proposal.signal_id == "breakout:gold:after"
         audit = proposal.scanner_review_audit
         assert audit is not None
+        assert audit.draft_id == observed_preparation.proposal_id
         assert audit.initial_signal_id == "breakout:gold:before"
         assert audit.final_signal_id == proposal.signal_id
         first, final = audit.steps[0], audit.steps[-1]
@@ -565,6 +576,9 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         assert "3,22 EUR" in detail and "10,00 EUR" in detail
     finally:
         window.close()
+        deadline = monotonic() + 5
+        while window.isVisible() and monotonic() < deadline:
+            QtTest.QTest.qWait(20)
         app.processEvents()
 
 
@@ -903,7 +917,10 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
     from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
     from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
     from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
-    from trading_ig_assistant.persistence.repositories import TradeProposalRepository
+    from trading_ig_assistant.persistence.repositories import (
+        JournalEventRepository,
+        TradeProposalRepository,
+    )
     from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
     from trading_ig_assistant.services.research_read_model_service import ResearchReadModelService
     from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
@@ -927,6 +944,10 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
 
     runtime = TradingRuntime(now_provider=now)
     generation = runtime.generation_id
+    runtime.publish_account_header(replace(
+        runtime.read_account_header(), account_id=account_id, ig_environment="demo",
+        ig_rest_status="connected", ig_stream_status="live",
+    ))
     scanner = empty_scanner_projection(generation, now())
     underlying = GOLD if held else CanonicalUnderlyingId.FRANCE_40
     market = next(row for row in scanner.rows if row.underlying_id == underlying)
@@ -945,10 +966,13 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
         config=AppConfig(product_market_bindings=(binding,)),
         facade=RuntimeUIFacade(runtime),
         paper_session_controller=controller,
+        research_read_model_service=ResearchReadModelService(SQLiteStore(database_path)),
     )
     router = window.router
     requests = []
     router.scanner_draft_archival_requested.connect(requests.append)
+    observed = []
+    router.scanner_draft_observed.connect(observed.append)
 
     def publish_prices():
         product = _gold_product(epic, now()) if held else _product(received_at=now())
@@ -960,7 +984,7 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
     try:
         window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
         window.show()
-        router.set_market_context("DEMO", account_id)
+        window._activate_watchlist_context("DEMO", account_id)
         router.open_page("watchlist")
         watchlist = window.findChild(WatchlistPage)
         assert watchlist is not None
@@ -979,8 +1003,42 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
         row = _scanner_candidate(market, now=now(), epic=epic, signal_id=signal_id)
         router.set_scanner_snapshot(replace(scanner, rows=(row,)))
         watchlist.technical_table.cellDoubleClicked.emit(0, 0)
-        QtTest.QTest.qWait(20)
+        deadline = monotonic() + 5
+        while not journal().scanner_draft_observations and monotonic() < deadline:
+            QtTest.QTest.qWait(20)
         assert journal().proposals == ()
+        current = journal()
+        (previous_review,) = current.scanner_draft_observations
+        assert previous_review.scanner_review_audit is not None
+        first_step = previous_review.scanner_review_audit.steps[0]
+        assert first_step.state == ("waiting" if held else "ready")
+        if held:
+            assert first_step.reason_codes == ("CALENDAR_HOLD",)
+            assert first_step.calendar_title == "FOMC Press Conference"
+            assert first_step.hold_until_utc == conference + timedelta(minutes=15)
+        (first_observation,) = observed
+        router.scanner_draft_observed.emit(first_observation)
+        router.scanner_draft_observed.emit(replace(
+            first_observation, generation_id=generation + 1, strategy_id="stale-generation",
+        ))
+        router.scanner_draft_observed.emit(replace(
+            first_observation, account_ref="ig-account:other",
+        ))
+        QtTest.QTest.qWait(80)
+        persisted_events_store = SQLiteStore(database_path)
+        persisted_events_store.initialize()
+        persisted_events = JournalEventRepository(persisted_events_store)
+        assert len(persisted_events.list_events()) == 1
+        assert journal(account="DIFFERENT-TEST-ACCOUNT").scanner_draft_observations == ()
+        assert journal(environment="live").scanner_draft_observations == ()
+        restart = DashboardPage(window.language)
+        restart.simulation_monitoring.set_research(current)
+        panel = restart.simulation_monitoring
+        assert panel.proposal_table.model().rowCount() == 1
+        assert "Préparation précédente" in panel.proposal_table.model().index(0, 2).data()
+        assert "à partir d’un nouveau signal" in panel.detail_text.toPlainText()
+        assert panel.open_scanner_ticket_button.isHidden()
+        restart.deleteLater()
 
         clock[0] += timedelta(seconds=QUOTE_FRESHNESS_SECONDS + 1)
         router.set_market_watch_snapshot(replace(
@@ -1028,6 +1086,7 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
         assert controller.session.orders() == () and controller.session.position_snapshots() == ()
 
         reopened = journal()
+        assert reopened.scanner_draft_observations == ()
         (proposal,) = reopened.proposals
         assert proposal.state == state and proposal.reason_codes == (reason,)
         assert proposal.instrument_id == epic and proposal.scanner_unsubmitted
@@ -1060,6 +1119,9 @@ def test_scanner_draft_archives_without_an_order(monkeypatch, tmp_path, held):
         assert "Signal confirmé" not in detail
     finally:
         window.close()
+        deadline = monotonic() + 5
+        while window.isVisible() and monotonic() < deadline:
+            QtTest.QTest.qWait(20)
         app.processEvents()
 
 

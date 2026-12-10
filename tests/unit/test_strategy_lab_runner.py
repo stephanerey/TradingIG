@@ -19,11 +19,15 @@ from trading_ig_assistant.persistence.repositories import (
     ResearchExperimentRepository,
 )
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.market_sentiment_replay_service import (
+    MAX_SENTIMENT_REPLAY_CANDLES,
+)
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
 from trading_ig_assistant.services.replay_economics_example import FICTIONAL_REPLAY_ASSUMPTIONS
 from trading_ig_assistant.services.research_experiment_service import ResearchExperimentService
 from trading_ig_assistant.services.strategy_lab_dataset_service import StrategyLabDatasetService
 from trading_ig_assistant.services.strategy_lab_runner import (
+    MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET,
     StrategyLabArchiveSelection,
     StrategyLabRunCancelled,
     StrategyLabRunner,
@@ -53,8 +57,9 @@ def _selection(market, *, account="ig-account:test", basis=ChartPriceBasis.MID):
 def _archive(store, selections):
     repository = MarketCandleRepository(store)
     for selection in selections:
-        for index in range(80):
-            at = START + timedelta(minutes=index)
+        count = (selection.ends_at_utc - selection.starts_at_utc) // timedelta(minutes=1)
+        for index in range(count):
+            at = selection.starts_at_utc + timedelta(minutes=index)
             price = Decimal("100") + Decimal("0.10") * index
             repository.append_closed(
                 selection.scope,
@@ -67,7 +72,8 @@ def _archive(store, selections):
                 ),
                 ingested_at_utc=at + timedelta(minutes=1, milliseconds=100),
             )
-    return StrategyLabDatasetService(repository, now_provider=lambda: START + timedelta(days=1))
+    end = max(selection.ends_at_utc for selection in selections)
+    return StrategyLabDatasetService(repository, now_provider=lambda: end + timedelta(days=1))
 
 
 def test_fictional_comparison_reuses_locked_dataset_and_persists_without_duplicates(tmp_path):
@@ -212,3 +218,39 @@ def test_capacity_runs_aligned_archives_and_rejects_mixed_account_scope(tmp_path
         runner.run_capacity(
             request, (selections[0], _selection(GOLD, account="ig-account:another"))
         )
+    portfolio_end = START + timedelta(minutes=MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET + 1)
+    with pytest.raises(ValueError, match="4,000 minutes"):
+        runner.run_capacity(request, tuple(
+            replace(selection, ends_at_utc=portfolio_end) for selection in selections
+        ))
+
+
+def test_extended_archive_counts_only_qualified_receipts_and_freezes_test_windows(tmp_path):
+    candles = 2_010
+    requested_end = START + timedelta(minutes=candles)
+    selection = replace(_selection(FRANCE), ends_at_utc=requested_end)
+    store = _repository(tmp_path / "long-archive.sqlite")
+    runner = StrategyLabRunner(_archive(store, (selection,)))
+    request = StrategyLabRunRequest(
+        "pullback", archive=selection, assumptions=FICTIONAL_REPLAY_ASSUMPTIONS, walk_forward=True,
+    )
+
+    result = runner.run(request)
+    assert result.dataset.candle_count == candles
+    assert result.dataset.last_available_at_utc == requested_end + timedelta(milliseconds=100)
+    assert result.validation_plan.dataset == result.dataset
+    folds = result.experiments[0].folds
+    assert len(folds) == 3
+    assert all(
+        earlier.postmortem.ends_at_utc == later.postmortem.starts_at_utc
+        for earlier, later in pairwise(folds)
+    )
+    assert all(
+        len(fold.postmortem.rows) == result.validation_plan.test_points for fold in folds
+    )
+
+    too_long = replace(
+        selection, ends_at_utc=START + timedelta(minutes=MAX_SENTIMENT_REPLAY_CANDLES + 1)
+    )
+    with pytest.raises(ValueError, match="8,000 minutes"):
+        runner.run(replace(request, archive=too_long))

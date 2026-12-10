@@ -54,6 +54,7 @@ from trading_ig_assistant.services.replay_economics_example import (
     FICTIONAL_REPLAY_ASSUMPTIONS,
     build_market_replay_example,
 )
+from trading_ig_assistant.services.replay_indicator_service import ReplayIndicatorService
 from trading_ig_assistant.services.replay_postmortem_export import (
     _safe_csv_cell as _safe_csv_cell,
 )
@@ -229,7 +230,6 @@ def replay_economics(args: argparse.Namespace) -> int:
 
     profile = default_scanner_strategy_profile()
     warmup = required_closed_candles(profile)
-    strategy = TrendFollowStrategy(profile.trend_follow)
     try:
         if args.example:
             dataset, market, sentiment_at = build_market_replay_example()
@@ -253,6 +253,9 @@ def replay_economics(args: argparse.Namespace) -> int:
                 f"{market.value} · {args.epic} · {args.environment.upper()}"
                 f" · M1 · {args.price_basis.upper()}"
             )
+        strategy = TrendFollowStrategy(
+            profile.trend_follow, indicators=ReplayIndicatorService(dataset)
+        )
         plan = (
             build_chronological_validation_plan(
                 dataset,

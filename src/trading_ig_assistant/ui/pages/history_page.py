@@ -85,8 +85,8 @@ class HistoryPage(QtWidgets.QWidget):
         self.optimization_table.horizontalHeader().setStretchLastSection(True)
         optimization_layout.addWidget(self.optimization_table, stretch=1)
         self.tabs.addTab(optimization_panel, "")
-        strategy_lab_panel = QtWidgets.QWidget()
-        strategy_lab_layout = QtWidgets.QVBoxLayout(strategy_lab_panel)
+        self.strategy_lab_tab = QtWidgets.QWidget()
+        strategy_lab_layout = QtWidgets.QVBoxLayout(self.strategy_lab_tab)
         self.strategy_lab = (
             StrategyLabPanel(language, strategy_lab_controller)
             if strategy_lab_controller is not None else None
@@ -101,7 +101,7 @@ class HistoryPage(QtWidgets.QWidget):
         self.strategy_lab_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.strategy_lab_table.horizontalHeader().setStretchLastSection(True)
         strategy_lab_layout.addWidget(self.strategy_lab_table, stretch=1)
-        self.tabs.addTab(strategy_lab_panel, "")
+        self.tabs.addTab(self.strategy_lab_tab, "")
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 

@@ -23,7 +23,7 @@ class _StrategyLabWorker(QtCore.QThread):
     progress = QtCore.pyqtSignal(int, int)
     completed = QtCore.pyqtSignal(object)
     capacity_completed = QtCore.pyqtSignal(object)
-    failed = QtCore.pyqtSignal(str)
+    failed = QtCore.pyqtSignal(str, object)
     cancelled = QtCore.pyqtSignal()
 
     def __init__(
@@ -57,13 +57,13 @@ class _StrategyLabWorker(QtCore.QThread):
         except StrategyLabRunCancelled:
             self.cancelled.emit()
         except StrategyLabDatasetUnavailable as exc:
-            self.failed.emit(f"dataset.{exc.reason.value}")
+            self.failed.emit(f"dataset.{exc.reason.value}", exc.first_gap_utc)
         except (ValueError, ArithmeticError, OSError, RuntimeError, SQLiteError) as exc:
             LOGGER.warning("Strategy Lab run failed (%s)", type(exc).__name__)
-            self.failed.emit("run")
+            self.failed.emit("run", None)
         except Exception as exc:
             LOGGER.error("Unexpected Strategy Lab run error (%s)", type(exc).__name__)
-            self.failed.emit("run")
+            self.failed.emit("run", None)
 
 
 class StrategyLabController(QtCore.QObject):
@@ -71,7 +71,7 @@ class StrategyLabController(QtCore.QObject):
     progress = QtCore.pyqtSignal(int, int)
     completed = QtCore.pyqtSignal(object)
     capacity_completed = QtCore.pyqtSignal(object)
-    failed = QtCore.pyqtSignal(str)
+    failed = QtCore.pyqtSignal(str, object)
     cancelled = QtCore.pyqtSignal()
     ready_to_close = QtCore.pyqtSignal()
 

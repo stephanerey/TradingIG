@@ -57,6 +57,7 @@ from trading_ig_assistant.domain.products import (
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.proposal_risk_audit import build_proposal_risk_audit
 from trading_ig_assistant.domain.proposal_scanner_audit import (
+    ObservedScannerDraft,
     ScannerProposalReviewAudit,
     ScannerProposalReviewStep,
     UnsubmittedScannerDraft,
@@ -113,6 +114,7 @@ class _PreparedScannerTicket:
 class WatchlistPage(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
     scanner_draft_archival_requested = QtCore.pyqtSignal(object)
+    scanner_draft_observed = QtCore.pyqtSignal(object)
     scanner_ticket_statuses_changed = QtCore.pyqtSignal(object)
     macro_open_requested = QtCore.pyqtSignal()
     product_remove_requested = QtCore.pyqtSignal(str)
@@ -914,6 +916,7 @@ class WatchlistPage(QtWidgets.QWidget):
             self._language.text(f"monitor.reason.{code}") for code in feedback.reason_codes
         ) or feedback.reason
         hold = None
+        calendar_title = None
         review = ticket.preview_review
         if review is not None and ticket.wait_reason_codes == ("CALENDAR_HOLD",):
             hold = review.hold_until_utc
@@ -921,6 +924,10 @@ class WatchlistPage(QtWidgets.QWidget):
                 review.calendar_event.title if review.calendar_event is not None
                 else self._language.text("monitor.tickets.calendar_hold")
             )
+            if review.calendar_event is not None:
+                calendar_title = " ".join(
+                    "".join(char for char in reason if char.isprintable() or char.isspace()).split()
+                )[:180].strip() or None
         risk = None
         if draft.last_decision is not None and draft.last_submission is not None:
             risk = build_proposal_risk_audit(
@@ -931,13 +938,26 @@ class WatchlistPage(QtWidgets.QWidget):
             state=feedback.state, reason=reason, hold_until_utc=hold,
             valid_until_utc=signal.valid_until_utc if feedback.state == "ready" else None,
             reevaluated=signal.signal_id != ticket.origin.signal_id, risk_audit=risk,
+            draft_id=ticket.draft_id, calendar_title=calendar_title,
         )
         reason_codes = feedback.reason_codes or ticket.wait_reason_codes
+        previous = ticket.last_status
         ticket.last_status = record_scanner_ticket_transition(
-            status, ticket.last_status, at_utc=self._now(),
+            status, previous, at_utc=self._now(),
             reason_code=reason_codes or feedback.reason,
             signal_id=signal.signal_id,
         )
+        generation = self._scanner_generation
+        if (
+            generation is not None
+            and (previous is None or ticket.last_status.transitions != previous.transitions)
+            and (ticket.environment, ticket.account_ref) == (self._environment, self._account_ref)
+        ):
+            self.scanner_draft_observed.emit(ObservedScannerDraft(
+                generation, ticket.environment, ticket.account_ref, signal.product_epic,
+                signal.strategy_id, ticket.prepared_at_utc, ticket.origin.valid_until_utc,
+                self._scanner_audit(ticket, signal.signal_id),
+            ))
 
     def _clear_scanner_tickets(self) -> None:
         for ticket in tuple(self._scanner_tickets.values()):
@@ -1137,10 +1157,13 @@ class WatchlistPage(QtWidgets.QWidget):
                 reason_codes=step.reason_codes or _SCANNER_AUDIT_FALLBACK_REASONS[step.state],
                 hold_until_utc=step.hold_until_utc, valid_until_utc=step.valid_until_utc,
                 reevaluated=step.reevaluated, risk_audit=step.risk_audit,
+                calendar_title=step.calendar_title,
             )
             for step in (status.transitions if status else ())
         )
-        return ScannerProposalReviewAudit(ticket.origin.signal_id, signal_id, steps)
+        return ScannerProposalReviewAudit(
+            ticket.origin.signal_id, signal_id, steps, draft_id=ticket.draft_id,
+        )
 
     def _withdraw_scanner_draft(self, preparation: PaperTicketPreparationWidget) -> None:
         signal = preparation.draft.scanner_signal

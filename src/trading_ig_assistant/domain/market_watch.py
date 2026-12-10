@@ -45,6 +45,23 @@ class QuarterlyGdpRelease:
 
 
 @dataclass(frozen=True)
+class WatchValue:
+    """Factual figure in a public release, independent of a directional judgment."""
+
+    metric: str
+    change_pct: Decimal
+
+    def __post_init__(self) -> None:
+        if self.metric != "us_real_gdp_annualized_qoq_pct" or (
+            not isinstance(self.change_pct, Decimal)
+            or not self.change_pct.is_finite()
+            or abs(self.change_pct.as_tuple().exponent) > 3
+            or self.change_pct.copy_abs() >= 100
+        ):
+            raise ValueError("watch value requires a known metric and a bounded decimal percentage")
+
+
+@dataclass(frozen=True)
 class WatchItem:
     item_id: str
     title: str
@@ -62,6 +79,7 @@ class WatchItem:
     scheduled_date: date | None = None
     gdp_release: QuarterlyGdpRelease | None = None
     evidence_received_at_utc: datetime | None = None
+    published_value: WatchValue | None = None
 
     def __post_init__(self) -> None:
         if not self.item_id.strip() or not self.title.strip() or not self.source.strip():
@@ -72,6 +90,13 @@ class WatchItem:
             or self.scheduled_date is not None
         ):
             raise ValueError("an actual quarterly GDP release cannot be scheduled")
+        if self.published_value is not None and (
+            not isinstance(self.published_value, WatchValue)
+            or self.published_at_utc is None
+            or self.verification != "official"
+            or self.gdp_release is not None
+        ):
+            raise ValueError("a public figure requires an official, dated release")
         if self.scheduled_at_utc is not None and self.scheduled_date is not None:
             raise ValueError("a watch item has one schedule precision")
         if (self.scheduled_at_utc is not None or self.scheduled_date is not None) and (

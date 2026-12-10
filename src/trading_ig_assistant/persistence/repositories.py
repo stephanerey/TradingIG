@@ -30,6 +30,10 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
     TradeProposalRecord,
     validate_proposal_transition,
 )
+from trading_ig_assistant.domain.proposal_scanner_audit import (
+    DRAFT_PROVENANCE_PREFIX,
+    SCANNER_DRAFT_OBSERVED,
+)
 from trading_ig_assistant.domain.replay import ReplayMode
 from trading_ig_assistant.domain.research_experiment import (
     ResearchCandidateStatus,
@@ -1261,6 +1265,44 @@ class JournalEventRepository:
                 FROM journal_events
                 ORDER BY sequence
                 """
+            ).fetchall()
+        return tuple(_event_from_row(row) for row in rows)
+
+    def recent_scanner_draft_observations(
+        self, *, account_ref: str, limit: int,
+    ) -> tuple[JournalEvent, ...]:
+        """Return the latest view per draft while its terminal outcome is absent."""
+        if limit <= 0:
+            return ()
+        with self._store.connection() as connection:
+            rows = connection.execute(
+                """
+                WITH latest AS (
+                    SELECT MAX(sequence) AS sequence
+                    FROM journal_events
+                    WHERE account_ref = ? AND event_type = ?
+                    GROUP BY correlation_id
+                )
+                SELECT observed.*
+                FROM journal_events AS observed
+                JOIN latest ON latest.sequence = observed.sequence
+                WHERE observed.correlation_id NOT IN (
+                    SELECT proposal.proposal_id
+                    FROM trade_proposals AS proposal
+                    WHERE proposal.account_ref = ?
+                    UNION ALL
+                    SELECT substr(evidence.value, length(?) + 1)
+                    FROM trade_proposals AS proposal,
+                         json_each(proposal.provenance_json) AS evidence
+                    WHERE proposal.account_ref = ? AND instr(evidence.value, ?) = 1
+                )
+                ORDER BY observed.sequence DESC
+                LIMIT ?
+                """,
+                (
+                    account_ref, SCANNER_DRAFT_OBSERVED, account_ref, DRAFT_PROVENANCE_PREFIX,
+                    account_ref, DRAFT_PROVENANCE_PREFIX, limit,
+                ),
             ).fetchall()
         return tuple(_event_from_row(row) for row in rows)
 

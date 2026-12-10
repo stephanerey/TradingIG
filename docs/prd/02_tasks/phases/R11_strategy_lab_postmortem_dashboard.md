@@ -62,6 +62,12 @@ période, les fenêtres de test glissantes et les résultats comparatifs sont
 accessibles depuis l’onglet. La preuve financière hors échantillon repose
 sur une campagne ultérieure. [Vérification](../../../codex/tasks/2026-12-10_bloc-r11/verification.md)
 
+La suite étend la fenêtre contiguë à 8 000 bougies M1 pour un marché
+et 4 000 par marché pour un portefeuille. Les plages qualifiées et
+les fenêtres de test sont affichées. Diagnostics peut préremplir le
+formulaire avec le compte, l’EPIC et la base de prix de la série.
+[Vérification](../../../codex/tasks/2026-12-10_suite-r11/verification.md)
+
 ## R11-02 — POST-MORTEM ET CONTREFACTUEL (P0)
 Objectif : analyser les propositions même lorsqu'aucun trade n'a été ouvert et comprendre les opportunités manquées, avec suffisamment de rigueur pour ne pas confondre mouvement favorable a posteriori et trade réellement possible.
 
@@ -129,6 +135,12 @@ résultat net attestés au dossier de la position. La validation en séance
 reste à effectuer.
 [Vérification de la chronologie](../../../codex/tasks/2026-12-10_ticket-decision-history/verification.md)
 [Vérification du journal](../../../codex/tasks/2026-12-10_journal-simulation/verification.md)
+
+Le suivi de simulation s’ouvre en premier. Les compteurs résument
+les préparations actives et les positions simulées ouvertes. Les
+anciennes observations des tickets sont consultables après relance.
+L’action d’ouverture exige une évaluation courante et la confirmation.
+[Vérification](../../../codex/tasks/2026-12-10_suite-r11/verification.md)
 
 ## R11-04 — POST-MORTEM MACRO/IA CONSULTATIF (P1)
 1. Réutiliser les faits structurés et les snapshots Macro/IA historiques R10 : disponibilité réelle à la date, instrument, horizon, modèle et version de prompt, source/provenance, validité et codes d'incertitude.

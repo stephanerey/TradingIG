@@ -41,6 +41,7 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
 from trading_ig_assistant.domain.proposal_risk_audit import risk_audit_provenance
 from trading_ig_assistant.domain.proposal_scanner_audit import (
     UnsubmittedScannerDraft,
+    scanner_draft_provenance,
     scanner_review_audit_provenance,
 )
 from trading_ig_assistant.persistence.paper_session_codec import (
@@ -424,6 +425,7 @@ class PaperSessionController(QtCore.QObject):
                 expires_at_utc=intent.expires_at_utc,
                 provenance=(
                     *provenance,
+                    *scanner_draft_provenance(record.submission.scanner_review_audit),
                     *scanner_review_audit_provenance(record.submission.scanner_review_audit),
                 ),
             )

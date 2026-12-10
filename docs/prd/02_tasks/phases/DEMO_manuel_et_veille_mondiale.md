@@ -163,6 +163,13 @@ du moment où leur preuve qualifiée a été reçue. Le suivi facultatif via
 Tavily de Donald Trump et Elon Musk conserve sa cadence et son budget.
 [Vérification groupée](../../../codex/tasks/2026-12-10_bloc-r11/verification.md)
 
+La suite ajoute les publications BEA (PIB, PCE et commerce) et
+U.S. Census (ventes au détail, biens durables, industrie et services) à
+trois minutes. Une valeur de PIB réel est retenue lorsque le titre et le
+chiffre décrivent le même trimestre. Les statistiques sans consensus
+attesté enrichissent le contexte sans prise de position directionnelle.
+[Vérification](../../../codex/tasks/2026-12-10_suite-r11/verification.md)
+
 Le France 40 affiche également un **contexte de fond France**, alimenté par
 le PIB réel trimestriel d’Eurostat. La valeur est multipliée par 50, arrondie
 et plafonnée à ±20 points. Le caractère trimestriel et la date de mise à jour

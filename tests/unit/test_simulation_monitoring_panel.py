@@ -20,6 +20,7 @@ from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
 from trading_ig_assistant.domain.risk import RiskExposureFacts
 from trading_ig_assistant.services.paper_session import LOCAL_PAPER_ACCOUNT, PaperPositionSnapshot
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
@@ -92,6 +93,35 @@ def _cell_texts(table: QtWidgets.QTableView, row: int) -> list[str]:
 def _select(table: QtWidgets.QTableView, row: int) -> None:
     table.setCurrentIndex(table.model().index(row, 0))
     table.selectRow(row)
+
+
+def test_prepared_tickets_show_four_rows_and_preserve_selection_by_contract(monitoring):
+    page, panel, _ = monitoring
+    ready = ScannerTicketStatus(
+        FRANCE, "France", "buy", "ready", "", None, NOW + timedelta(minutes=5), False,
+    )
+    blocked = replace(ready, epic="BLOCKED", instrument="Blocked", state="blocked")
+    waiting = replace(
+        ready, epic="WAITING", instrument="Early", state="waiting",
+        hold_until_utc=NOW + timedelta(minutes=10),
+    )
+    later = replace(
+        waiting, epic="LATER", instrument="Late", hold_until_utc=NOW + timedelta(minutes=30),
+    )
+    unknown = replace(waiting, epic="UNKNOWN", instrument="Unknown", hold_until_utc=None)
+    page.set_scanner_tickets((blocked, later, waiting, ready, unknown))
+    table = panel.scanner_ticket_table
+    assert _ids(table) == [FRANCE, "WAITING", "LATER", "UNKNOWN", "BLOCKED"]
+    assert table.height() == (
+        table.horizontalHeader().height() + 4 * table.verticalHeader().defaultSectionSize() + 2
+    )
+    _select(table, 2)
+    page.set_scanner_tickets((
+        blocked, replace(later, hold_until_utc=NOW + timedelta(minutes=1)),
+        waiting, ready, unknown,
+    ))
+    assert _ids(table) == [FRANCE, "LATER", "WAITING", "UNKNOWN", "BLOCKED"]
+    assert table.currentIndex().data(QtCore.Qt.UserRole) == "LATER"
 
 
 def test_linked_scanner_proposal_shows_its_actual_risk_review_and_source(monitoring):

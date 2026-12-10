@@ -109,6 +109,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.news.reason.mixed": "Effets opposés",
         "sentiment.news.reason.duplicate": "Même effet déjà compté",
         "sentiment.news.reason.regional_context": "Indicateur régional, contexte seulement",
+        "sentiment.news.reason.national_release_without_consensus": (
+            "Statistique publiée, consensus indisponible"
+        ),
         "sentiment.no_direction": "Preuves directionnelles insuffisantes",
         "sentiment.discordant": "Preuves contradictoires",
         "sentiment.risk": "Risque événementiel · {level}",
@@ -150,6 +153,12 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.reason.unverified_source": "Source non confirmée pour la note",
         "sentiment.reason.unknown_publication_time": "Heure de publication inconnue",
         "sentiment.reason.unsupported_claim": "Direction non établie par les règles",
+        "sentiment.reason.national_release_without_consensus": (
+            "Statistique publiée, consensus indisponible"
+        ),
+        "sentiment.value.us_real_gdp_annualized_qoq_pct": (
+            "PIB réel américain, variation trimestrielle annualisée {value} %"
+        ),
         "sentiment.reason.duplicate_evidence": "Même événement déjà compté",
         "watch.start": "Démarrer la veille",
         "watch.pause": "Suspendre la veille",
@@ -303,6 +312,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "dashboard.scope.paper": "SIMULATION LOCALE · état au {timestamp}",
         "dashboard.scope.ig_demo": "IG DEMO · Lecture seule",
+        "dashboard.tab.account": "Compte et positions",
+        "dashboard.monitoring.summary": (
+            "Prêts à confirmer {ready}  ·  En attente {waiting}  ·  Bloqués {blocked}"
+            "  ·  Positions simulées ouvertes {positions}"
+        ),
         "dashboard.ig_demo.positions_unchecked": "En attente de la lecture des positions chez IG.",
         "dashboard.ig_demo.positions_unavailable": "Lecture des positions IG DEMO indisponible.",
         "dashboard.kpi.equity": "Equity",
@@ -809,6 +823,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "paper.ticket.withdrawn": "Ticket écarté et journalisé.",
         "paper.ticket.archive_failed": "Le ticket reste disponible. Son archivage a échoué.",
+        "paper.ticket.observation_failed": "L’enregistrement de cette évaluation a échoué.",
         "paper.ticket.blocked": "{status} — la préparation de simulation est bloquée.",
         "paper.ticket.field": "Contrôle",
         "paper.ticket.value": "Valeur attestée",
@@ -871,6 +886,31 @@ CATALOGS: dict[str, dict[str, str]] = {
         "diagnostics.summary.last_request_stale": "Dernière analyse périmée",
         "diagnostics.summary.ready": "Prêt",
         "diagnostics.summary.running": "Analyse en cours",
+        "diagnostics.quality.market": "Marché",
+        "diagnostics.quality.epic": "EPIC source",
+        "diagnostics.quality.basis": "Prix",
+        "diagnostics.quality.resolution": "Unité",
+        "diagnostics.quality.candles": "Bougies",
+        "diagnostics.quality.first": "Première (UTC)",
+        "diagnostics.quality.last": "Dernière (UTC)",
+        "diagnostics.quality.age": "Âge",
+        "diagnostics.quality.gaps": "Trous",
+        "diagnostics.quality.state": "État / motifs",
+        "diagnostics.quality.status.ready": "Disponible",
+        "diagnostics.quality.status.degraded": "À vérifier",
+        "diagnostics.quality.status.unavailable": "Indisponible",
+        "diagnostics.quality.no_attested_candles": "Bougies vérifiées absentes",
+        "diagnostics.quality.stale": "Dernière bougie ancienne",
+        "diagnostics.quality.summary": (
+            "{total} série(s) dans les archives · {degraded} à vérifier."
+        ),
+        "diagnostics.quality.empty": "Aucune série de bougies disponible ici.",
+        "diagnostics.quality.archive_hint": (
+            "Double-cliquez sur une série M1 pour préparer son replay."
+        ),
+        "diagnostics.quality.archive_unavailable": (
+            "Cette série ne peut pas être sélectionnée pour un nouveau replay."
+        ),
         "diagnostics.no_active_probe": (
             "Aucune sonde active n’est lancée depuis cette page. "
             "Seuls les événements réellement observés sont présentés."
@@ -1257,6 +1297,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.status.executed": "Exécutées",
         "monitor.status.refused": "Refusées ou en échec",
         "monitor.status.withdrawn": "Écartées avant ouverture",
+        "monitor.status.previous_review": "Préparations précédentes",
         "monitor.status.expired": "Expirées",
         "monitor.all_products": "Tous",
         "monitor.all_strategies": "Toutes",
@@ -1277,6 +1318,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.column.pnl": "PnL net simulé",
         "monitor.state.detected": "Détectée",
         "monitor.state.watching": "À surveiller",
+        "monitor.state.previous_review": "Préparation précédente",
         "monitor.state.qualified": "Qualifiée",
         "monitor.state.blocked": "Refusée par le risque",
         "monitor.state.rejected": "Refusée",
@@ -1326,6 +1368,16 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Positions liées sans clôture journalisée {open}."
         ),
         "monitor.detail": "{product} · {strategy} · Détectée {detected} · Valide jusqu’au {expiry}",
+        "monitor.previous_review.summary": (
+            "Simulation locale · {count} préparation(s) précédente(s) affichée(s)."
+        ),
+        "monitor.previous_review.detail": (
+            "{product} · {strategy} · Ticket préparé le {detected} UTC"
+        ),
+        "monitor.previous_review.resume": (
+            "Pour reprendre, préparez un ticket dans Valeurs suivies → Analyse technique "
+            "à partir d’un nouveau signal. L’ouverture demande une confirmation manuelle."
+        ),
         "monitor.reference": "Proposition {proposal}",
         "monitor.scanner_origin": "Signal d’origine {signal}",
         "monitor.review.signals": "Signal initial {initial} · Signal confirmé {final}",
@@ -1540,6 +1592,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.variant.calendar_and_news": "Technique, calendrier et actualité",
         "lab.column.profile": "Profil",
         "lab.column.variant": "Filtre",
+        "lab.column.window": "Fenêtre",
         "lab.column.sample": "Décisions",
         "lab.column.entries": "Entrées",
         "lab.column.closed": "Clôtures",
@@ -1547,10 +1600,20 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.column.drawdown": "Repli maximal",
         "lab.column.max": "Plafond",
         "lab.column.markets": "Marchés",
+        "lab.window.full": "Exploration",
+        "lab.window.test": "Test {fold}",
+        "lab.run_coverage": (
+            "Couverture constatée · {candles} bougies · Réceptions de {first} à {last}"
+        ),
+        "lab.run_partitions": (
+            "{windows} fenêtre(s) de test · {train} bougies d’apprentissage, "
+            "{validation} de validation et {test} de test par fenêtre"
+        ),
         "lab.sample_detail": (
-            "Test {fold} · {start} à {end} · {interval} · Version {version} · Empreinte {dataset}\n"
+            "{window} · {start} à {end} · {interval} · Version {version} · Empreinte {dataset}\n"
             "Attentes {waits} · Refus risque {refused} · Entrées non exécutées {unfilled} "
-            "· Calendrier couvert {calendar} · Actualité directionnelle {news}"
+            "· Calendrier couvert {calendar}/{sample} · Actualité directionnelle {news}/{sample}\n"
+            "Temporisations calendrier {holds} · Actualités contradictoires {contradictory}"
         ),
         "lab.capacity_detail": (
             "Plafond {cap} · Pic {peak} position(s) · Risque ouvert maximal {risk}"
@@ -1559,6 +1622,7 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Trades gagnants {win} % · Expectancy {expectancy} R · Profit factor {factor} "
             "· Trades incertains {uncertain}"
         ),
+        "lab.metrics_empty": "Aucune clôture simulée sur cette fenêtre.",
         "lab.reason.levels": "Stop ou objectif dépassé à l’ouverture",
         "lab.reason.sample_end": "Échantillon terminé",
         "lab.reason.entry_zone": "Cours hors zone d’entrée",
@@ -1579,6 +1643,9 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Données fictives · Mêmes coûts et capital pour chaque plafond."
         ),
         "lab.status.capacity_done": "Archives alignées · Comparaison à capital et coûts communs.",
+        "lab.status.prefilled": (
+            "Période préremplie depuis les archives détectées. Le replay vérifie la continuité."
+        ),
         "lab.status.account": "Aucun compte d’origine configuré pour cet environnement.",
         "lab.status.account_changed": "Sélection de compte modifiée. Résultat retiré.",
         "lab.status.distinct": "Sélectionne des marchés distincts pour le portefeuille.",
@@ -1591,6 +1658,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "lab.status.dataset.INSUFFICIENT_WARMUP": "Bougies insuffisantes pour cette stratégie.",
         "lab.status.dataset.DATASET_GAP": "Une interruption de cotation coupe la période choisie.",
+        "lab.status.dataset.gap_interval": (
+            "Première plage sans bougies attestées · Du {first} au {last} exclu."
+        ),
         "lab.status.dataset.INVALID_RECEIPT": "La chronologie des réceptions est incomplète.",
         "lab.status.export_exists": "Le fichier existe déjà. Choisis un nouveau nom.",
         "lab.status.export_failed": "Impossible d’écrire le fichier CSV sélectionné.",
@@ -1745,6 +1815,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.news.reason.mixed": "Opposing effects",
         "sentiment.news.reason.duplicate": "Same effect already counted",
         "sentiment.news.reason.regional_context": "Regional indicator for context",
+        "sentiment.news.reason.national_release_without_consensus": (
+            "Published statistic, consensus unavailable"
+        ),
         "sentiment.no_direction": "Insufficient directional evidence",
         "sentiment.discordant": "Conflicting evidence",
         "sentiment.risk": "Event risk · {level}",
@@ -1785,6 +1858,12 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.reason.unverified_source": "Source unconfirmed for scoring",
         "sentiment.reason.unknown_publication_time": "Unknown publication time",
         "sentiment.reason.unsupported_claim": "Direction not established by the rules",
+        "sentiment.reason.national_release_without_consensus": (
+            "Published statistic, consensus unavailable"
+        ),
+        "sentiment.value.us_real_gdp_annualized_qoq_pct": (
+            "US real GDP, annualized quarterly change {value}%"
+        ),
         "sentiment.reason.duplicate_evidence": "Same event already counted",
         "watch.start": "Start monitoring",
         "watch.pause": "Pause monitoring",
@@ -1934,6 +2013,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "dashboard.scope.unavailable": "Simulation session unavailable — no data invented",
         "dashboard.scope.paper": "LOCAL SIMULATION · snapshot at {timestamp}",
         "dashboard.scope.ig_demo": "IG DEMO · Read-only",
+        "dashboard.tab.account": "Account and positions",
+        "dashboard.monitoring.summary": (
+            "Ready to confirm {ready}  ·  Waiting {waiting}  ·  Blocked {blocked}"
+            "  ·  Open simulated positions {positions}"
+        ),
         "dashboard.ig_demo.positions_unchecked": "Waiting for the IG position check.",
         "dashboard.ig_demo.positions_unavailable": "IG DEMO positions could not be loaded.",
         "dashboard.kpi.equity": "Equity",
@@ -2421,6 +2505,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "paper.ticket.withdraw_tooltip": "Record the decision to discard this simulation ticket",
         "paper.ticket.withdrawn": "Ticket discarded and recorded.",
         "paper.ticket.archive_failed": "The ticket is still available. Archiving failed.",
+        "paper.ticket.observation_failed": "This review could not be saved.",
         "paper.ticket.blocked": "{status} — simulation preparation is blocked.",
         "paper.ticket.field": "Control",
         "paper.ticket.value": "Attested value",
@@ -2483,6 +2568,27 @@ CATALOGS: dict[str, dict[str, str]] = {
         "diagnostics.summary.last_request_stale": "Latest analysis stale",
         "diagnostics.summary.ready": "Ready",
         "diagnostics.summary.running": "Analysis running",
+        "diagnostics.quality.market": "Market",
+        "diagnostics.quality.epic": "Source EPIC",
+        "diagnostics.quality.basis": "Price basis",
+        "diagnostics.quality.resolution": "Time frame",
+        "diagnostics.quality.candles": "Candles",
+        "diagnostics.quality.first": "First (UTC)",
+        "diagnostics.quality.last": "Last (UTC)",
+        "diagnostics.quality.age": "Age",
+        "diagnostics.quality.gaps": "Gaps",
+        "diagnostics.quality.state": "Status / reasons",
+        "diagnostics.quality.status.ready": "Available",
+        "diagnostics.quality.status.degraded": "Needs review",
+        "diagnostics.quality.status.unavailable": "Unavailable",
+        "diagnostics.quality.no_attested_candles": "No verified candles",
+        "diagnostics.quality.stale": "Last candle is stale",
+        "diagnostics.quality.summary": "{total} archived series · {degraded} to review.",
+        "diagnostics.quality.empty": "No archived candle series is available here.",
+        "diagnostics.quality.archive_hint": "Double-click an M1 series to prepare its replay.",
+        "diagnostics.quality.archive_unavailable": (
+            "This series cannot be selected for a new replay."
+        ),
         "diagnostics.no_active_probe": (
             "This page performs no active probe. Only actually observed events are shown."
         ),
@@ -2851,6 +2957,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.status.executed": "Executed",
         "monitor.status.refused": "Refused or failed",
         "monitor.status.withdrawn": "Discarded before opening",
+        "monitor.status.previous_review": "Previous preparations",
         "monitor.status.expired": "Expired",
         "monitor.all_products": "All",
         "monitor.all_strategies": "All",
@@ -2871,6 +2978,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.column.pnl": "Simulated net PnL",
         "monitor.state.detected": "Detected",
         "monitor.state.watching": "Watching",
+        "monitor.state.previous_review": "Previous preparation",
         "monitor.state.qualified": "Qualified",
         "monitor.state.blocked": "Blocked by risk",
         "monitor.state.rejected": "Refused",
@@ -2920,6 +3028,14 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Linked positions without a logged exit {open}."
         ),
         "monitor.detail": "{product} · {strategy} · Detected {detected} · Valid until {expiry}",
+        "monitor.previous_review.summary": (
+            "Local simulation · {count} previous preparation(s) shown."
+        ),
+        "monitor.previous_review.detail": "{product} · {strategy} · Ticket prepared {detected} UTC",
+        "monitor.previous_review.resume": (
+            "To resume, prepare a ticket from a fresh signal in Watchlist → Technical analysis. "
+            "Opening requires manual confirmation."
+        ),
         "monitor.reference": "Proposal {proposal}",
         "monitor.scanner_origin": "Source signal {signal}",
         "monitor.review.signals": "Initial signal {initial} · Confirmed signal {final}",
@@ -3132,6 +3248,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.variant.calendar_and_news": "Technical, calendar and news",
         "lab.column.profile": "Profile",
         "lab.column.variant": "Filter",
+        "lab.column.window": "Window",
         "lab.column.sample": "Decisions",
         "lab.column.entries": "Entries",
         "lab.column.closed": "Closed",
@@ -3139,17 +3256,28 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.column.drawdown": "Max drawdown",
         "lab.column.max": "Cap",
         "lab.column.markets": "Markets",
+        "lab.window.full": "Exploration",
+        "lab.window.test": "Test {fold}",
+        "lab.run_coverage": (
+            "Verified coverage · {candles} candles · Received from {first} to {last}"
+        ),
+        "lab.run_partitions": (
+            "{windows} test window(s) · {train} training, {validation} validation "
+            "and {test} test candles per window"
+        ),
         "lab.sample_detail": (
-            "Test {fold} · {start} to {end} · {interval} · Version {version} "
+            "{window} · {start} to {end} · {interval} · Version {version} "
             "· Fingerprint {dataset}\n"
             "Wait {waits} · Risk refusals {refused} · Unfilled {unfilled} "
-            "· Calendar covered {calendar} · Directional news {news}"
+            "· Calendar covered {calendar}/{sample} · Directional news {news}/{sample}\n"
+            "Calendar holds {holds} · Contradictory news {contradictory}"
         ),
         "lab.capacity_detail": "Cap {cap} · Peak {peak} position(s) · Peak open risk {risk}",
         "lab.metrics_detail": (
             "Winning trades {win}% · Expectancy {expectancy} R · Profit factor {factor} "
             "· Uncertain trades {uncertain}"
         ),
+        "lab.metrics_empty": "No simulated exits in this window.",
         "lab.reason.levels": "Stop or target breached at the open",
         "lab.reason.sample_end": "End of sample",
         "lab.reason.entry_zone": "Price outside the entry zone",
@@ -3168,6 +3296,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.status.archive_done": "Local archives · Results still under validation.",
         "lab.status.capacity_synthetic": "Synthetic data · Same capital and costs for each cap.",
         "lab.status.capacity_done": "Aligned archives · Comparison with shared capital and costs.",
+        "lab.status.prefilled": (
+            "Date range copied from the archive index. The replay verifies continuity."
+        ),
         "lab.status.account": "No original account configured for this environment.",
         "lab.status.account_changed": "Account selection changed. Result cleared.",
         "lab.status.distinct": "Select distinct portfolio markets.",
@@ -3180,6 +3311,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "lab.status.dataset.INSUFFICIENT_WARMUP": "Insufficient candles for this strategy.",
         "lab.status.dataset.DATASET_GAP": "The selected period contains a price feed gap.",
+        "lab.status.dataset.gap_interval": (
+            "First interval without attested candles · From {first} to {last} (excluded)."
+        ),
         "lab.status.dataset.INVALID_RECEIPT": "Candle receipt chronology is incomplete.",
         "lab.status.export_exists": "The file already exists. Choose a new name.",
         "lab.status.export_failed": "The selected CSV file could not be written.",

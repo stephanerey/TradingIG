@@ -186,6 +186,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._research_reads.dashboard_changed.connect(
                 self.router.set_research_dashboard_snapshot
             )
+            self.router.scanner_draft_observed.connect(self._observe_scanner_draft)
+            self._research_reads.draft_write_failed.connect(
+                lambda: self._on_paper_message("paper.ticket.observation_failed")
+            )
             self._research_reads.data_quality_changed.connect(self.router.set_data_quality_snapshot)
             self._research_reads.strategy_lab_changed.connect(self.router.set_research_snapshot)
             self._research_reads.ready_to_close.connect(self.close)
@@ -323,6 +327,22 @@ class MainWindowV2(QtWidgets.QMainWindow):
         controller.restore_confirmation_required.connect(self._confirm_paper_restore)
         controller.close_confirmation_required.connect(self._confirm_paper_close)
         self._sync_paper_stream_scope()
+
+    @QtCore.pyqtSlot(object)
+    def _observe_scanner_draft(self, value: object) -> None:
+        from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+        from trading_ig_assistant.domain.proposal_scanner_audit import ObservedScannerDraft
+
+        if self._research_reads is None or not isinstance(value, ObservedScannerDraft):
+            return
+        header = self._facade.read_account_header()
+        if (
+            header.account_id
+            and header.generation_id == value.generation_id
+            and (header.ig_environment or "").lower() == value.environment.lower()
+            and opaque_ig_account_ref(header.account_id) == value.account_ref
+        ):
+            self._research_reads.observe_scanner_draft(value)
 
     def _bind_macro_context_controller(self) -> None:
         controller = self._macro_context_controller

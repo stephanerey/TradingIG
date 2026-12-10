@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,10 @@ from trading_ig_assistant.domain.replay import (
     ReplayMode,
     ReplayPricePrecision,
 )
-from trading_ig_assistant.domain.replay_validation import ReplayValidationPlan
+from trading_ig_assistant.domain.replay_validation import (
+    ReplayDatasetFingerprint,
+    ReplayValidationPlan,
+)
 from trading_ig_assistant.domain.research_experiment import ResearchCandidateStatus
 from trading_ig_assistant.persistence.repositories import MarketCandleScope
 from trading_ig_assistant.services.market_sentiment_economics_service import (
@@ -48,6 +51,7 @@ from trading_ig_assistant.services.replay_economics_example import (
     FICTIONAL_REPLAY_ASSUMPTIONS,
     build_market_replay_example,
 )
+from trading_ig_assistant.services.replay_indicator_service import ReplayIndicatorService
 from trading_ig_assistant.services.replay_postmortem_export import export_replay_postmortem
 from trading_ig_assistant.services.replay_postmortem_service import (
     ReplayPostmortem,
@@ -77,6 +81,7 @@ from trading_ig_assistant.services.technical_strategy_service import (
 )
 
 _REFERENCE_EPICS = dict(INITIAL_IG_REFERENCE_EPICS)
+MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET = 4_000
 _PROFILE_NAMES = ("standard", "prudent", "reactif")
 _LAB_VERSION = "strategy-lab-v1"
 _REVISION = (
@@ -150,10 +155,14 @@ class StrategyLabExperimentResult:
 @dataclass(frozen=True)
 class StrategyLabRunResult:
     synthetic: bool
-    dataset_sha256: str
+    dataset: ReplayDatasetFingerprint
     experiments: tuple[StrategyLabExperimentResult, ...]
     validation_plan: ReplayValidationPlan | None
     mode: ReplayMode = ReplayMode.POINT_IN_TIME_REPLAY
+
+    @property
+    def dataset_sha256(self) -> str:
+        return self.dataset.sha256
 
 
 @dataclass(frozen=True)
@@ -168,7 +177,8 @@ class _ReplayInputs:
 @dataclass(frozen=True)
 class _Profile:
     name: str
-    strategy: Strategy
+    strategy_id: str
+    new_strategy: Callable[..., Strategy]
     version: str
     parameters: dict[str, Any]
     warmup: int
@@ -203,6 +213,7 @@ class StrategyLabRunner:
         inputs = self._prepare_inputs(request.archive, warmup, checkpoint)
         synthetic = request.archive is None
         dataset = inputs.dataset
+        indicators = ReplayIndicatorService(dataset)
         plan = (
             _validation_plan(dataset, warmup, synthetic, request.walk_forward)
             if request.mode is ReplayMode.POINT_IN_TIME_REPLAY
@@ -245,7 +256,7 @@ class StrategyLabRunner:
             comparison = run_market_sentiment_replay(
                 _replay_config(dataset, profile, experiment_id, request.currency),
                 dataset,
-                profile.strategy,
+                profile.new_strategy(indicators=indicators),
                 market=inputs.market,
                 sentiment_at=sentiment_at,
                 required_warmup_points=profile.warmup,
@@ -275,7 +286,7 @@ class StrategyLabRunner:
                 advance()
             result = StrategyLabExperimentResult(
                 profile.name,
-                profile.strategy.strategy_id,
+                profile.strategy_id,
                 experiment_id,
                 tuple(folds),
                 mode=request.mode,
@@ -288,9 +299,7 @@ class StrategyLabRunner:
         if self._experiments is not None:
             for evidence, result in pending_persistence:
                 self._persist(result, evidence, inputs.provenance, synthetic)
-        return StrategyLabRunResult(
-            synthetic, fingerprint.sha256, tuple(results), plan, request.mode
-        )
+        return StrategyLabRunResult(synthetic, fingerprint, tuple(results), plan, request.mode)
 
     def run_capacity(
         self,
@@ -345,8 +354,17 @@ class StrategyLabRunner:
             on_progress(0, progress_total)
         legs = []
         contexts: dict[CanonicalUnderlyingId, _Context] = {}
+
+        @cache
+        def sentiment_at(market: CanonicalUnderlyingId, at: datetime) -> MarketSentiment:
+            checkpoint()
+            return contexts[market](market, at)
+
         for number, selection in enumerate(selections, 1):
-            inputs = self._prepare_inputs(selection, profile.warmup, checkpoint)
+            inputs = self._prepare_inputs(
+                selection, profile.warmup, checkpoint,
+                max_candles=MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET,
+            )
             contexts[inputs.market] = inputs.sentiment_at
             config = _replay_config(
                 inputs.dataset, profile, "strategy-lab-portfolio", request.currency
@@ -354,9 +372,9 @@ class StrategyLabRunner:
             comparison = run_market_sentiment_replay(
                 config,
                 inputs.dataset,
-                profile.strategy,
+                profile.new_strategy(indicators=ReplayIndicatorService(inputs.dataset)),
                 market=inputs.market,
-                sentiment_at=inputs.sentiment_at,
+                sentiment_at=sentiment_at,
                 required_warmup_points=profile.warmup,
                 checkpoint=checkpoint,
             )
@@ -366,7 +384,7 @@ class StrategyLabRunner:
         results = compare_portfolio_position_caps(
             tuple(legs),
             request.assumptions,
-            sentiment_at=lambda market, at: contexts[market](market, at),
+            sentiment_at=sentiment_at,
             position_caps=tuple(range(1, len(legs) + 1)),
             variant=variant,
             checkpoint=checkpoint,
@@ -380,6 +398,8 @@ class StrategyLabRunner:
         archive: StrategyLabArchiveSelection | None,
         warmup: int,
         checkpoint: Callable[[], None],
+        *,
+        max_candles: int = MAX_SENTIMENT_REPLAY_CANDLES,
     ) -> _ReplayInputs:
         if archive is None:
             dataset, market, context = build_market_replay_example()
@@ -395,15 +415,15 @@ class StrategyLabRunner:
             archive.starts_at_utc,
             archive.ends_at_utc,
             warmup,
-            max_candles=MAX_SENTIMENT_REPLAY_CANDLES,
+            max_candles=max_candles,
             batch_size=250,
             point_in_time_stream=True,
         )
         if dataset_request.scope.resolution_seconds != 60 or (
             dataset_request.ends_at_utc - dataset_request.starts_at_utc
-            > timedelta(minutes=MAX_SENTIMENT_REPLAY_CANDLES)
+            > timedelta(minutes=max_candles)
         ):
-            raise ValueError("Strategy Lab requires M1 and at most 2,000 minutes per selection.")
+            raise ValueError(f"Strategy Lab requires M1 and at most {max_candles:,} minutes.")
         qualified = self._datasets.qualify(dataset_request, checkpoint=checkpoint)
         checkpoint()
         dataset = qualified.replay_dataset
@@ -496,13 +516,16 @@ def _strategy_profile(strategy_id: StrategyId, name: str) -> _Profile:
             ),
         )
     if strategy_id is StrategyId.TREND_FOLLOW:
-        config, strategy = base.trend_follow, TrendFollowStrategy(base.trend_follow)
+        config, strategy_type = base.trend_follow, TrendFollowStrategy
     elif strategy_id is StrategyId.BREAKOUT:
-        config, strategy = base.breakout, BreakoutStrategy(base.breakout)
+        config, strategy_type = base.breakout, BreakoutStrategy
     else:
-        config, strategy = base.pullback, PullbackStrategy(base.pullback)
+        config, strategy_type = base.pullback, PullbackStrategy
     warmup = required_closed_candles(replace(base, enabled_strategies=(strategy_id,)))
-    return _Profile(name, strategy, version, _json_parameters(config), warmup)
+    return _Profile(
+        name, strategy_id.value, partial(strategy_type, config),
+        version, _json_parameters(config), warmup,
+    )
 
 
 def _validation_plan(
@@ -541,7 +564,7 @@ def _replay_config(
         experiment_id=experiment_id,
         dataset_id=dataset.dataset_id,
         dataset_version=dataset.dataset_version,
-        strategy_id=profile.strategy.strategy_id,
+        strategy_id=profile.strategy_id,
         rules_version=profile.version,
         code_revision=_REVISION,
         management_mode="market-filter-comparison",
@@ -563,7 +586,7 @@ def _experiment_parameters(
         "dataset_id": inputs.dataset.dataset_id,
         "dataset_version": inputs.dataset.dataset_version,
         "dataset_sha256": dataset_sha256,
-        "strategy_id": profile.strategy.strategy_id,
+        "strategy_id": profile.strategy_id,
         "strategy_version": profile.version,
         "code_revision": _REVISION,
         "replay_mode": request.mode,

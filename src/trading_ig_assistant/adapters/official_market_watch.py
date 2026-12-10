@@ -6,8 +6,10 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from html import unescape
 from html.parser import HTMLParser
 from unicodedata import combining, normalize
 from urllib.error import HTTPError
@@ -26,11 +28,13 @@ from trading_ig_assistant.adapters.official_rss_news import (
     federal_reserve_monetary_news_provider,
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
-from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
+from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource, WatchValue
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 BLS_CALENDAR_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
 BEA_CALENDAR_URL = "https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics"
+BEA_NEWS_URL = "https://apps.bea.gov/rss/rss.xml"
+CENSUS_INDICATORS_URL = "https://www.census.gov/economic-indicators/indicator.xml"
 EUROSTAT_CALENDAR_URL = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=2"
 EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
 INSEE_CONJONCTURE_URL = "https://www.insee.fr/fr/flux/3"
@@ -50,6 +54,8 @@ WHITE_HOUSE_ACTIONS_URL = "https://www.whitehouse.gov/presidential-actions/feed/
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _EUROSTAT_INDICATORS = "eurostat-euro-indicators-atom"
 _INSEE_CONJONCTURE = "insee-conjoncture-rss"
+_BEA_NEWS = "bea-national-releases-rss"
+_CENSUS_INDICATORS = "census-economic-indicators-rss"
 _FED_HOST = "www.federalreserve.gov"
 _FED_CALENDAR = f"https://{_FED_HOST}/newsevents"
 _RSS_INTERVAL = 300
@@ -68,6 +74,31 @@ _FOMC_DECISION = re.compile(
 )
 _FED_LOOKBACK = timedelta(days=7)
 _FED_RETRY_DELAY = timedelta(minutes=15)
+_BEA_RELEASE_PATH = re.compile(r"/news/\d{4}/[a-z0-9][a-z0-9-]*")
+_BEA_GDP = re.compile(
+    r"^(?:Gross Domestic Product|GDP)\b.*\b"
+    r"(1st|2nd|3rd|4th|first|second|third|fourth) quarter (?:and year )?(\d{4})\b",
+    re.IGNORECASE,
+)
+_BEA_NATIONAL_RELEASES = (
+    "Personal Income and Outlays, ",
+    "U.S. International Trade in Goods and Services, ",
+    "U.S. International Transactions, ",
+)
+_BEA_REGIONAL = re.compile(r"\b(?:by (?:county|state|metropolitan area)|territories)\b", re.I)
+_GDP_ANNUAL_RATE = re.compile(
+    r"\AReal gross domestic product \(GDP\) (increased|decreased) at an annual rate of "
+    r"(\d{1,2}(?:\.\d{1,3})?) percent in the "
+    r"(first|second|third|fourth) quarter of (\d{4})\b",
+    re.IGNORECASE,
+)
+_QUARTERS = {"1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth"}
+_CENSUS_NATIONAL_SERIES = frozenset({
+    "advance monthly sales for retail and food services",
+    "manufacturers' shipments, inventories, and orders",
+    "advance monthly manufacturers' shipments, inventories, and orders",
+    "quarterly services survey",
+})
 _INDICATOR_TERMS = (
     (ContextCategory.GROWTH, ("gdp", "gross domestic product", "pib")),
     (
@@ -140,6 +171,8 @@ class _ExtendedFeed:
     tags: tuple[str, ...]
     use_update_time: bool = False
     upgrade_item_links: bool = False
+    article_host: str | None = None
+    interval_seconds: int = _RSS_INTERVAL
 
 
 def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple[WatchSource, ...]:
@@ -184,6 +217,17 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
             category=ContextCategory.OTHER,
             allowed_hosts=("www.whitehouse.gov",),
             max_payload_bytes=2_000_000,
+        ),
+        fetcher=fetch,
+    )
+    census = OfficialRssNewsProvider(
+        RssFeedConfig(
+            provider_id=_CENSUS_INDICATORS,
+            feed_url=CENSUS_INDICATORS_URL,
+            source_name="U.S. Census Bureau — Economic Indicators",
+            category=ContextCategory.GROWTH,
+            allowed_hosts=("www.census.gov",),
+            max_payload_bytes=_MAX_DOCUMENT_BYTES,
         ),
         fetcher=fetch,
     )
@@ -236,6 +280,27 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
             eia, "U.S. Energy Information Administration", interval_seconds=_PRIORITY_INTERVAL
         ),
         _news_source(white_house_actions, "The White House — Presidential Actions", tags=("us",)),
+        _extended_source(
+            _ExtendedFeed(
+                _BEA_NEWS,
+                "U.S. Bureau of Economic Analysis — National Releases",
+                BEA_NEWS_URL,
+                ContextCategory.GROWTH,
+                ("us", "national-macro-release", _BEA_NEWS),
+                article_host="www.bea.gov",
+                interval_seconds=_PRIORITY_INTERVAL,
+            ),
+            fetch,
+            qualify=_qualify_bea_release,
+        ),
+        _news_source(
+            census,
+            "U.S. Census Bureau — Economic Indicators",
+            tags=("us", "national-macro-release"),
+            markets=(CanonicalUnderlyingId.US_TECH_100,),
+            classify=_classify_census_release,
+            interval_seconds=_PRIORITY_INTERVAL,
+        ),
         WatchSource(
             "fed-fomc-calendar",
             "Federal Reserve — FOMC",
@@ -471,7 +536,12 @@ def _indicator_category(title: str) -> ContextCategory | None:
     return None
 
 
-def _extended_source(config: _ExtendedFeed, fetch: RssFetcher) -> WatchSource:
+def _extended_source(
+    config: _ExtendedFeed,
+    fetch: RssFetcher,
+    *,
+    qualify: Callable[[WatchItem, ElementTree.Element], WatchItem | None] | None = None,
+) -> WatchSource:
     def poll(now: datetime) -> WatchResult:
         document = _fetch(fetch, config.url, {"application/rss+xml", "application/xml", "text/xml"})
         if b"<!DOCTYPE" in document.body.upper():
@@ -479,19 +549,55 @@ def _extended_source(config: _ExtendedFeed, fetch: RssFetcher) -> WatchSource:
         channel = ElementTree.fromstring(document.body).find("channel")
         if channel is None:
             raise ValueError("RSS channel missing")
-        host = urlsplit(config.url).hostname
+        host = config.article_host or urlsplit(config.url).hostname
         rows: dict[str, WatchItem] = {}
         rejected: ValueError | None = None
         for node in channel.findall("item"):
             try:
                 item = _extended_feed_item(node, config, host, now)
+                qualified = qualify(item, node) if qualify is not None else item
             except ValueError as exc:
                 rejected = rejected or exc
                 continue
-            rows[item.item_id] = item
+            if qualified is not None:
+                rows[qualified.item_id] = qualified
         return _feed_result(rows, now, rejected=rejected)
 
-    return WatchSource(config.source_id, config.name, "official", _RSS_INTERVAL, poll)
+    return WatchSource(config.source_id, config.name, "official", config.interval_seconds, poll)
+
+
+def _qualify_bea_release(item: WatchItem, node: ElementTree.Element) -> WatchItem | None:
+    if item.source_url is None:
+        return None
+    if _BEA_RELEASE_PATH.fullmatch(urlsplit(item.source_url).path) is None:
+        return None
+    if _BEA_REGIONAL.search(item.title):
+        return None
+    if period := _BEA_GDP.search(item.title):
+        # A leading national estimate is distinct from the previous quarter cited later.
+        summary = node.findtext("description", "")[:4000]
+        plain = _display_title(unescape(re.sub(r"<[^>]*>", " ", summary)))
+        match = _GDP_ANNUAL_RATE.match(plain)
+        value = None
+        quarter = period[1].casefold()
+        if match is not None and (match[3].casefold(), match[4]) == (
+            _QUARTERS.get(quarter, quarter), period[2]
+        ):
+            magnitude = Decimal(match[2])
+            rate = magnitude if match[1].casefold() == "increased" else -magnitude
+            value = WatchValue("us_real_gdp_annualized_qoq_pct", rate)
+        return replace(item, markets=(CanonicalUnderlyingId.US_TECH_100,), published_value=value)
+    if not item.title.startswith(_BEA_NATIONAL_RELEASES):
+        return None
+    markets = (CanonicalUnderlyingId.US_TECH_100,)
+    if item.title.startswith("Personal Income and Outlays, "):
+        markets += (CanonicalUnderlyingId.SPOT_GOLD,)
+    return replace(item, markets=markets)
+
+
+def _classify_census_release(headline: str) -> ContextCategory | None:
+    # The joint BEA/Census international trade release already has a dated BEA link.
+    return ContextCategory.GROWTH if headline.casefold() in _CENSUS_NATIONAL_SERIES else None
 
 
 def _extended_feed_item(

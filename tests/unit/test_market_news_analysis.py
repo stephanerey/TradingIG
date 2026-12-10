@@ -119,6 +119,36 @@ def _run(request, *rows):
     )
 
 
+def test_official_us_statistics_without_consensus_stay_context_if_model_supplies_direction():
+    market = CanonicalUnderlyingId.US_TECH_100
+    title = "U.S. real GDP increases by 1.0%"
+    release = replace(
+        _news(
+            identity="us-gdp",
+            title=title,
+            url="https://www.bea.gov/news/2026/us-gdp",
+            source="U.S. Bureau of Economic Analysis",
+            tags=("us", "national-macro-release"),
+        ),
+        markets=(market,),
+    )
+    request = prepare_market_news_analysis(
+        market=market,
+        horizon=SentimentHorizon.INTRADAY,
+        items=(release,),
+        as_of_utc=AS_OF,
+    )
+    for row in (
+        _row(excerpt="GDP increases by 1.0%"),
+        _row(direction="unknown", impact="unknown", reason="insufficient", excerpt=None),
+    ):
+        assessment = _run(request, row)
+        assert assessment.score is None and assessment.bias is DirectionalBias.UNKNOWN
+        (evidence,) = assessment.evidence
+        assert evidence.reason_code == "national_release_without_consensus"
+        assert evidence.contribution is None
+
+
 def test_review_prioritizes_dedicated_timed_sources_and_limits_single_provider():
     direct = _news()
     backup = _news(

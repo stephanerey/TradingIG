@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from html import escape
 
@@ -44,7 +44,10 @@ _STATE_FILTERS = {
     "refused": frozenset({"blocked", "rejected", "failed"}),
     "withdrawn": frozenset({"cancelled"}),
     "expired": frozenset({"expired"}),
+    "previous_review": frozenset({"previous_review"}),
 }
+_TICKET_PRIORITY = {"ready": 0, "waiting": 1, "blocked": 2}
+_UNSCHEDULED = datetime.max.replace(tzinfo=UTC)
 _STATES = frozenset(state.value for state in ProposalState)
 _REASONS = frozenset(reason.value for reason in RiskRejectionReason) | {
     "reward_risk_below_minimum",
@@ -314,6 +317,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._position_model = _MonitoringTableModel(language, _POSITION_COLUMNS)
         self._proposals_heading, self.proposal_table, proposals = self._table(self._proposal_model)
         self._positions_heading, self.position_table, positions = self._table(self._position_model)
+        self._positions_panel = positions
         for section in (proposals, positions):
             section.setMinimumHeight(112)
         for table in (self.proposal_table, self.position_table):
@@ -321,7 +325,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             table.setMinimumHeight(72)
             table.horizontalHeader().setFixedHeight(26)
         proposal_header = self.proposal_table.horizontalHeader()
-        for column, width in enumerate((126, 105, 120, 130, 123, 123)):
+        for column, width in enumerate((126, 105, 148, 130, 123, 123)):
             proposal_header.resizeSection(column, width)
         proposal_header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
         position_header = self.position_table.horizontalHeader()
@@ -388,8 +392,9 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def set_research(self, snapshot: ResearchDashboardVM | None) -> None:
         self._snapshot = snapshot
-        if snapshot is None or not any(
-            proposal.proposal_id == self._selected_proposal_id for proposal in snapshot.proposals
+        if not any(
+            proposal.proposal_id == self._selected_proposal_id
+            for proposal in self._available_proposals()
         ):
             self._selected_proposal_id = None
         self._refresh_filter_options()
@@ -404,8 +409,14 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def set_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
         if rows != self._scanner_tickets:
+            previous = {row.draft_id for row in self._scanner_tickets}
             self._scanner_tickets = rows
             self._refresh_scanner_tickets()
+            if self._snapshot and self._snapshot.scanner_draft_observations and (
+                previous != {row.draft_id for row in rows}
+            ):
+                self._refresh_filter_options()
+                self._refresh_proposals()
 
     def set_dashboard(self, snapshot: DashboardVM) -> None:
         positions = defaultdict(list)
@@ -453,7 +464,13 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._refresh_positions()
 
     def _refresh_scanner_tickets(self) -> None:
-        rows = self._scanner_tickets
+        rows = sorted(
+            self._scanner_tickets,
+            key=lambda row: (
+                _TICKET_PRIORITY[row.state], row.hold_until_utc or _UNSCHEDULED,
+                row.instrument.casefold(), row.epic,
+            ),
+        )
         table = self.scanner_ticket_table
         previously_selected = table.currentIndex().data(QtCore.Qt.UserRole)
         with QtCore.QSignalBlocker(table.selectionModel()):
@@ -467,7 +484,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 if selected != table.currentIndex().row():
                     table.selectRow(selected)
         row_height = table.verticalHeader().defaultSectionSize()
-        viewport_height = table.horizontalHeader().height() + min(2, len(rows)) * row_height + 2
+        viewport_height = table.horizontalHeader().height() + min(4, len(rows)) * row_height + 2
         if table.maximumHeight() != viewport_height:
             table.setFixedHeight(viewport_height)
         table.setVisible(bool(rows))
@@ -776,9 +793,19 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             tr("monitor.scanner.context.news").format(score=score_detail),
         )
 
+    def _available_proposals(self) -> tuple[ProposalWatchVM, ...]:
+        if self._snapshot is None:
+            return ()
+        active = {row.draft_id for row in self._scanner_tickets}
+        previous = tuple(
+            row for row in self._snapshot.scanner_draft_observations
+            if row.proposal_id not in active
+        )
+        return (*self._snapshot.proposals, *previous)
+
     def _refresh_filter_options(self) -> None:
         tr = self._language.text
-        proposals = self._snapshot.proposals if self._snapshot else ()
+        proposals = self._available_proposals()
         instruments = sorted({item.instrument_id for item in proposals})
         strategies = sorted({item.strategy_id for item in proposals})
         self._set_options(
@@ -816,7 +843,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def _refresh_proposals(self) -> None:
         snapshot = self._snapshot
-        available = snapshot.proposals if snapshot else ()
+        available = self._available_proposals()
         proposals = tuple(item for item in available if self._matches_filters(item))
         rows = tuple(
             _TableRow(
@@ -826,17 +853,17 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                     item.instrument_id,
                     self._strategy(item.strategy_id),
                     self._state(item.state),
-                    self._reasons(item.reason_codes),
+                    self._proposal_reason(item),
                     _time(item.updated_at_utc),
-                    _time(item.expires_at_utc),
+                    _UNKNOWN if item.state == "previous_review" else _time(item.expires_at_utc),
                 ),
             )
             for item in proposals
         )
         with QtCore.QSignalBlocker(self.proposal_table.selectionModel()):
             self._proposal_model.set_rows(rows)
-            if self._selected_proposal_id is None and rows:
-                self._selected_proposal_id = rows[0].proposal_id
+            if not any(row.proposal_id == self._selected_proposal_id for row in rows):
+                self._selected_proposal_id = rows[0].proposal_id if rows else None
             self._select_proposal_row()
 
         tr = self._language.text
@@ -844,11 +871,13 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             summary = tr("monitor.unavailable")
         elif not available:
             summary = tr("monitor.empty")
+        elif not snapshot.proposals:
+            summary = tr("monitor.previous_review.summary").format(count=len(rows))
         else:
             today_utc = snapshot.generated_at_utc.date()
             today = tuple(
                 item
-                for item in available
+                for item in snapshot.proposals
                 if item.created_at_utc is not None
                 and item.created_at_utc.date() == today_utc
             )
@@ -870,11 +899,18 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 open=sum(position.state == "executed" for position in snapshot.positions),
             )
         self.summary_label.setText(summary)
-        has_journal = snapshot is not None and bool(snapshot.proposals or snapshot.positions)
+        has_journal = snapshot is not None and bool(available or snapshot.positions)
         self._journal_filters.setVisible(has_journal)
         self._journal_scroll.setVisible(has_journal)
         self._empty_journal_space.setVisible(not has_journal)
         self._refresh_detail()
+
+    def _proposal_reason(self, item: ProposalWatchVM) -> str:
+        if item.state != "previous_review" or item.scanner_review_audit is None:
+            return self._reasons(item.reason_codes)
+        last = item.scanner_review_audit.steps[-1]
+        reason = " · ".join(self._archived_review_reason(code) for code in last.reason_codes)
+        return f"{reason} · {last.calendar_title}" if last.calendar_title else reason
 
     def _matches_filters(self, item: ProposalWatchVM) -> bool:
         states = _STATE_FILTERS.get(self.status_filter.currentData())
@@ -900,6 +936,8 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def _refresh_positions(self) -> None:
         positions = self._snapshot.positions if self._snapshot else ()
+        only_previous_reviews = self._snapshot is not None and not self._snapshot.proposals
+        self._positions_panel.setVisible(bool(positions) or not only_previous_reviews)
         self._position_model.set_rows(
             tuple(
                 _TableRow(item.position_id, item.proposal_id, self._position_cells(item))
@@ -984,7 +1022,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             next(
                 (
                     item
-                    for item in snapshot.proposals
+                    for item in self._available_proposals()
                     if item.proposal_id == self._selected_proposal_id
                 ),
                 None,
@@ -994,9 +1032,11 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         )
         lines: list[str] = []
         if snapshot is not None and proposal is not None:
+            previous_review = proposal.state == "previous_review"
+            heading = "monitor.previous_review.detail" if previous_review else "monitor.detail"
             lines.extend(
                 (
-                    tr("monitor.detail").format(
+                    tr(heading).format(
                         product=proposal.instrument_id,
                         strategy=self._strategy(proposal.strategy_id),
                         detected=_time(proposal.created_at_utc),
@@ -1010,7 +1050,10 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                 lines.extend(
                     self._archived_review_lines(review, unsubmitted=proposal.scanner_unsubmitted)
                 )
-                lines.extend(("", tr("monitor.review.lifecycle")))
+                if previous_review:
+                    lines.extend(("", tr("monitor.previous_review.resume")))
+                else:
+                    lines.extend(("", tr("monitor.review.lifecycle")))
             elif proposal.scanner_origin and proposal.signal_id:
                 lines.append(tr("monitor.scanner_origin").format(signal=proposal.signal_id))
             lines.append("")
@@ -1056,6 +1099,8 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             reasons = [self._archived_review_reason(code) for code in step.reason_codes]
             if step.reevaluated:
                 reasons.append(tr("monitor.tickets.reevaluated"))
+            if step.calendar_title:
+                reasons.append(step.calendar_title)
             reason = " · ".join(dict.fromkeys(reasons)) or _UNKNOWN
             lines.append(f"{_time(step.at_utc)} · {state} · {reason}")
             _, deadline = self._ticket_deadline(step)
@@ -1131,6 +1176,8 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         )
 
     def _state(self, state: str) -> str:
+        if state == "previous_review":
+            return self._language.text("monitor.state.previous_review")
         return self._language.text(f"monitor.state.{state}") if state in _STATES else _UNKNOWN
 
     def _strategy(self, strategy: str) -> str:

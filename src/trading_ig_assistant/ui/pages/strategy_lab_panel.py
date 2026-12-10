@@ -27,6 +27,7 @@ from trading_ig_assistant.services.market_sentiment_replay_service import (
 )
 from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortemVariant
 from trading_ig_assistant.services.strategy_lab_runner import (
+    MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET,
     StrategyLabArchiveSelection,
     StrategyLabExperimentResult,
     StrategyLabRunRequest,
@@ -40,7 +41,7 @@ _REFERENCES = dict(INITIAL_IG_REFERENCE_EPICS)
 _MODES = ("fixture", "archive", "capacity_fixture", "capacity_archive")
 _STRATEGIES = ("trend_follow", "breakout", "pullback")
 _PROFILES = ("standard", "prudent", "reactif", "comparison")
-_RESULT_COLUMNS = ("profile", "variant", "sample", "entries", "closed", "pnl", "drawdown")
+_RESULT_COLUMNS = ("profile", "variant", "window", "sample", "entries", "closed", "pnl", "drawdown")
 _CAPACITY_COLUMNS = ("max", "variant", "markets", "entries", "closed", "pnl", "drawdown")
 _REPLAY_MODES = (
     ("point_in_time", ReplayMode.POINT_IN_TIME_REPLAY),
@@ -82,6 +83,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self._suggested_dates = False
         self._busy = False
         self._status_key = "idle"
+        self._status_gap: tuple[datetime, datetime] | None = None
         self._progress_counts = (0, 0)
         self._field_labels: dict[str, QtWidgets.QLabel] = {}
 
@@ -208,9 +210,21 @@ class StrategyLabPanel(QtWidgets.QWidget):
     def suggest_dates(self, series: Sequence[MarketSeriesHealthVM]) -> None:
         if self._suggested_dates or self._busy:
             return
+        environment = self.environment.currentData()
+        account_ref = self._account_refs.get(environment)
+        if account_ref is None:
+            return
+        basis = self.price_basis.currentData()
         candidates = tuple(
             row for row in series
-            if row.source_epic in _REFERENCES.values() and row.timeframe == "60s"
+            if row.scope is not None
+            and row.scope.environment == environment
+            and row.scope.account_ref == account_ref
+            and row.scope.price_basis == basis
+            and row.scope.source_epic == row.source_epic
+            and row.scope.resolution_seconds == 60
+            and row.source_epic in _REFERENCES.values()
+            and row.timeframe == "60s"
             and row.candle_count >= 24
             and row.first_candle_at_utc is not None and row.last_candle_at_utc is not None
         )
@@ -227,8 +241,47 @@ class StrategyLabPanel(QtWidgets.QWidget):
         )
         self.market.setCurrentIndex(self.market.findData(market.value))
 
+    def prefill_archive(
+        self,
+        scope: MarketCandleScope,
+        first_candle_at_utc: datetime,
+        last_candle_at_utc: datetime,
+    ) -> bool:
+        market = next(
+            (market for market, epic in _REFERENCES.items() if epic == scope.source_epic),
+            None,
+        )
+        if (
+            self._busy
+            or market is None
+            or scope.resolution_seconds != 60
+            or self._account_refs.get(scope.environment) != scope.account_ref
+            or any(
+                instant.utcoffset() != timedelta(0) or instant.second or instant.microsecond
+                for instant in (first_candle_at_utc, last_candle_at_utc)
+            )
+            or last_candle_at_utc < first_candle_at_utc
+        ):
+            return False
+        end = last_candle_at_utc + timedelta(minutes=1)
+        start = max(first_candle_at_utc, end - timedelta(minutes=MAX_SENTIMENT_REPLAY_CANDLES))
+        self.mode.setCurrentIndex(self.mode.findData("archive"))
+        self.environment.setCurrentIndex(self.environment.findData(scope.environment))
+        self.market.setCurrentIndex(self.market.findData(market.value))
+        self.price_basis.setCurrentIndex(self.price_basis.findData(scope.price_basis))
+        self.start_at.setDateTime(_qt_date(start))
+        self.end_at.setDateTime(_qt_date(end))
+        self._suggested_dates = True
+        self._selected_run_account = None
+        self._research_result = None
+        self._capacity_result = ()
+        self._render_results()
+        self._set_status("prefilled")
+        return True
+
     def retranslate_ui(self) -> None:
         tr = self._language.text
+        self._form.setLocale(QtCore.QLocale(self._language.locale))
         for key, label in self._field_labels.items():
             label.setText(tr(f"lab.field.{key}"))
         self.walk_forward.setText(tr("lab.walk_forward"))
@@ -306,7 +359,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
                     return
             starts = _edit_utc(self.start_at)
             ends = _edit_utc(self.end_at)
-            if ends <= starts or ends - starts > timedelta(minutes=MAX_SENTIMENT_REPLAY_CANDLES):
+            if ends <= starts or ends - starts > timedelta(minutes=self._archive_limit()):
                 self._set_status("period")
                 return
             selections = tuple(
@@ -400,25 +453,53 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self._set_status("capacity_synthetic" if self.mode.currentData() == "capacity_fixture"
                          else "capacity_done")
 
-    def _show_error(self, code: str) -> None:
+    def _show_error(self, code: str, gap: tuple[datetime, datetime] | None) -> None:
         if not self._scope_is_current():
             return
         prefix, _, detail = code.partition(".")
-        self._set_status(code if prefix == "dataset" and detail in _DATASET_ERRORS else "run")
+        status = code if prefix == "dataset" and detail in _DATASET_ERRORS else "run"
+        self._set_status(status, gap=gap)
 
     def _show_cancelled(self) -> None:
         if self._scope_is_current():
             self._set_status("cancelled")
 
-    def _set_status(self, key: str) -> None:
+    def _set_status(self, key: str, *, gap: tuple[datetime, datetime] | None = None) -> None:
         self._status_key = key
+        self._status_gap = gap
         self._refresh_status()
 
     def _refresh_status(self) -> None:
         current, total = self._progress_counts
-        self.status.setText(self._language.text(f"lab.status.{self._status_key}").format(
-            current=current, total=total, limit=MAX_SENTIMENT_REPLAY_CANDLES,
-        ))
+        tr = self._language.text
+        message = tr(f"lab.status.{self._status_key}").format(
+            current=current, total=total, limit=self._archive_limit(),
+        )
+        if self._status_gap is not None:
+            start, end = self._status_gap
+            message += "\n" + tr("lab.status.dataset.gap_interval").format(
+                first=_utc_text(start), last=_utc_text(end),
+            )
+        if self._research_result is not None:
+            result = self._research_result
+            dataset = result.dataset
+            message += "\n" + tr("lab.run_coverage").format(
+                candles=dataset.candle_count,
+                first=_utc_text(dataset.first_available_at_utc),
+                last=_utc_text(dataset.last_available_at_utc),
+            )
+            if result.validation_plan is not None:
+                plan = result.validation_plan
+                message += "\n" + tr("lab.run_partitions").format(
+                    windows=len(plan.folds), train=plan.train_points,
+                    validation=plan.validation_points, test=plan.test_points,
+                )
+        self.status.setText(message)
+
+    def _archive_limit(self) -> int:
+        if self.mode.currentData() == "capacity_archive":
+            return MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET
+        return MAX_SENTIMENT_REPLAY_CANDLES
 
     def _render_results(self) -> None:
         tr = self._language.text
@@ -431,14 +512,21 @@ class StrategyLabPanel(QtWidgets.QWidget):
                         self._result_rows.append((experiment, fold.number, variant))
                         metrics = variant.metrics
                         counts = dict(variant.status_counts)
+                        window = (
+                            tr("lab.window.full") if fold.postmortem.test_partition is None
+                            else str(fold.number)
+                        )
                         rows.append((
                             tr(f"lab.profile.{experiment.profile}"),
                             tr(f"lab.variant.{variant.variant.value}"),
+                            window,
                             str(len(fold.postmortem.rows)),
                             str(counts.get(ReplayEconomicsStatus.EXECUTED, 0)),
                             str(metrics.trade_count),
-                            self._money(metrics.net_pnl, metrics.config.currency),
-                            self._money(metrics.max_drawdown, metrics.config.currency),
+                            self._money(metrics.net_pnl, metrics.config.currency)
+                            if metrics.trade_count else "—",
+                            self._money(metrics.max_drawdown, metrics.config.currency)
+                            if metrics.trade_count else "—",
                         ))
         else:
             for item in self._capacity_result:
@@ -449,8 +537,11 @@ class StrategyLabPanel(QtWidgets.QWidget):
                     self._money(item.max_drawdown, item.currency),
                 ))
         columns = _CAPACITY_COLUMNS if self._capacity_result else _RESULT_COLUMNS
-        self.result_table.setHorizontalHeaderLabels([tr(f"lab.column.{key}") for key in columns])
         with QtCore.QSignalBlocker(self.result_table):
+            self.result_table.setColumnCount(len(columns))
+            self.result_table.setHorizontalHeaderLabels(
+                [tr(f"lab.column.{key}") for key in columns]
+            )
             self.result_table.setRowCount(len(rows))
             for index, row in enumerate(rows):
                 for column, value in enumerate(row):
@@ -470,8 +561,12 @@ class StrategyLabPanel(QtWidgets.QWidget):
             report = fold.postmortem
             counts = dict(variant.status_counts)
             tr = self._language.text
+            window = (
+                tr("lab.window.full") if report.test_partition is None
+                else tr("lab.window.test").format(fold=fold_number)
+            )
             text = tr("lab.sample_detail").format(
-                fold=fold_number, start=_utc_text(report.starts_at_utc),
+                window=window, sample=len(report.rows), start=_utc_text(report.starts_at_utc),
                 end=_utc_text(report.ends_at_utc), dataset=report.dataset_sha256[:12],
                 interval=report.timeframe, version=report.rules_version,
                 waits=counts.get(ReplayEconomicsStatus.WAIT, 0),
@@ -479,6 +574,8 @@ class StrategyLabPanel(QtWidgets.QWidget):
                 unfilled=counts.get(ReplayEconomicsStatus.NOT_FILLED, 0),
                 calendar=report.coverage.calendar_covered_decisions,
                 news=report.coverage.news_directional_decisions,
+                holds=report.coverage.calendar_hold_decisions,
+                contradictory=report.coverage.contradictory_news_decisions,
             )
             reasons = [
                 f"{tr(_EXPLANATIONS[code])} ({count})"
@@ -497,6 +594,8 @@ class StrategyLabPanel(QtWidgets.QWidget):
                     expectancy=self._decimal_text(metrics.expectancy_r), factor=factor,
                     uncertain=metrics.uncertain_trade_count,
                 )
+            else:
+                text += "\n" + tr("lab.metrics_empty")
         elif 0 <= row < len(self._capacity_result):
             item = self._capacity_result[row]
             text = self._language.text("lab.capacity_detail").format(

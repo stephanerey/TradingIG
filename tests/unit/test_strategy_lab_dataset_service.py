@@ -277,3 +277,7 @@ def test_point_in_time_stream_refuses_missing_edges_and_nonoriginal_interior(
             )
         )
     assert failure.value.reason is DatasetQualificationReason.DATASET_GAP
+    assert failure.value.first_gap_utc == (
+        BASE + timedelta(minutes=unsupported_minute),
+        BASE + timedelta(minutes=unsupported_minute + 1),
+    )

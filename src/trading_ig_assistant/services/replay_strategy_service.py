@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from trading_ig_assistant.domain.analysis import DataState, Strategy
 from trading_ig_assistant.domain.replay import (
@@ -10,7 +10,7 @@ from trading_ig_assistant.domain.replay import (
     ReplayExperimentConfig,
     ReplaySignalEvidence,
 )
-from trading_ig_assistant.services.replay_feed_service import build_chronological_frames
+from trading_ig_assistant.services.replay_feed_service import iter_chronological_frames
 
 
 def run_strategy_replay(
@@ -21,15 +21,33 @@ def run_strategy_replay(
     required_warmup_points: int = 0,
     checkpoint: Callable[[], None] | None = None,
 ) -> tuple[ReplaySignalEvidence, ...]:
+    return tuple(
+        iter_strategy_replay(
+            config,
+            dataset,
+            strategy,
+            required_warmup_points=required_warmup_points,
+            checkpoint=checkpoint,
+        )
+    )
+
+
+def iter_strategy_replay(
+    config: ReplayExperimentConfig,
+    dataset: ReplayDataset,
+    strategy: Strategy,
+    *,
+    required_warmup_points: int = 0,
+    checkpoint: Callable[[], None] | None = None,
+) -> Iterator[ReplaySignalEvidence]:
     if strategy.strategy_id != config.strategy_id:
         raise ValueError("replay strategy does not match experiment provenance")
 
-    frames = build_chronological_frames(
+    frames = iter_chronological_frames(
         config,
         dataset,
         required_warmup_points=required_warmup_points,
     )
-    evidence_items = []
     previous_decision = None
     signal_ids: set[str] = set()
     for frame in frames:
@@ -49,5 +67,4 @@ def run_strategy_replay(
             raise ValueError("replay signal decisions cannot move backward in time")
         signal_ids.add(signal.signal_id)
         previous_decision = signal.generated_at_utc
-        evidence_items.append(evidence)
-    return tuple(evidence_items)
+        yield evidence
