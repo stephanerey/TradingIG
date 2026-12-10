@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Tickets préparés dans le tableau de bord — 2026-12-10
+
+**Tableau de bord → Suivi simulation** affiche les tickets préparés à
+partir du Scanner. Chaque ligne indique le contrat, le sens, le motif,
+l’échéance éventuelle et l’état **En attente**, **Bloqué** ou **Prêt à
+confirmer**. Plusieurs contrats restent suivis quand on change de page.
+**Voir le ticket** rouvre le brouillon exact et ses paramètres. L’ouverture
+reste soumise à une confirmation manuelle dans le ticket. Les brouillons
+sont limités à la session et au compte courant.
+[Vérification](codex/tasks/2026-12-10_dashboard-tickets/verification.md)
+
 ## Temporisation du ticket issu du Scanner — 2026-12-09
 
 Le double-clic dans **Valeurs suivies → Analyse technique** prépare le

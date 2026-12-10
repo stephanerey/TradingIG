@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -24,7 +25,9 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
     scanner_draft_closed = QtCore.pyqtSignal()
 
-    def __init__(self, language: LanguageManager) -> None:
+    def __init__(
+        self, language: LanguageManager, *, now_provider: Callable[[], datetime] | None = None
+    ) -> None:
         super().__init__()
         self._language = language
         self._snapshot: PaperTicketPreparationVM | None = None
@@ -51,13 +54,15 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table, stretch=1)
-        self.draft = PaperTicketWidget(allow_execution=True)
+        self.draft = PaperTicketWidget(now_provider=now_provider, allow_execution=True)
         self.draft.paper_execution_requested.connect(self.paper_submission_requested)
         self.draft.setVisible(False)
         layout.addWidget(self.draft, stretch=1)
         self.retranslate_ui()
 
     def set_snapshot(self, snapshot: PaperTicketPreparationVM) -> None:
+        if snapshot == self._snapshot:
+            return
         previous_epic = self._snapshot.product_epic if self._snapshot is not None else None
         self._snapshot = snapshot
         if previous_epic is not None and previous_epic != snapshot.product_epic:
@@ -258,6 +263,13 @@ class PaperTicketPreparationWidget(QtWidgets.QWidget):
     def close_scanner_draft(self) -> None:
         if self.draft.scanner_signal is not None:
             self._close_draft()
+
+    def clear_scanner_quote(self) -> None:
+        if self._snapshot is None:
+            return
+        self._snapshot = None
+        self.draft.set_quote(None)
+        self._refresh()
 
     def _close_draft(self) -> None:
         scanner_draft = self.draft.scanner_signal is not None

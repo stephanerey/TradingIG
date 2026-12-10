@@ -48,7 +48,7 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/scanner_ticket_review.py` : échéance de la temporisation
   et réévaluation du candidat exact après la fenêtre. `ui/shell/page_router.py`
   transmet les notes de la veille à `ui/pages/watchlist_page.py`, qui suit
-  le brouillon actif et vérifie son origine à la confirmation.
+  les brouillons par contrat et vérifie leur origine à la confirmation.
 - `ui/pages/paper_ticket_preparation.py`, `ui/ticket_view.py` : adoption
   explicite d’un candidat exact et revue du ticket de simulation. Le
   journal rattache les décisions et les faits de risque au signal attesté.
@@ -101,6 +101,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `ui/pages/simulation_monitoring_panel.py` : propositions filtrables,
   détail des transitions et positions du journal de simulation. Les montants
   de la session se rattachent à l’identité de l’intention et du produit.
+  Les tickets Scanner préparés ont leur propre état courant, transmis par
+  `ui/models/scanner_ticket_status.py`. Leur accès rouvre le ticket source.
 - `ui/pages/scanner_page.py`, `ui/models/product_table_model.py`, `ui/models/scanner_market_table_model.py` : catalogue complet en premier onglet, filtre local instantané, ajout explicite d'un produit exact aux valeurs suivies, fraîcheur et quatre vues scanner par marché de référence.
 - `ui/pages/watchlist_page.py`, `ui/pages/paper_ticket_preparation.py` : liste utilisateur initialement vide pour tout nouveau couple environnement/compte, ajout depuis le catalogue courant, retrait manuel et persistance des EPIC exacts sans transposition DEMO/LIVE. Le graphique est session-only sur le produit suivi; les signaux techniques ne sont projetés que lorsqu'un binding explicite les relie au Scanner et sont filtrés sur ce produit exact. La fiche de preuves et le brouillon de simulation restent évalués par le TicketBuilder/RiskEngine existant; après confirmation explicite par défaut à Non, seule une position locale peut être ouverte et aucune commande broker n'est exposée.
 - `ui/pages/positions_page.py`, `ui/pages/history_page.py` : positions et historique d’ordres IG DEMO en lecture seule, alimentés par le contrôleur du ticket manuel, et positions PAPER dans Simulation. L’historique Paper conserve son journal filtrable, son PnL et ses statistiques par devise.

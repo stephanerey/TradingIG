@@ -232,6 +232,7 @@
 - `src/trading_ig_assistant/ui/models/position_table_model.py`
 - `src/trading_ig_assistant/ui/models/product_table_model.py`
 - `src/trading_ig_assistant/ui/models/scanner_market_table_model.py`
+- `src/trading_ig_assistant/ui/models/scanner_ticket_status.py`
 - `src/trading_ig_assistant/ui/monitor_view.py`
 - `src/trading_ig_assistant/ui/official_news_refresh.py`
 - `src/trading_ig_assistant/ui/openai_context_refresh.py`

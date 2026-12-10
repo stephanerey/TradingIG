@@ -26,6 +26,7 @@ from trading_ig_assistant.domain.journal import PnlStatus
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
 from trading_ig_assistant.utils.money import format_money
 
 _UNKNOWN = "—"
@@ -57,6 +58,7 @@ _POSITION_COLUMNS = (
     "pnl",
 )
 _SCANNER_COLUMNS = ("market", "signal", "technical", "reason")
+_SCANNER_TICKET_COLUMNS = ("product", "direction", "state", "reason", "deadline_utc")
 _SCANNER_SIGNAL_REASONS = frozenset(
     {
         "breakout_confirmed",
@@ -156,16 +158,43 @@ class _MonitoringTableModel(QtCore.QAbstractTableModel):
 
 
 class SimulationMonitoringPanel(QtWidgets.QWidget):
+    scanner_ticket_requested = QtCore.pyqtSignal(str)
+
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
         self._language = language
         self._snapshot: ResearchDashboardVM | None = None
         self._scanner_observations: tuple[ScannerObservationRow, ...] = ()
+        self._scanner_tickets: tuple[ScannerTicketStatus, ...] = ()
         self._open_positions: dict[tuple[str, str, str], list[PositionRowVM]] = {}
         self._close_events: dict[tuple[str, str], list[PaperJournalRowVM]] = {}
         self._selected_proposal_id: str | None = None
 
         layout = QtWidgets.QVBoxLayout(self)
+        self.open_scanner_ticket_button = QtWidgets.QToolButton()
+        self.open_scanner_ticket_button.setObjectName("openScannerTicket")
+        self.open_scanner_ticket_button.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.open_scanner_ticket_button.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self._scanner_ticket_model = _MonitoringTableModel(language, _SCANNER_TICKET_COLUMNS)
+        self._ticket_heading, self.scanner_ticket_table, ticket_panel = self._table(
+            self._scanner_ticket_model, action=self.open_scanner_ticket_button
+        )
+        self.scanner_ticket_table.setObjectName("scannerTickets")
+        self.scanner_ticket_table.verticalHeader().setDefaultSectionSize(22)
+        ticket_header = self.scanner_ticket_table.horizontalHeader()
+        ticket_header.setFixedHeight(24)
+        for column, width in ((0, 205), (1, 60), (2, 128), (4, 154)):
+            ticket_header.resizeSection(column, width)
+        ticket_header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
+        self.scanner_ticket_status = QtWidgets.QLabel()
+        self.scanner_ticket_status.setObjectName("scannerTicketsStatus")
+        self.scanner_ticket_status.setWordWrap(True)
+        self.scanner_ticket_status.setProperty("role", "muted")
+        ticket_panel.layout().addWidget(self.scanner_ticket_status)
+        self.scanner_ticket_table.doubleClicked.connect(self._request_scanner_ticket)
+        self.open_scanner_ticket_button.clicked.connect(self._open_selected_scanner_ticket)
+        layout.addWidget(ticket_panel)
+
         self._scanner_model = _MonitoringTableModel(language, _SCANNER_COLUMNS)
         self._scanner_heading, self.scanner_table, scanner_panel = self._table(self._scanner_model)
         self.scanner_table.setObjectName("scannerObservations")
@@ -261,12 +290,13 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._journal_scroll.setWidgetResizable(True)
         self._journal_scroll.setWidget(self._journal)
         self._journal_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._journal_scroll.setMinimumHeight(44)
         layout.addWidget(self._journal_scroll, stretch=1)
         self._empty_journal_space = QtWidgets.QWidget()
         layout.addWidget(self._empty_journal_space, stretch=1)
 
     @staticmethod
-    def _table(model: _MonitoringTableModel):
+    def _table(model: _MonitoringTableModel, *, action: QtWidgets.QAbstractButton | None = None):
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -280,7 +310,13 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         table.verticalHeader().hide()
         table.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Fixed)
         table.verticalHeader().setDefaultSectionSize(26)
-        layout.addWidget(heading)
+        if action is None:
+            layout.addWidget(heading)
+        else:
+            toolbar = QtWidgets.QHBoxLayout()
+            toolbar.addWidget(heading, stretch=1)
+            toolbar.addWidget(action)
+            layout.addLayout(toolbar)
         layout.addWidget(table)
         return heading, table, panel
 
@@ -300,6 +336,11 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._scanner_observations = rows
         self._refresh_scanner_observations()
 
+    def set_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
+        if rows != self._scanner_tickets:
+            self._scanner_tickets = rows
+            self._refresh_scanner_tickets()
+
     def set_dashboard(self, snapshot: DashboardVM) -> None:
         positions = defaultdict(list)
         for row in snapshot.open_positions:
@@ -318,6 +359,11 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         tr = self._language.text
+        self._ticket_heading.setText(tr("monitor.tickets.heading"))
+        self.scanner_ticket_table.setAccessibleName(tr("monitor.tickets.heading"))
+        self.scanner_ticket_status.setText(tr("monitor.tickets.empty"))
+        self.open_scanner_ticket_button.setText(tr("monitor.tickets.open"))
+        self.open_scanner_ticket_button.setToolTip(tr("monitor.tickets.open_tooltip"))
         self._scanner_heading.setText(tr("monitor.scanner.heading"))
         self.scanner_table.setAccessibleName(tr("monitor.scanner.heading"))
         self._proposals_heading.setText(tr("monitor.proposals"))
@@ -325,12 +371,73 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         self._detail_heading.setText(tr("monitor.transitions"))
         for field, label in self._filter_labels.items():
             label.setText(tr(f"monitor.filter.{field}"))
-        for model in (self._scanner_model, self._proposal_model, self._position_model):
+        for model in (
+            self._scanner_ticket_model,
+            self._scanner_model,
+            self._proposal_model,
+            self._position_model,
+        ):
             model.retranslate_ui()
+        self._refresh_scanner_tickets()
         self._refresh_scanner_observations()
         self._refresh_filter_options()
         self._refresh_proposals()
         self._refresh_positions()
+
+    def _refresh_scanner_tickets(self) -> None:
+        rows = self._scanner_tickets
+        table = self.scanner_ticket_table
+        previously_selected = table.currentIndex().data(QtCore.Qt.UserRole)
+        self._scanner_ticket_model.set_rows(tuple(self._scanner_ticket_row(row) for row in rows))
+        if rows:
+            selected = next(
+                (index for index, row in enumerate(rows) if row.epic == previously_selected), 0
+            )
+            if selected != table.currentIndex().row():
+                table.selectRow(selected)
+        row_height = table.verticalHeader().defaultSectionSize()
+        viewport_height = table.horizontalHeader().height() + min(2, len(rows)) * row_height + 2
+        if table.maximumHeight() != viewport_height:
+            table.setFixedHeight(viewport_height)
+        table.setVisible(bool(rows))
+        self.scanner_ticket_status.setVisible(not rows)
+        self.open_scanner_ticket_button.setVisible(bool(rows))
+
+    def _scanner_ticket_row(self, row: ScannerTicketStatus) -> _TableRow:
+        tr = self._language.text
+        instrument = row.epic if row.instrument == row.epic else f"{row.epic} · {row.instrument}"
+        side = tr(f"monitor.direction.{row.side}")
+        state = tr(f"monitor.tickets.state.{row.state}")
+        reason = row.reason or (
+            tr("monitor.tickets.reevaluated") if row.reevaluated else _UNKNOWN
+        )
+        details = [instrument, f"{side} · {state}"]
+        if row.reason:
+            details.append(row.reason)
+        if row.reevaluated:
+            details.append(tr("monitor.tickets.reevaluated"))
+
+        if row.state == "waiting":
+            deadline, kind = row.hold_until_utc, "resume"
+        else:
+            deadline = row.valid_until_utc if row.state == "ready" else None
+            kind = "valid"
+        time_cell = _UNKNOWN
+        if deadline is not None:
+            label = tr(f"monitor.tickets.{kind}")
+            time_cell = label.format(time=deadline.strftime(tr("monitor.tickets.short_time")))
+            details.append(label.format(time=f"{_time(deadline)} UTC"))
+        return _TableRow(
+            row.epic, None, (instrument, side, state, reason, time_cell), "\n".join(details)
+        )
+
+    def _open_selected_scanner_ticket(self) -> None:
+        self._request_scanner_ticket(self.scanner_ticket_table.currentIndex())
+
+    def _request_scanner_ticket(self, index: QtCore.QModelIndex) -> None:
+        epic = index.data(QtCore.Qt.UserRole)
+        if epic and index.model() is self._scanner_ticket_model:
+            self.scanner_ticket_requested.emit(epic)
 
     def _refresh_scanner_observations(self) -> None:
         rows = self._scanner_observations

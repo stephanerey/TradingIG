@@ -10,10 +10,12 @@ from trading_ig_assistant.app.projections.paper_ticket import build_paper_ticket
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerSignalVM
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias
-from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, opaque_ig_account_ref
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 NOW = datetime(2026, 11, 9, 18, 0, tzinfo=UTC)
@@ -59,7 +61,13 @@ def _binding() -> IGProductMarketBinding:
 
 
 def _scanner_candidate(
-    market: ScannerMarketRowVM, *, now: datetime, epic: str, signal_id: str, side: str = "buy"
+    market: ScannerMarketRowVM,
+    *,
+    now: datetime,
+    epic: str,
+    signal_id: str,
+    side: str = "buy",
+    valid_for: timedelta = timedelta(minutes=5),
 ) -> ScannerMarketRowVM:
     stop, target = ("8118", "8130") if side == "buy" else ("8124", "8112")
     signal = ScannerSignalVM(
@@ -78,7 +86,7 @@ def _scanner_candidate(
         reason_codes=("TREND_CONFIRMED",),
         provenance=("test:closed-candle",),
         generated_at_utc=now,
-        valid_until_utc=now + timedelta(minutes=5),
+        valid_until_utc=now + valid_for,
     )
     return replace(
         market,
@@ -119,6 +127,23 @@ def _fomc_watch(
     events = (conference, publication)
     context = score_market_sentiment(GOLD, events, as_of_utc=now, calendar_covered=True)
     return MarketWatchSnapshot(False, False, False, events, (), sentiments=(context,))
+
+
+def _neutral_france(now: datetime) -> MarketSentiment:
+    return replace(
+        score_market_sentiment(
+            CanonicalUnderlyingId.FRANCE_40, (), as_of_utc=now, calendar_covered=True,
+        ),
+        score=0, bias=DirectionalBias.NEUTRAL,
+    )
+
+
+def _gold_product(epic: str, received_at: datetime) -> ProductRowVM:
+    quote = _product(received_at=received_at)
+    return replace(
+        quote, epic=epic, name="Or Spot", asset_class="commodities",
+        provenance=replace(quote.provenance, scope=f"ig-stream:{epic}"),
+    )
 
 
 def test_paper_ticket_preparation_requires_exact_binding_without_name_inference() -> None:
@@ -272,12 +297,7 @@ def test_watchlist_adopts_exact_scanner_candidate_and_rechecks_entry_and_scope()
         watchlist.set_market_context("DEMO", "GUI-V2-TEST-ACCOUNT")
         watchlist.set_tracked_products((product,))
         watchlist.set_scanner_status(generation_id=1, rest_status="connected", stream_status="live")
-        watchlist.set_market_sentiments((replace(
-            score_market_sentiment(
-                CanonicalUnderlyingId.FRANCE_40, (), as_of_utc=now, calendar_covered=True,
-            ),
-            score=0, bias=DirectionalBias.NEUTRAL,
-        ),))
+        watchlist.set_market_sentiments((_neutral_france(now),))
         watchlist.set_scanner_snapshot(replace(scanner, rows=(candidate,)))
         preparation = watchlist.paper_ticket_preparation
         emitted = []
@@ -348,13 +368,8 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
     router = window.router
 
     def catalogue():
-        quote = _product(received_at=now())
-        product = replace(
-            quote, epic=epic, name="Or Spot", asset_class="commodities",
-            provenance=replace(quote.provenance, scope=f"ig-stream:{epic}"),
-        )
         router.set_catalogue_snapshot(CatalogueVM(
-            generation_id=generation, query=None, rows=(product,),
+            generation_id=generation, query=None, rows=(_gold_product(epic, now()),),
             availability=Availability.READY, generated_at_utc=now(), kind="inventory",
         ))
 
@@ -469,6 +484,232 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         positions = controller.session.position_snapshots()
         assert len(positions) == 1
         assert positions[0].position.product_id == epic
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_dashboard_tracks_two_scanner_drafts_until_manual_confirmation(monkeypatch, tmp_path):
+    from trading_ig_assistant.app.config import AppConfig
+    from trading_ig_assistant.app.projections.scanner_projection import empty_scanner_projection
+    from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
+    from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+    from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+    from trading_ig_assistant.ui.pages import dashboard_page
+    from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+    from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
+
+    app = _application()
+    conference = NOW + timedelta(minutes=20)
+    cutoff = conference + timedelta(minutes=15)
+    clock = [NOW]
+
+    def now():
+        return clock[0]
+
+    class DashboardClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now().astimezone(tz) if tz is not None else now().replace(tzinfo=None)
+
+    monkeypatch.setattr(dashboard_page, "datetime", DashboardClock)
+    runtime = TradingRuntime(now_provider=now)
+    generation = runtime.generation_id
+    scanner = empty_scanner_projection(generation, now())
+    gold_market = next(row for row in scanner.rows if row.underlying_id == GOLD)
+    gold = gold_market.reference_epic
+    france_binding = _binding()
+    france = france_binding.product_epic
+    france_market = next(
+        row for row in scanner.rows if row.reference_epic == france_binding.reference_epic
+    )
+    france_candidate = _scanner_candidate(
+        france_market, now=now(), epic=france, signal_id="breakout:france:initial",
+        valid_for=timedelta(hours=1),
+    )
+    controller = PaperSessionController(
+        runtime=runtime, database_path=tmp_path / "dashboard-tickets.sqlite", now_provider=now,
+    )
+    window = MainWindowV2(
+        config=AppConfig(product_market_bindings=(
+            IGProductMarketBinding(gold, GOLD, gold, provenance=("test:exact-binding",)),
+            france_binding,
+        )),
+        facade=RuntimeUIFacade(runtime),
+        paper_session_controller=controller,
+    )
+    router = window.router
+
+    def publish_prices(*, include_gold=True):
+        france_quote = _product(received_at=now())
+        rows = (_gold_product(gold, now()), france_quote) if include_gold else (france_quote,)
+        router.set_catalogue_snapshot(CatalogueVM(
+            generation_id=generation, query=None, rows=rows,
+            availability=Availability.READY, generated_at_utc=now(), kind="inventory",
+        ))
+
+    def publish_context():
+        snapshot = _fomc_watch(now(), conference)
+        router.set_market_watch_snapshot(replace(
+            snapshot, sentiments=(*snapshot.sentiments, _neutral_france(now())),
+        ))
+
+    def publish_signals(gold_signal_id):
+        gold_candidate = _scanner_candidate(
+            gold_market, now=now(), epic=gold, signal_id=gold_signal_id,
+        )
+        router.set_scanner_snapshot(replace(
+            scanner, rows=(gold_candidate, france_candidate), generated_at_utc=now(),
+        ))
+
+    confirmations = []
+    answer = QtWidgets.QMessageBox.No
+
+    def confirm(*_args, **_kwargs):
+        confirmations.append(answer)
+        return answer
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    try:
+        window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+        window.show()
+        router.set_market_context("DEMO", "GUI-V2-TEST-ACCOUNT")
+        router.open_page("watchlist")
+        watchlist = window.findChild(WatchlistPage)
+        assert watchlist is not None
+        monkeypatch.setattr(watchlist, "_now", now)
+        router.set_market_data_status(
+            rest_status="connected", stream_status="live", generation_id=generation,
+        )
+        publish_prices()
+        router.set_followed_product_epics((gold, france))
+        publish_context()
+        publish_signals("breakout:gold:before")
+        watchlist.select_reference_epic(gold)
+        watchlist.technical_table.cellDoubleClicked.emit(0, 0)
+        gold_editor = watchlist.paper_ticket_preparation.draft
+        assert not gold_editor.execute_button.isEnabled()
+        gold_editor.quantity.setValue(0.75)
+        gold_editor.fee_per_unit.setValue(0.15)
+        watchlist.select_reference_epic(france)
+        watchlist.technical_table.cellDoubleClicked.emit(0, 0)
+        france_editor = watchlist.paper_ticket_preparation.draft
+        france_editor.quantity.setValue(50.0)
+        QtTest.QTest.qWait(20)
+        assert not france_editor.execute_button.isEnabled()
+        assert france_editor.last_decision is not None
+        assert RiskRejectionReason.PER_TRADE_LIMIT in france_editor.last_decision.reasons
+
+        router.open_page("dashboard")
+        dashboard = window.findChild(DashboardPage)
+        assert dashboard is not None
+        panel = dashboard.simulation_monitoring
+        dashboard.tabs.setCurrentWidget(panel)
+        tickets = panel.scanner_ticket_table
+        QtTest.QTest.qWait(20)
+
+        def find_ticket(epic):
+            model = tickets.model()
+            return next(
+                (
+                    index for row in range(model.rowCount())
+                    if (index := model.index(row, 0)).data(QtCore.Qt.UserRole) == epic
+                ),
+                QtCore.QModelIndex(),
+            )
+
+        def cells(epic):
+            index = find_ticket(epic)
+            assert index.isValid()
+            return tuple(index.sibling(index.row(), column).data() for column in range(5))
+
+        assert tickets.model().rowCount() == 2
+        _, side, state, reason, deadline = cells(gold)
+        assert "Achat" in side
+        assert state == "En attente"
+        assert "FOMC" in reason and cutoff.strftime("%H:%M") in deadline
+        assert cells(france)[2] == "Bloqué"
+        assert "Plafond de risque par trade atteint" in cells(france)[3]
+        assert controller.session.position_snapshots() == ()
+        tickets.setCurrentIndex(find_ticket(gold))
+
+        clock[0] = cutoff + timedelta(seconds=2)
+        publish_signals("breakout:gold:after")
+        publish_context()
+        QtTest.QTest.qWait(20)
+        assert cells(gold)[2] != "Prêt à confirmer"
+        publish_prices()
+        QtTest.QTest.qWait(20)
+        assert router.current_key == "dashboard"
+        assert cells(gold)[2] == "Prêt à confirmer"
+        assert cells(france)[2] == "Bloqué"
+        assert tickets.currentIndex().data(QtCore.Qt.UserRole) == gold
+
+        clock[0] += timedelta(seconds=QUOTE_FRESHNESS_SECONDS, milliseconds=-200)
+        publish_context()
+        QtTest.QTest.qWait(20)
+        assert cells(gold)[2] == "Prêt à confirmer"
+        clock[0] += timedelta(milliseconds=400)
+        QtTest.QTest.qWait(250)
+        assert cells(gold)[2] != "Prêt à confirmer"
+        assert "cotation" in cells(gold)[3].casefold()
+        publish_prices()
+        QtTest.QTest.qWait(20)
+        assert cells(gold)[2] == "Prêt à confirmer"
+        publish_prices(include_gold=False)
+        QtTest.QTest.qWait(20)
+        assert cells(gold)[2] == "En attente"
+        assert "cotation" in cells(gold)[3].casefold()
+        publish_prices()
+        QtTest.QTest.qWait(20)
+        assert cells(gold)[2] == "Prêt à confirmer"
+        assert tickets.currentIndex().data(QtCore.Qt.UserRole) == gold
+        assert not confirmations
+        assert controller.session.orders() == ()
+        assert controller.session.position_snapshots() == ()
+
+        panel.open_scanner_ticket_button.click()
+        assert router.current_key == "watchlist"
+        assert watchlist.tabs.currentWidget() is watchlist.trade_plan_panel
+        editor = watchlist.paper_ticket_preparation.draft
+        assert editor.execute_button.isEnabled()
+        assert editor.last_submission is not None
+        intent = editor.last_submission.ticket.intent
+        assert intent.product_id == gold
+        assert intent.signal_id == "breakout:gold:after"
+        assert intent.quantity == Decimal("0.75")
+        assert editor.fee_per_unit.value() == 0.15
+        assert not confirmations
+
+        editor.execute_button.click()
+        assert confirmations == [QtWidgets.QMessageBox.No]
+        assert controller.session.orders() == ()
+        assert controller.session.position_snapshots() == ()
+        QtTest.QTest.qWait(20)
+        answer = QtWidgets.QMessageBox.Yes
+        editor.execute_button.click()
+        assert confirmations == [QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes]
+        positions = controller.session.position_snapshots()
+        assert len(positions) == 1
+        assert len(controller.session.orders()) == 1
+        assert positions[0].position.product_id == gold
+
+        router.open_page("dashboard")
+        QtTest.QTest.qWait(20)
+        assert tickets.model().rowCount() == 1
+        tickets.doubleClicked.emit(find_ticket(france))
+        assert router.current_key == "watchlist"
+        editor = watchlist.paper_ticket_preparation.draft
+        assert editor.scanner_signal is not None and editor.scanner_signal.product_epic == france
+        assert editor.quantity.value() == 50.0
+        assert not editor.execute_button.isEnabled()
+        assert len(confirmations) == 2
+        assert len(controller.session.orders()) == 1
+
+        router.open_page("dashboard")
+        router.set_market_context("DEMO", "DIFFERENT-TEST-ACCOUNT")
+        assert tickets.model().rowCount() == 0
     finally:
         window.close()
         app.processEvents()

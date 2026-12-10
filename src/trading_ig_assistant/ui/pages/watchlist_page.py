@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from math import ceil
 
@@ -13,7 +13,10 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.macro import MacroVM
-from trading_ig_assistant.app.projections.paper_ticket import build_paper_ticket_preparation
+from trading_ig_assistant.app.projections.paper_ticket import (
+    PaperTicketPreparationVM,
+    build_paper_ticket_preparation,
+)
 from trading_ig_assistant.app.projections.scanner import (
     ScannerIndicatorVM,
     ScannerMarketRowVM,
@@ -50,6 +53,7 @@ from trading_ig_assistant.domain.products import (
     ProductType,
     TradableProduct,
 )
+from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.candle_aggregation_service import chart_update_ohlc
 from trading_ig_assistant.services.indicator_service import (
     atr_series,
@@ -65,14 +69,25 @@ from trading_ig_assistant.ui.chart_view import (
     ChartView,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
 from trading_ig_assistant.ui.pages.paper_ticket_preparation import (
     PaperTicketPreparationWidget,
 )
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
 
+@dataclass
+class _PreparedScannerTicket:
+    origin: ScannerSignalVM
+    binding: IGProductMarketBinding
+    instrument: str
+    preparation: PaperTicketPreparationWidget
+    hold_until_utc: datetime | None = None
+
+
 class WatchlistPage(QtWidgets.QWidget):
     paper_submission_requested = QtCore.pyqtSignal(object)
+    scanner_ticket_statuses_changed = QtCore.pyqtSignal(object)
     macro_open_requested = QtCore.pyqtSignal()
     product_remove_requested = QtCore.pyqtSignal(str)
 
@@ -91,12 +106,13 @@ class WatchlistPage(QtWidgets.QWidget):
         self._scanner_feed = ("disconnected", "disconnected")
         self._now = now_provider or (lambda: datetime.now(UTC))
         self._market_sentiments: tuple[MarketSentiment, ...] = ()
-        self._scanner_ticket_origin: ScannerSignalVM | None = None
-        self._scanner_hold_until: datetime | None = None
+        self._scanner_tickets: dict[str, _PreparedScannerTicket] = {}
+        self._scanner_ticket_statuses: tuple[ScannerTicketStatus, ...] = ()
+        self._paper_preview_exposures: tuple[ExposureState, ...] = ()
         self._scanner_review_paused = False
         self._scanner_review_timer = QtCore.QTimer(self)
         self._scanner_review_timer.setSingleShot(True)
-        self._scanner_review_timer.timeout.connect(self._refresh_scanner_draft)
+        self._scanner_review_timer.timeout.connect(self._refresh_scanner_tickets)
         self._macro_snapshot: MacroVM | None = None
         self._selected_epic: str | None = None
         self._selected_product: ProductRowVM | None = None
@@ -283,6 +299,7 @@ class WatchlistPage(QtWidgets.QWidget):
         self._managed_watchlist = True
         selected = self._selected_epic
         self._tracked_products = {product.epic: product for product in products}
+        self._queue_scanner_review()
         new_epics = tuple(product.epic for product in products)
         current_epics = tuple(
             str(self.market_list.item(index).data(QtCore.Qt.UserRole))
@@ -327,11 +344,15 @@ class WatchlistPage(QtWidgets.QWidget):
                 return
 
     def set_environment(self, environment: str) -> None:
+        normalized = environment.strip().upper() or "INCONNU"
+        if self._environment != normalized:
+            self._clear_scanner_tickets()
         self._chart_flush_timer.stop()
         self._pending_chart_update = None
         self._chart_updates.clear()
         self._analysis_signature = None
-        self._environment = environment.strip().upper() or "INCONNU"
+        self._environment = normalized
+        self._set_preparation_scope(self._default_preparation)
         if self._selected_epic is not None:
             self.chart.set_data_context(self._environment, self._selected_epic)
         self._render_selected_history()
@@ -342,11 +363,14 @@ class WatchlistPage(QtWidgets.QWidget):
         """Attach the exact non-secret IG context used by price evidence."""
 
         account_ref = opaque_ig_account_ref(account_id)
-        if self._environment != environment.strip().upper() or self._account_ref != account_ref:
-            self.paper_ticket_preparation.close_scanner_draft()
+        if self._account_ref != account_ref:
+            self._clear_scanner_tickets()
         self.set_environment(environment)
         self._account_ref = account_ref
-        self.paper_ticket_preparation.draft.set_expected_price_scope(
+        self._set_preparation_scope(self._default_preparation)
+
+    def _set_preparation_scope(self, preparation: PaperTicketPreparationWidget) -> None:
+        preparation.draft.set_expected_price_scope(
             self._environment if self._environment in {"DEMO", "LIVE"} else None,
             self._account_ref,
         )
@@ -357,6 +381,7 @@ class WatchlistPage(QtWidgets.QWidget):
         product: ProductRowVM,
         binding: IGProductMarketBinding | None,
     ) -> None:
+        self._show_paper_preparation(product.epic)
         self._selected_product = product
         self._selected_product_binding = binding
         self._refresh_paper_ticket()
@@ -472,7 +497,10 @@ class WatchlistPage(QtWidgets.QWidget):
         self.remove_product_button.setText(
             self._language.text("watchlist.remove_product")
         )
-        self.paper_ticket_preparation.retranslate_ui()
+        self._default_preparation.retranslate_ui()
+        for ticket in self._scanner_tickets.values():
+            ticket.preparation.retranslate_ui()
+        self._queue_scanner_review()
         self._refresh_analysis_panels()
 
     def _on_market_selected(self, current: object, _previous: object) -> None:
@@ -505,16 +533,16 @@ class WatchlistPage(QtWidgets.QWidget):
         self._apply_selected_signal_overlay()
 
     def _select_epic(self, epic: str) -> None:
-        if self._selected_epic != epic:
-            self.paper_ticket_preparation.close_scanner_draft()
+        self._show_paper_preparation(epic)
         self._chart_flush_timer.stop()
         self._pending_chart_update = None
         self._selected_epic = epic
         self._analysis_signature = None
         product = self._tracked_products.get(epic) if self._managed_watchlist else None
-        if product is not None:
+        if self._managed_watchlist:
             self._selected_product = product
             self._selected_product_binding = self._product_market_bindings.get(epic)
+        if product is not None:
             self.chart.set_data_context(self._environment, product.epic)
             self.chart.set_selected_product(_tradable_product_from_row(product))
             self._render_selected_history()
@@ -639,7 +667,7 @@ class WatchlistPage(QtWidgets.QWidget):
         return next((row for row in self._snapshot.rows if row.reference_epic == epic), None)
 
     def _clear_selection(self) -> None:
-        self.paper_ticket_preparation.close_scanner_draft()
+        self._show_paper_preparation(None)
         self._chart_flush_timer.stop()
         self._pending_chart_update = None
         self._selected_epic = None
@@ -656,21 +684,23 @@ class WatchlistPage(QtWidgets.QWidget):
         if product is None:
             return
         self.paper_ticket_preparation.set_snapshot(
-            build_paper_ticket_preparation(
-                product=product,
-                binding=self._selected_product_binding,
-                evaluated_at_utc=self._now(),
-                environment=self._environment,
-                account_ref=self._account_ref,
-            )
+            self._prepare_product(product, self._selected_product_binding, self._now())
         )
         self._queue_scanner_review()
+
+    def _prepare_product(
+        self, product: ProductRowVM, binding: IGProductMarketBinding | None, now: datetime
+    ) -> PaperTicketPreparationVM:
+        return build_paper_ticket_preparation(
+            product=product, binding=binding, evaluated_at_utc=now,
+            environment=self._environment, account_ref=self._account_ref,
+        )
 
     def set_scanner_status(
         self, *, generation_id: int | None, rest_status: str, stream_status: str
     ) -> None:
         if self._scanner_generation != generation_id:
-            self.paper_ticket_preparation.close_scanner_draft()
+            self._clear_scanner_tickets()
         self._scanner_generation = generation_id
         self._scanner_feed = (rest_status, stream_status)
         self._queue_scanner_review()
@@ -680,13 +710,11 @@ class WatchlistPage(QtWidgets.QWidget):
             self._market_sentiments = sentiments
             self._queue_scanner_review()
 
-    def _current_scanner_observation(self, now: datetime) -> ScannerObservationRow | None:
+    def _current_scanner_observation(
+        self, binding: IGProductMarketBinding, now: datetime
+    ) -> ScannerObservationRow | None:
         snapshot = self._snapshot
-        binding = self._selected_product_binding
-        if (
-            snapshot is None or binding is None
-            or snapshot.generation_id != self._scanner_generation
-        ):
+        if snapshot is None or snapshot.generation_id != self._scanner_generation:
             return None
         row = next(
             (item for item in snapshot.rows if item.reference_epic == binding.reference_epic),
@@ -698,12 +726,14 @@ class WatchlistPage(QtWidgets.QWidget):
         (observation,) = project_scanner_observations(
             replace(snapshot, rows=(row,)), now_utc=now,
             rest_status=rest_status, stream_status=stream_status,
-            sentiments=self._market_sentiments,
         )
         return observation
 
     def _current_scanner_candidate(self) -> ScannerSignalVM | None:
-        observation = self._current_scanner_observation(self._now())
+        binding = self._selected_product_binding
+        if binding is None:
+            return None
+        observation = self._current_scanner_observation(binding, self._now())
         if observation is None:
             return None
         signal = observation.signal
@@ -715,11 +745,10 @@ class WatchlistPage(QtWidgets.QWidget):
             return None
         return signal
 
-    def _review_scanner_ticket(self, now: datetime) -> ScannerTicketReview | None:
-        signal = self._scanner_ticket_origin
-        binding = self._selected_product_binding
-        if signal is None or binding is None or binding.product_epic != signal.product_epic:
-            return None
+    def _review_scanner_ticket(
+        self, ticket: _PreparedScannerTicket, now: datetime
+    ) -> ScannerTicketReview:
+        binding = ticket.binding
         market = binding.canonical_underlying_id
         assessment = next(
             (item for item in self._market_sentiments
@@ -727,34 +756,45 @@ class WatchlistPage(QtWidgets.QWidget):
             None,
         )
         review = review_scanner_ticket(
-            signal, self._current_scanner_observation(now), market=market,
-            assessment=assessment, hold_until_utc=self._scanner_hold_until, now_utc=now,
+            ticket.origin, self._current_scanner_observation(binding, now), market=market,
+            assessment=assessment, hold_until_utc=ticket.hold_until_utc, now_utc=now,
         )
-        self._scanner_hold_until = review.hold_until_utc
+        ticket.hold_until_utc = review.hold_until_utc
         return review
 
-    def _scanner_review_signal(self) -> ScannerSignalVM | None:
-        review = self._review_scanner_ticket(self._now())
-        return review.signal if review else None
+    def _scanner_review_signal(self, ticket: _PreparedScannerTicket) -> ScannerSignalVM | None:
+        if self._scanner_tickets.get(ticket.origin.product_epic) is not ticket:
+            return None
+        return self._review_scanner_ticket(ticket, self._now()).signal
 
-    def _scanner_review_blocker(self) -> str | None:
-        review = self._review_scanner_ticket(self._now())
-        if review is None or review.signal is None:
+    def _scanner_review_blocker(self, ticket: _PreparedScannerTicket) -> str | None:
+        epic = ticket.origin.product_epic
+        if self._scanner_tickets.get(epic) is not ticket:
+            return self._language.text("watchlist.scanner_proposal.unavailable")
+        now = self._now()
+        review = self._review_scanner_ticket(ticket, now)
+        if review.signal is None:
             return self._scanner_review_message(review)
-        product = self._selected_product
+        product = self._scanner_ticket_product(epic)
+        if product is None:
+            return self._language.text("watchlist.scanner_proposal.quote")
         if review.hold_until_utc is not None and (
-            product is None or product.provenance.received_at_utc is None
+            product.provenance.received_at_utc is None
             or product.provenance.received_at_utc < review.hold_until_utc
         ):
             return self._language.text("watchlist.scanner_proposal.post_announcement_quote")
-        return None
+        preparation = self._prepare_product(product, ticket.binding, now)
+        return " · ".join(
+            self._language.text(f"paper.ticket.reason.{reason}")
+            for reason in preparation.reason_codes
+        ) or None
 
-    def _scanner_review_message(self, review: ScannerTicketReview | None) -> str:
-        code = review.reason_code if review is not None else "SCANNER_FRESH_SIGNAL_REQUIRED"
-        until = review.hold_until_utc if review is not None else None
+    def _scanner_review_message(self, review: ScannerTicketReview) -> str:
+        code = review.reason_code
+        until = review.hold_until_utc
         tr = self._language.text
         if code == "CALENDAR_HOLD" and until is not None:
-            event = review.calendar_event if review is not None else None
+            event = review.calendar_event
             key = (
                 "watchlist.scanner_proposal.event_hold" if event is not None
                 else "watchlist.scanner_proposal.calendar_hold"
@@ -769,36 +809,155 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def _queue_scanner_review(self) -> None:
         timer = self._scanner_review_timer
-        if self._scanner_ticket_origin is not None and not self._scanner_review_paused and (
+        if self._scanner_tickets and not self._scanner_review_paused and (
             not timer.isActive() or timer.interval() != 0
         ):
             timer.start(0)
 
-    def _refresh_scanner_draft(self) -> None:
+    @property
+    def scanner_ticket_statuses(self) -> tuple[ScannerTicketStatus, ...]:
+        return self._scanner_ticket_statuses
+
+    def _publish_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
+        if rows != self._scanner_ticket_statuses:
+            self._scanner_ticket_statuses = rows
+            self.scanner_ticket_statuses_changed.emit(rows)
+
+    def _scanner_ticket_product(self, epic: str) -> ProductRowVM | None:
+        if self._managed_watchlist:
+            return self._tracked_products.get(epic)
+        selected = self._selected_product
+        return selected if selected is not None and selected.epic == epic else None
+
+    def _refresh_scanner_tickets(self) -> None:
         if self._scanner_review_paused:
             return
         now = self._now()
-        review = self._review_scanner_ticket(now)
-        if review is None:
-            return
-        self.paper_ticket_preparation.refresh_scanner_draft(
-            review.signal,
-            message=self._scanner_review_message(review) if review.signal is None else None,
-        )
-        deadline = review.reevaluate_at_utc
-        if deadline is not None and deadline > now and self._scanner_ticket_origin is not None:
+        rows = []
+        deadlines = []
+        for epic, ticket in self._scanner_tickets.items():
+            review = self._review_scanner_ticket(ticket, now)
+            preparation = ticket.preparation
+            product = self._scanner_ticket_product(epic)
+            if product is None:
+                preparation.clear_scanner_quote()
+            else:
+                snapshot = self._prepare_product(product, ticket.binding, now)
+                preparation.set_snapshot(snapshot)
+                if snapshot.price_evidence is not None:
+                    # The exact cutoff is inclusive in PriceEvidence.is_usable_at.
+                    deadlines.append(
+                        snapshot.price_evidence.fresh_until_utc + timedelta(milliseconds=1)
+                    )
+            preparation.refresh_scanner_draft(review.signal)
+            feedback = preparation.draft.scanner_feedback
+            signal = preparation.draft.scanner_signal
+            if feedback is not None and signal is not None:
+                reason = " · ".join(
+                    self._language.text(f"monitor.reason.{code}") for code in feedback.reason_codes
+                ) or feedback.reason
+                holding = review.reason_code == "CALENDAR_HOLD"
+                if holding:
+                    reason = (
+                        review.calendar_event.title if review.calendar_event is not None
+                        else self._language.text("monitor.tickets.calendar_hold")
+                    )
+                rows.append(ScannerTicketStatus(
+                    epic=epic, instrument=ticket.instrument, side=signal.side,
+                    state=feedback.state, reason=reason,
+                    hold_until_utc=review.hold_until_utc if holding else None,
+                    valid_until_utc=signal.valid_until_utc if feedback.state == "ready" else None,
+                    reevaluated=signal.signal_id != ticket.origin.signal_id,
+                ))
+            if review.reevaluate_at_utc is not None:
+                deadlines.append(review.reevaluate_at_utc)
+        self._publish_scanner_tickets(tuple(rows))
+        deadline = min((value for value in deadlines if value > now), default=None)
+        if deadline is not None:
             delay_ms = ceil((deadline - now).total_seconds() * 1000)
             self._scanner_review_timer.start(min(delay_ms, 2_147_483_647))
 
-    def _discard_scanner_review(self) -> None:
-        self._scanner_ticket_origin = None
-        self._scanner_hold_until = None
+    def _clear_scanner_tickets(self) -> None:
+        for ticket in tuple(self._scanner_tickets.values()):
+            ticket.preparation.close_scanner_draft()
+        self._default_preparation.close_scanner_draft()
         self._scanner_review_timer.stop()
+        self._publish_scanner_tickets(())
+
+    def _on_scanner_draft_closed(self, preparation: PaperTicketPreparationWidget) -> None:
+        epic = next((
+            epic for epic, ticket in self._scanner_tickets.items()
+            if ticket.preparation is preparation
+        ), None)
+        if epic is not None:
+            self._remove_scanner_ticket(epic)
+
+    def _remove_scanner_ticket(self, epic: str) -> None:
+        ticket = self._scanner_tickets.pop(epic)
+        preparation = ticket.preparation
+        if preparation is self.paper_ticket_preparation:
+            old_default = self._default_preparation
+            self._default_preparation = preparation
+            preparation = old_default
+        self._paper_ticket_stack.removeWidget(preparation)
+        preparation.deleteLater()
+        self._publish_scanner_tickets(tuple(
+            row for row in self.scanner_ticket_statuses if row.epic != epic
+        ))
+        self._queue_scanner_review()
+
+    @property
+    def paper_ticket_preparation(self) -> PaperTicketPreparationWidget:
+        return self._paper_ticket_stack.currentWidget()
+
+    def _new_paper_preparation(self) -> PaperTicketPreparationWidget:
+        preparation = PaperTicketPreparationWidget(self._language, now_provider=lambda: self._now())
+        self._set_preparation_scope(preparation)
+        preparation.draft.set_open_exposures(self._paper_preview_exposures)
+        preparation.draft.scanner_inputs_changed.connect(self._queue_scanner_review)
+        preparation.paper_submission_requested.connect(
+            lambda value: self._relay_paper_submission(preparation, value)
+        )
+        preparation.scanner_draft_closed.connect(lambda: self._on_scanner_draft_closed(preparation))
+        self._paper_ticket_stack.addWidget(preparation)
+        return preparation
+
+    def _show_paper_preparation(self, epic: str | None) -> None:
+        ticket = self._scanner_tickets.get(epic) if epic is not None else None
+        self._paper_ticket_stack.setCurrentWidget(
+            ticket.preparation if ticket is not None else self._default_preparation
+        )
+
+    def set_paper_preview_exposures(self, exposures: tuple[ExposureState, ...]) -> None:
+        self._paper_preview_exposures = exposures
+        self._default_preparation.draft.set_open_exposures(exposures)
+        for ticket in self._scanner_tickets.values():
+            ticket.preparation.draft.set_open_exposures(exposures)
+        self._queue_scanner_review()
+
+    def close_scanner_ticket(self, epic: str) -> None:
+        if (ticket := self._scanner_tickets.get(epic)) is not None:
+            ticket.preparation.close_scanner_draft()
+
+    def open_scanner_ticket(self, epic: str) -> bool:
+        if epic not in self._scanner_tickets:
+            return False
+        self.select_reference_epic(epic)
+        if self._selected_epic != epic:
+            self._select_epic(epic)
+        self._show_paper_preparation(epic)
+        self.tabs.setCurrentWidget(self.trade_plan_panel)
+        self._queue_scanner_review()
+        return True
 
     def _adopt_scanner_signal(self, row: int, _column: int) -> None:
         candidate = self._current_scanner_candidate()
+        product = self._selected_product
+        binding = self._selected_product_binding
         if (
-            candidate is None or not 0 <= row < len(self._current_signal_rows)
+            candidate is None or product is None or binding is None
+            or product.epic != candidate.product_epic or binding.product_epic != product.epic
+            or not 0 <= row < len(self._current_signal_rows)
             or candidate != self._current_signal_rows[row]
         ):
             self.technical_detail.appendPlainText(
@@ -806,32 +965,47 @@ class WatchlistPage(QtWidgets.QWidget):
             )
             return
         self._refresh_paper_ticket()
-        origin = self._scanner_ticket_origin
-        if origin is not None and (
-            origin.product_epic == candidate.product_epic
-            and origin.strategy_id == candidate.strategy_id
-            and origin.side == candidate.side
+        previous = self._scanner_tickets.get(product.epic)
+        if previous is not None and (
+            previous.origin == candidate
+            or (
+                previous.hold_until_utc is not None
+                and previous.origin.strategy_id == candidate.strategy_id
+                and previous.origin.side == candidate.side
+            )
         ):
-            self.tabs.setCurrentWidget(self.trade_plan_panel)
-            self._queue_scanner_review()
+            self.open_scanner_ticket(product.epic)
             return
-        self._scanner_ticket_origin = candidate
-        self._scanner_hold_until = None
-        if self.paper_ticket_preparation.open_scanner_draft(
-            candidate, self._scanner_review_signal, context_blocker=self._scanner_review_blocker,
+        prep = self.paper_ticket_preparation
+        ticket = _PreparedScannerTicket(
+            candidate, binding, product.name, prep,
+            hold_until_utc=previous.hold_until_utc if previous is not None else None,
+        )
+        self._scanner_tickets[product.epic] = ticket
+        if prep.open_scanner_draft(
+            candidate, lambda: self._scanner_review_signal(ticket),
+            context_blocker=lambda: self._scanner_review_blocker(ticket),
         ):
+            if prep is self._default_preparation:
+                self._default_preparation = self._new_paper_preparation()
             self.tabs.setCurrentWidget(self.trade_plan_panel)
             self._queue_scanner_review()
         else:
-            self._discard_scanner_review()
+            if previous is None:
+                self._scanner_tickets.pop(product.epic)
+            else:
+                self._scanner_tickets[product.epic] = previous
             self.technical_detail.appendPlainText(
                 self._language.text("watchlist.scanner_proposal.quote")
             )
 
     def confirms_scanner_origin(self, submission: PaperTicketSubmission) -> bool:
-        signal = self._scanner_review_signal()
         evidence = submission.price_evidence
         intent = submission.ticket.intent
+        ticket = self._scanner_tickets.get(intent.product_id)
+        if ticket is None or ticket.preparation is not self.paper_ticket_preparation:
+            return False
+        signal = self._scanner_review_signal(ticket)
         return (
             signal is not None and signal.signal_id == intent.signal_id
             and signal.strategy_id == submission.scanner_strategy_id
@@ -846,12 +1020,16 @@ class WatchlistPage(QtWidgets.QWidget):
             and evidence.identity.environment.upper() == self._environment
             and evidence.identity.account_ref == self._account_ref
             and (
-                self._scanner_hold_until is None
-                or evidence.received_at_utc >= self._scanner_hold_until
+                ticket.hold_until_utc is None
+                or evidence.received_at_utc >= ticket.hold_until_utc
             )
         )
 
-    def _relay_paper_submission(self, value: object) -> None:
+    def _relay_paper_submission(
+        self, preparation: PaperTicketPreparationWidget, value: object
+    ) -> None:
+        if preparation is not self.paper_ticket_preparation or self._scanner_review_paused:
+            return
         self._scanner_review_paused = True
         try:
             self.paper_submission_requested.emit(value)
@@ -967,12 +1145,9 @@ class WatchlistPage(QtWidgets.QWidget):
         scenario_row.addWidget(self.short_plan_group)
         scenario_row.addWidget(self.no_trade_group)
         layout.addLayout(scenario_row)
-        self.paper_ticket_preparation = PaperTicketPreparationWidget(self._language)
-        self.paper_ticket_preparation.paper_submission_requested.connect(
-            self._relay_paper_submission
-        )
-        self.paper_ticket_preparation.scanner_draft_closed.connect(self._discard_scanner_review)
-        layout.addWidget(self.paper_ticket_preparation, stretch=1)
+        self._paper_ticket_stack = QtWidgets.QStackedWidget()
+        self._default_preparation = self._new_paper_preparation()
+        layout.addWidget(self._paper_ticket_stack, stretch=1)
         return panel
 
     @staticmethod
@@ -1694,12 +1869,16 @@ class WatchlistPage(QtWidgets.QWidget):
         )
 
     def show_paper_submission_result(self, record: object) -> None:
-        self.paper_ticket_preparation.show_submission_result(record)
         if (
             isinstance(record, PaperOrderRecord)
             and record.submission.scanner_strategy_id is not None
         ):
-            self._discard_scanner_review()
+            epic = record.submission.ticket.intent.product_id
+            if (ticket := self._scanner_tickets.get(epic)) is not None:
+                ticket.preparation.show_submission_result(record)
+                self._remove_scanner_ticket(epic)
+            return
+        self.paper_ticket_preparation.show_submission_result(record)
 
     def show_paper_submission_cancelled(self) -> None:
         self.paper_ticket_preparation.show_submission_cancelled()

@@ -116,7 +116,8 @@ QPushButton:disabled {
     color: @SEMANTIC_UNKNOWN@;
 }
 
-QToolButton#RawSourcesToggle {
+QToolButton#RawSourcesToggle,
+QToolButton#openScannerTicket {
     background: @SURFACE_1@;
     color: @TEXT_PRIMARY@;
     border: 1px solid @BORDER_DEFAULT@;
@@ -125,7 +126,9 @@ QToolButton#RawSourcesToggle {
 }
 
 QToolButton#RawSourcesToggle:hover,
-QToolButton#RawSourcesToggle:checked {
+QToolButton#RawSourcesToggle:checked,
+QToolButton#openScannerTicket:hover,
+QToolButton#openScannerTicket:focus {
     background: @SURFACE_HOVER@;
     border-color: @ACCENT_BLUE@;
 }

@@ -1,0 +1,24 @@
+schema_version: 1
+task_id: "2026-12-10_dashboard-tickets"
+status: verified
+objective: "Suivre les tickets Scanner de simulation et leurs motifs au tableau de bord."
+scope:
+  allowed: ["interface Qt", "brouillons de la session locale", "tests hors ligne"]
+  excluded: ["ordres IG", "stockage persistant", "ouverture automatisée"]
+requirements: ["SR Method 4.1", "produit exact", "motif et échéance", "confirmation manuelle"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/ui/models/scanner_ticket_status.py"
+  - "src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+  - "src/trading_ig_assistant/ui/pages/watchlist_page.py"
+  - "src/trading_ig_assistant/ui/shell/page_router.py"
+  - "src/trading_ig_assistant/ui/ticket_view.py"
+  - "src/trading_ig_assistant/ui/i18n/catalogs.py"
+  - "src/trading_ig_assistant/ui/theme/tradingig_dark.qss"
+verification:
+  status: pass
+  checks: ["deux contrats", "réévaluation Fed", "cotation périmée", "confirmation locale", "Windows Qt", "régression"]
+next_action: "Observer la qualité des motifs au cours d’une séance suivie."
+stop_reason: null

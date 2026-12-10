@@ -26,6 +26,7 @@ from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
 from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
 from trading_ig_assistant.ui.pages.history_page import HistoryPage
@@ -124,6 +125,11 @@ class PageRouter(QtCore.QObject):
                 if self._scanner_snapshot is not None:
                     dashboard.set_scanner_snapshot(self._scanner_snapshot)
                 dashboard.set_market_sentiments(self._market_sentiments)
+                monitoring = dashboard.simulation_monitoring
+                monitoring.scanner_ticket_requested.connect(self._open_scanner_ticket)
+                watchlist = self._pages.get("watchlist")
+                if isinstance(watchlist, WatchlistPage):
+                    monitoring.set_scanner_tickets(watchlist.scanner_ticket_statuses)
                 if self._manual_demo_controller is not None:
                     self._manual_demo_controller.publish_current()
                 page = dashboard
@@ -161,10 +167,9 @@ class PageRouter(QtCore.QObject):
                     stream_status=stream_status,
                 )
                 watchlist.set_market_sentiments(self._market_sentiments)
-                watchlist.paper_ticket_preparation.draft.set_open_exposures(
-                    self._paper_preview_exposures
-                )
+                watchlist.set_paper_preview_exposures(self._paper_preview_exposures)
                 watchlist.paper_submission_requested.connect(self.paper_submission_requested)
+                watchlist.scanner_ticket_statuses_changed.connect(self._update_scanner_tickets)
                 watchlist.macro_open_requested.connect(lambda: self.open_page("macro"))
                 watchlist.product_remove_requested.connect(
                     self._remove_followed_product
@@ -262,6 +267,7 @@ class PageRouter(QtCore.QObject):
             watchlist.set_tracked_products(self._resolved_followed_products())
 
     def set_followed_product_epics(self, epics: object) -> None:
+        previous = self._followed_product_epics
         self._followed_product_epics = tuple(
             dict.fromkeys(
                 text
@@ -271,6 +277,8 @@ class PageRouter(QtCore.QObject):
         )
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
+            for epic in set(previous).difference(self._followed_product_epics):
+                page.close_scanner_ticket(epic)
             page.set_tracked_products(self._resolved_followed_products())
 
     def set_market_data_status(
@@ -329,7 +337,19 @@ class PageRouter(QtCore.QObject):
         self._paper_preview_exposures = exposures
         watchlist = self._pages.get("watchlist")
         if isinstance(watchlist, WatchlistPage):
-            watchlist.paper_ticket_preparation.draft.set_open_exposures(exposures)
+            watchlist.set_paper_preview_exposures(exposures)
+
+    @QtCore.pyqtSlot(object)
+    def _update_scanner_tickets(self, rows: tuple[ScannerTicketStatus, ...]) -> None:
+        dashboard = self._pages.get("dashboard")
+        if isinstance(dashboard, DashboardPage):
+            dashboard.simulation_monitoring.set_scanner_tickets(rows)
+
+    @QtCore.pyqtSlot(str)
+    def _open_scanner_ticket(self, epic: str) -> None:
+        watchlist = self._pages.get("watchlist")
+        if isinstance(watchlist, WatchlistPage) and watchlist.open_scanner_ticket(epic):
+            self.open_page("watchlist")
 
     @QtCore.pyqtSlot(object)
     def set_market_watch_snapshot(self, snapshot: object) -> None:
@@ -551,6 +571,7 @@ class PageRouter(QtCore.QObject):
         )
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
+            page.close_scanner_ticket(normalized)
             page.set_tracked_products(self._resolved_followed_products())
         self.followed_product_epics_changed.emit(self._followed_product_epics)
 
