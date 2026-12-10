@@ -54,6 +54,11 @@ docs/prd/                              # PRD produit et addendum GUI V2
   journal rattache les décisions et les faits de risque au signal attesté.
 - `domain/proposal_risk_audit.py`, `utils/money.py` : preuves numériques de
   la décision et présentation des montants à deux décimales.
+- `domain/proposal_scanner_audit.py`, `domain/proposal_close_audit.py` :
+  provenance versionnée des étapes du ticket avant soumission et des
+  faits de clôture locale. Le contrôleur Paper l’écrit dans le journal
+  existant et `services/research_projection_service.py` la rattache au
+  signal et à la position de la proposition exacte.
 - `app/projections/paper_history*.py` : journal Paper append-only expurgé pour l'UI, sans payload interne ni mélange Paper/broker.
 - `app/projections/paper_ticket.py` : contrôle préalable strict d'un produit catalogue exact avant préparation Paper; binding configuré, cotation live fraîche, métadonnées produit et devise attestée sont obligatoires, sans inférence par libellé.
 - `app/projections/macro*.py`, `app/qt_macro_context_controller.py` : collecte RSS Fed/BCE uniquement sur action explicite; appel OpenAI consultatif distinct, borné, lancé seulement après aperçu et consentement à usage unique, sans exécution automatique.

@@ -28,6 +28,8 @@ from trading_ig_assistant.app.projections.paper_history_projection import (
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.adapter_contracts import ExecutionStatus
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
+from trading_ig_assistant.domain.positions import PaperPosition, PaperPositionStatus
+from trading_ig_assistant.domain.proposal_close_audit import close_audit_provenance
 from trading_ig_assistant.domain.proposal_lifecycle import (
     SCANNER_PROPOSAL_ORIGIN,
     ProposalCorrelationType,
@@ -36,6 +38,7 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
     proposal_scope_ref,
 )
 from trading_ig_assistant.domain.proposal_risk_audit import risk_audit_provenance
+from trading_ig_assistant.domain.proposal_scanner_audit import scanner_review_audit_provenance
 from trading_ig_assistant.persistence.paper_session_codec import (
     decode_paper_session_state,
     encode_paper_session_state,
@@ -52,7 +55,6 @@ from trading_ig_assistant.persistence.sqlite_store import (
 )
 from trading_ig_assistant.services.paper_session import (
     PaperOrderRecord,
-    PaperPositionSnapshot,
     PaperSessionService,
     PaperTicketSubmission,
 )
@@ -212,18 +214,14 @@ class PaperSessionController(QtCore.QObject):
 
         if not isinstance(value, Quote) or not self._session.tracks_product(value.epic):
             return
-        positions_before = {
-            snapshot.position.position_id: snapshot
-            for snapshot in self._session.position_snapshots()
-        }
         results = self._session.process_market_quote(
             value,
             observed_at_utc=self._now_provider(),
         )
-        for result in results:
-            position = positions_before.get(result.broker_reference or "")
-            if position is not None and result.status is ExecutionStatus.CONFIRMED:
-                self._record_closed_position_lifecycle(position, result.broker_reference or "")
+        self._record_confirmed_closures({
+            result.broker_reference for result in results
+            if result.status is ExecutionStatus.CONFIRMED and result.broker_reference is not None
+        })
         if results:
             self._projection_timer.stop()
             self.publish_projection()
@@ -265,21 +263,13 @@ class PaperSessionController(QtCore.QObject):
     def confirm_close(self, position_id: str, confirmed: bool) -> None:
         if not confirmed:
             return
-        position = next(
-            (
-                snapshot
-                for snapshot in self._session.position_snapshots()
-                if snapshot.position.position_id == position_id
-            ),
-            None,
-        )
         try:
             result = self._session.close_position(position_id)
         except (KeyError, ValueError) as exc:
             self.error.emit(f"paper.close_failed|{exc}")
             return
-        if position is not None and result.status is ExecutionStatus.CONFIRMED:
-            self._record_closed_position_lifecycle(position, position_id)
+        if result.status is ExecutionStatus.CONFIRMED:
+            self._record_confirmed_closures({position_id})
         self.publish_projection()
         if result.status is ExecutionStatus.CONFIRMED:
             self.message.emit("paper.close_succeeded")
@@ -380,7 +370,10 @@ class PaperSessionController(QtCore.QObject):
                 strategy_id=strategy_id,
                 signal_id=intent.signal_id or intent.intent_id,
                 expires_at_utc=intent.expires_at_utc,
-                provenance=provenance,
+                provenance=(
+                    *provenance,
+                    *scanner_review_audit_provenance(record.submission.scanner_review_audit),
+                ),
             )
             lifecycle = self._proposal_lifecycle()
             lifecycle.ensure_detected(proposal)
@@ -483,12 +476,19 @@ class PaperSessionController(QtCore.QObject):
         finally:
             self.lifecycle_changed.emit()
 
-    def _record_closed_position_lifecycle(
-        self,
-        snapshot: PaperPositionSnapshot,
-        close_id: str,
-    ) -> None:
-        proposal_id = _proposal_id(snapshot.position.intent_id)
+    def _record_confirmed_closures(self, position_ids: set[str]) -> None:
+        if not position_ids:
+            return
+        for snapshot in self._session.position_snapshots():
+            position = snapshot.position
+            if (
+                position.position_id in position_ids
+                and position.status is PaperPositionStatus.CLOSED
+            ):
+                self._record_closed_position_lifecycle(position)
+
+    def _record_closed_position_lifecycle(self, position: PaperPosition) -> None:
+        proposal_id = _proposal_id(position.intent_id)
         provenance = (
             "qt-paper-session-controller:v1",
             "execution:local-simulation-only",
@@ -501,14 +501,14 @@ class PaperSessionController(QtCore.QObject):
                 occurred_at_utc=occurred_at,
                 to_state=ProposalState.CLOSED,
                 reason_codes=("LOCAL_SIMULATION_POSITION_CLOSED",),
-                provenance=provenance,
-                position_id=snapshot.position.position_id,
+                provenance=(*provenance, *close_audit_provenance(position)),
+                position_id=position.position_id,
             )
             lifecycle.correlate(
                 proposal_id,
                 occurred_at_utc=occurred_at,
                 entity_type=ProposalCorrelationType.CLOSE,
-                entity_id=close_id,
+                entity_id=position.position_id,
                 provenance=provenance,
             )
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:

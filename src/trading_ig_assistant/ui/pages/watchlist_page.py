@@ -54,6 +54,10 @@ from trading_ig_assistant.domain.products import (
     TradableProduct,
 )
 from trading_ig_assistant.domain.proposal_risk_audit import build_proposal_risk_audit
+from trading_ig_assistant.domain.proposal_scanner_audit import (
+    ScannerProposalReviewAudit,
+    ScannerProposalReviewStep,
+)
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.services.candle_aggregation_service import chart_update_ohlc
 from trading_ig_assistant.services.indicator_service import (
@@ -78,6 +82,12 @@ from trading_ig_assistant.ui.pages.paper_ticket_preparation import (
     PaperTicketPreparationWidget,
 )
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+
+_SCANNER_AUDIT_FALLBACK_REASONS = {
+    "waiting": ("SCANNER_PRICE_CHECK_REQUIRED",),
+    "blocked": ("TICKET_VALIDATION_BLOCKED",),
+    "ready": ("SCANNER_READY",),
+}
 
 
 @dataclass
@@ -1064,12 +1074,41 @@ class WatchlistPage(QtWidgets.QWidget):
     ) -> None:
         if preparation is not self.paper_ticket_preparation or self._scanner_review_paused:
             return
+        if isinstance(value, PaperTicketSubmission) and value.scanner_strategy_id is not None:
+            value = self._attach_scanner_review(value)
         self._scanner_review_paused = True
         try:
             self.paper_submission_requested.emit(value)
         finally:
             self._scanner_review_paused = False
             self._queue_scanner_review()
+
+    def _attach_scanner_review(self, value: PaperTicketSubmission) -> PaperTicketSubmission:
+        intent = value.ticket.intent
+        ticket = self._scanner_tickets.get(intent.product_id)
+        if ticket is None or intent.signal_id is None:
+            return value
+        draft = ticket.preparation.draft
+        if (
+            ticket.preparation is not self.paper_ticket_preparation
+            or draft.last_submission != value
+        ):
+            return value
+        self._record_scanner_status(ticket)
+        status = ticket.last_status
+        if status is None or status.state != "ready":
+            return value
+        steps = tuple(
+            ScannerProposalReviewStep(
+                at_utc=step.at_utc, state=step.state,
+                reason_codes=step.reason_codes or _SCANNER_AUDIT_FALLBACK_REASONS[step.state],
+                hold_until_utc=step.hold_until_utc, valid_until_utc=step.valid_until_utc,
+                reevaluated=step.reevaluated, risk_audit=step.risk_audit,
+            )
+            for step in status.transitions
+        )
+        audit = ScannerProposalReviewAudit(ticket.origin.signal_id, intent.signal_id, steps)
+        return replace(value, scanner_review_audit=audit)
 
     def _build_technical_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()

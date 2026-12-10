@@ -33,6 +33,7 @@ from trading_ig_assistant.domain.positions import (
     PaperPositionStatus,
     PaperQuote,
 )
+from trading_ig_assistant.domain.proposal_scanner_audit import ScannerProposalReviewAudit
 from trading_ig_assistant.domain.risk import (
     ExposureState,
     PortfolioRiskSnapshot,
@@ -65,6 +66,7 @@ class PaperTicketSubmission:
     assumptions: PaperFillAssumptions
     price_evidence: PriceEvidence | None = None
     scanner_strategy_id: str | None = None
+    scanner_review_audit: ScannerProposalReviewAudit | None = None
 
     def __post_init__(self) -> None:
         intent = self.ticket.intent
@@ -80,6 +82,11 @@ class PaperTicketSubmission:
             not self.scanner_strategy_id.strip() or not (intent.signal_id or "").strip()
         ):
             raise ValueError("Paper submission requires a strategy and signal for Scanner origin")
+        audit = self.scanner_review_audit
+        if audit is not None and (
+            self.scanner_strategy_id is None or audit.final_signal_id != intent.signal_id
+        ):
+            raise ValueError("Paper submission Scanner history must match the submitted signal")
 
 
 @dataclass(frozen=True)
@@ -167,7 +174,7 @@ class PaperSessionService:
             self._currencies[intent.product_id] = submission.quote.currency
             self._latest_quotes[intent.product_id] = submission.quote
             self._append_session_event(
-                submission.quote.observed_at_utc,
+                now,
                 "PAPER_PROPOSAL_SUBMITTED",
                 intent.intent_id,
                 intent.product_id,
@@ -204,7 +211,7 @@ class PaperSessionService:
             record = PaperOrderRecord(
                 submission=submission,
                 outcome=outcome,
-                submitted_at_utc=submission.quote.observed_at_utc,
+                submitted_at_utc=now,
             )
             self._orders[intent.intent_id] = record
             return record

@@ -15,6 +15,7 @@ from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
 from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
@@ -340,6 +341,13 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
     from trading_ig_assistant.app.qt_paper_session_controller import PaperSessionController
     from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
     from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+    from trading_ig_assistant.persistence.paper_session_codec import (
+        decode_paper_session_state,
+        encode_paper_session_state,
+    )
+    from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+    from trading_ig_assistant.services.research_read_model_service import ResearchReadModelService
+    from trading_ig_assistant.ui.pages.dashboard_page import DashboardPage
     from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
     from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
 
@@ -357,8 +365,10 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
     market = next(row for row in scanner.rows if row.underlying_id == GOLD)
     epic = market.reference_epic
     binding = IGProductMarketBinding(epic, GOLD, epic, provenance=("test:exact-binding",))
+    database_path = tmp_path / "scanner-paper.sqlite"
+    account_id = "GUI-V2-TEST-ACCOUNT"
     controller = PaperSessionController(
-        runtime=runtime, database_path=tmp_path / "scanner-paper.sqlite", now_provider=now,
+        runtime=runtime, database_path=database_path, now_provider=now,
     )
     window = MainWindowV2(
         config=AppConfig(product_market_bindings=(binding,)),
@@ -366,6 +376,11 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         paper_session_controller=controller,
     )
     router = window.router
+
+    def reopen_journal(account=account_id, environment="demo"):
+        return ResearchReadModelService(SQLiteStore(database_path)).dashboard(
+            environment=environment, account_id=account, generated_at_utc=now(),
+        )
 
     def catalogue():
         router.set_catalogue_snapshot(CatalogueVM(
@@ -396,7 +411,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         preparation = watchlist.paper_ticket_preparation
         draft = preparation.draft
         monkeypatch.setattr(draft, "_now_provider", now)
-        watchlist.set_market_context("DEMO", "GUI-V2-TEST-ACCOUNT")
+        watchlist.set_market_context("DEMO", account_id)
         catalogue()
         router.set_followed_product_epics((epic,))
         router.set_market_data_status(
@@ -458,10 +473,12 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         assert draft.fee_per_unit.value() == 0.15
         assert controller.session.position_snapshots() == ()
         assert not answers
+        assert reopen_journal().proposals == ()
 
         draft.execute_button.click()
         assert answers == [QtWidgets.QMessageBox.No]
         assert controller.session.position_snapshots() == ()
+        assert reopen_journal().proposals == ()
 
         def contrary_on_yes(*_args, **_kwargs):
             answers.append(QtWidgets.QMessageBox.Yes)
@@ -472,18 +489,79 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         draft.execute_button.click()
         assert answers[-1] == QtWidgets.QMessageBox.Yes
         assert controller.session.position_snapshots() == ()
+        assert reopen_journal().proposals == ()
 
         router.set_market_watch_snapshot(_fomc_watch(now(), conference))
         QtTest.QTest.qWait(20)
         assert draft.execute_button.isEnabled()
         assert controller.session.position_snapshots() == ()
-        monkeypatch.setattr(
-            QtWidgets.QMessageBox, "question", lambda *_args: QtWidgets.QMessageBox.Yes,
+        ready_decision = draft.last_decision
+        assert ready_decision is not None
+        ready_risk = ProposalRiskAudit(
+            currency="EUR",
+            budget=ready_decision.budget_reference,
+            estimated_loss=ready_decision.estimated_loss_reference,
+            exposure=ready_decision.exposure,
         )
+        assert ready_risk.estimated_loss == Decimal("3.225")
+        assert ready_risk.budget == Decimal("10")
+        requested_at = now()
+
+        def delayed_confirmation(*_args):
+            clock[0] += timedelta(milliseconds=500)
+            return QtWidgets.QMessageBox.Yes
+
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", delayed_confirmation)
         draft.execute_button.click()
         positions = controller.session.position_snapshots()
         assert len(positions) == 1
         assert positions[0].position.product_id == epic
+
+        reopened = reopen_journal()
+        (proposal,) = reopened.proposals
+        assert proposal.state == "executed"
+        assert proposal.created_at_utc == now() > requested_at
+        assert proposal.instrument_id == epic
+        assert proposal.scanner_origin and proposal.strategy_id == "breakout"
+        assert proposal.signal_id == "breakout:gold:after"
+        audit = proposal.scanner_review_audit
+        assert audit is not None
+        assert audit.initial_signal_id == "breakout:gold:before"
+        assert audit.final_signal_id == proposal.signal_id
+        first, final = audit.steps[0], audit.steps[-1]
+        assert first.at_utc == NOW and first.state == "waiting"
+        assert "CALENDAR_HOLD" in first.reason_codes
+        assert first.hold_until_utc == cutoff and first.risk_audit is None
+        assert final.at_utc == requested_at and final.state == "ready" and final.reevaluated
+        assert final.valid_until_utc == proposal.expires_at_utc
+        assert final.risk_audit == ready_risk
+        assert reopened.positions[0].position_id == positions[0].position.position_id
+        assert reopen_journal(account="GUI-V2-OTHER-ACCOUNT").proposals == ()
+        assert reopen_journal(environment="live").proposals == ()
+
+        checkpoint = encode_paper_session_state(controller.session.checkpoint_state())
+        (saved,) = decode_paper_session_state(checkpoint).orders
+        assert saved.submission.scanner_review_audit == audit
+        assert saved.submitted_at_utc == now() > saved.submission.quote.observed_at_utc
+        del checkpoint["orders"][0]["submission"]["scanner_review_audit"]
+        (legacy,) = decode_paper_session_state(checkpoint).orders
+        assert legacy.submission.scanner_review_audit is None
+
+        router.set_research_dashboard_snapshot(reopened)
+        router.open_page("dashboard")
+        dashboard = window.findChild(DashboardPage)
+        assert dashboard is not None
+        panel = dashboard.simulation_monitoring
+        dashboard.tabs.setCurrentWidget(panel)
+        model = panel.proposal_table.model()
+        assert model.rowCount() == 1
+        panel.proposal_table.setCurrentIndex(model.index(0, 0))
+        detail = panel.detail_text.toPlainText()
+        before_submission = detail.index("Évaluations avant soumission")
+        assert before_submission < detail.index("Cycle de la proposition")
+        assert detail.index(audit.initial_signal_id) < detail.index(audit.final_signal_id)
+        assert "En attente" in detail and "Prêt à confirmer" in detail
+        assert "3,22 EUR" in detail and "10,00 EUR" in detail
     finally:
         window.close()
         app.processEvents()

@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import monotonic
 
+import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
 
 from trading_ig_assistant.app.config import AppConfig
@@ -24,7 +25,12 @@ from trading_ig_assistant.domain.market_data import (
     QuoteIdentity,
     opaque_ig_account_ref,
 )
-from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuote
+from trading_ig_assistant.domain.positions import (
+    PaperExitReason,
+    PaperFillAssumptions,
+    PaperPositionStatus,
+    PaperQuote,
+)
 from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
 from trading_ig_assistant.domain.risk import (
     AccountRiskState,
@@ -362,6 +368,7 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
         assert refused.scanner_origin
         assert refused.strategy_id == "breakout"
         assert refused.signal_id == f"breakout:{refused.instrument_id}:{NOW.isoformat()}"
+        assert refused.scanner_review_audit is None
         assert all(not row.scanner_origin for row in proposals if row != refused)
         risk = next(
             row.risk_audit
@@ -404,7 +411,7 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
             for row in range(position_model.rowCount())
             if position_model.index(row, 0).data(QtCore.Qt.UserRole) == closed.position_id
         )
-        assert "-1.25 EUR" in {
+        assert "-1,25 EUR" in {
             position_model.index(closed_row, column).data()
             for column in range(position_model.columnCount())
         }
@@ -412,6 +419,7 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
         panel.position_table.selectRow(closed_row)
         assert panel.proposal_table.currentIndex().data(QtCore.Qt.UserRole) == closed.proposal_id
         detail = panel.detail_text.toPlainText()
+        assert "Clôture simulée" in detail and "Clôture manuelle" in detail
         chronology = [
             detail.index(code)
             for code in (
@@ -450,6 +458,85 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
     finally:
         window.close()
         app.processEvents()
+
+
+@pytest.mark.parametrize(
+    ("exit_reason", "bid", "stop", "net_pnl"),
+    (
+        (PaperExitReason.MANUAL, Decimal("8263.3"), Decimal("8259.2"), Decimal("-0.77")),
+        (PaperExitReason.STOP, Decimal("8260.0"), Decimal("8260.8"), Decimal("-2.10")),
+        (PaperExitReason.TARGET, Decimal("8276.5"), Decimal("8259.2"), Decimal("6.15")),
+    ),
+)
+def test_closed_simulation_facts_reopen_from_proposal_journal(
+    tmp_path, exit_reason, bid, stop, net_pnl,
+):
+    _application()
+    database_path = tmp_path / "paper-close.sqlite"
+    clock = [NOW]
+    account_id = "GUI-V2-CONTROLLER-ACCOUNT"
+
+    def now():
+        return clock[0]
+
+    def reopen_journal(account=account_id):
+        return ResearchReadModelService(SQLiteStore(database_path)).dashboard(
+            environment="demo", account_id=account, generated_at_utc=now(),
+        )
+
+    controller = PaperSessionController(
+        runtime=TradingRuntime(now_provider=now), database_path=database_path, now_provider=now,
+    )
+    submission = _paper_submission(now(), intent_id=f"durable-{exit_reason.value}")
+    controller.submit(submission)
+    (opened,) = controller.session.position_snapshots()
+    position_id = opened.position.position_id
+    (journal_open,) = reopen_journal().positions
+    assert journal_open.state == "executed" and journal_open.close_audit is None
+
+    if exit_reason is PaperExitReason.MANUAL:
+        execution = controller.session.close_position_partial(position_id, Decimal("0.2"))
+        assert execution.status is ExecutionStatus.CONFIRMED
+        assert controller.session.position_snapshots()[0].position.quantity == Decimal("0.3")
+    elif exit_reason is PaperExitReason.STOP:
+        controller.move_stop(position_id, str(stop))
+        assert controller.session.position_snapshots()[0].position.current_stop == stop
+
+    clock[0] += timedelta(seconds=1)
+    controller.process_market_quote(Quote(
+        epic=submission.ticket.intent.product_id,
+        bid=float(bid), offer=float(bid + Decimal("2.5")), market_state="TRADEABLE",
+    ))
+    if exit_reason is PaperExitReason.MANUAL:
+        controller.confirm_close(position_id, False)
+        (still_open,) = reopen_journal().positions
+        assert still_open.state == "executed" and still_open.close_audit is None
+        controller.confirm_close(position_id, True)
+
+    (snapshot,) = controller.session.position_snapshots()
+    assert snapshot.position.status is PaperPositionStatus.CLOSED
+    assert snapshot.position.exit_reason is exit_reason
+    assert snapshot.position.realized_pnl == net_pnl
+
+    reopened = reopen_journal()
+    (proposal,) = reopened.proposals
+    (closed,) = reopened.positions
+    assert proposal.state == "closed" and proposal.scanner_review_audit is None
+    assert closed.proposal_id == proposal.proposal_id
+    assert closed.position_id == position_id and closed.state == "closed"
+    (closing_decision,) = (row for row in reopened.decisions if row.decision == "closed")
+    assert closing_decision.position_id == position_id
+    assert closing_decision.occurred_at_utc == now()
+    assert closed.observed_at_utc == closing_decision.occurred_at_utc
+    audit = closed.close_audit
+    assert audit is not None
+    assert audit.position_id == position_id
+    assert audit.currency == "EUR" and audit.direction is OrderDirection.BUY
+    assert audit.quantity == Decimal("0.5")
+    assert audit.entry_price == Decimal("8264.2") and audit.close_price == bid
+    assert audit.stop == stop and audit.target == Decimal("8275.2")
+    assert audit.exit_reason is exit_reason and audit.net_pnl == net_pnl
+    assert reopen_journal(account="GUI-V2-OTHER-ACCOUNT").positions == ()
 
 
 def test_controller_rejects_a_submission_whose_quote_expired_before_confirmation(

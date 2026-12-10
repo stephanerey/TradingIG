@@ -25,6 +25,7 @@ class ScannerTicketTransition:
     valid_until_utc: datetime | None
     reevaluated: bool
     risk_audit: ProposalRiskAudit | None
+    reason_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ def record_scanner_ticket_transition(
         valid_until_utc=status.valid_until_utc,
         reevaluated=status.reevaluated,
         risk_audit=status.risk_audit,
+        reason_codes=reason_code if isinstance(reason_code, tuple) else (),
     )
     return replace(
         status, transitions=(*transitions, transition)[-_TRANSITION_LIMIT:], _transition_key=key

@@ -21,6 +21,7 @@ from trading_ig_assistant.domain.market_history import (
     MarketDataEvent,
     MarketDataIssueKind,
 )
+from trading_ig_assistant.domain.proposal_close_audit import read_proposal_close_audit
 from trading_ig_assistant.domain.proposal_lifecycle import (
     SCANNER_PROPOSAL_ORIGIN,
     ProposalCorrelationRecord,
@@ -30,6 +31,7 @@ from trading_ig_assistant.domain.proposal_lifecycle import (
     TradeProposalRecord,
 )
 from trading_ig_assistant.domain.proposal_risk_audit import read_proposal_risk_audit
+from trading_ig_assistant.domain.proposal_scanner_audit import read_scanner_review_audit
 from trading_ig_assistant.domain.research_experiment import (
     ResearchExperimentRecord,
     ResearchResultRecord,
@@ -132,6 +134,13 @@ def project_research_dashboard(
         if not history:
             continue
         latest = history[-1]
+        scanner_origin = SCANNER_PROPOSAL_ORIGIN in proposal.provenance
+        review = read_scanner_review_audit(proposal.provenance) if scanner_origin else None
+        if review is not None and (
+            review.final_signal_id != proposal.signal_id
+            or any(step.at_utc > proposal.created_at_utc for step in review.steps)
+        ):
+            review = None
         proposal_rows.append(
             ProposalWatchVM(
                 proposal_id=proposal.proposal_id,
@@ -143,7 +152,8 @@ def project_research_dashboard(
                 reason_codes=latest.reason_codes,
                 created_at_utc=proposal.created_at_utc,
                 signal_id=proposal.signal_id,
-                scanner_origin=SCANNER_PROPOSAL_ORIGIN in proposal.provenance,
+                scanner_origin=scanner_origin,
+                scanner_review_audit=review,
             )
         )
     for proposal_id, records in correlations.items():
@@ -163,6 +173,10 @@ def project_research_dashboard(
             if transition.to_state is ProposalState.EXECUTED
             and transition.order_id in order_intents
         }
+        closures = {
+            transition.position_id: transition
+            for transition in history if transition.to_state is ProposalState.CLOSED
+        }
         seen_position_ids: set[str] = set()
         for record in records:
             if (
@@ -171,14 +185,23 @@ def project_research_dashboard(
             ):
                 continue
             seen_position_ids.add(record.entity_id)
+            closure = closures.get(record.entity_id)
+            close_audit = (
+                read_proposal_close_audit(closure.provenance) if closure is not None else None
+            )
+            if close_audit is not None and close_audit.position_id != record.entity_id:
+                close_audit = None
             position_rows.append(
                 PositionReviewVM(
                     position_id=record.entity_id,
                     proposal_id=proposal_id,
                     instrument_id=proposal.instrument_id,
                     state=latest_state,
-                    observed_at_utc=record.occurred_at_utc,
+                    observed_at_utc=(
+                        closure.occurred_at_utc if closure is not None else record.occurred_at_utc
+                    ),
                     order_intent_id=executed_intents.get(record.entity_id),
+                    close_audit=close_audit,
                 )
             )
 

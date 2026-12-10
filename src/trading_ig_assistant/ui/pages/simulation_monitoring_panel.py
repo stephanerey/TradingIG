@@ -22,8 +22,13 @@ from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
 )
 from trading_ig_assistant.domain.journal import PnlStatus
+from trading_ig_assistant.domain.proposal_close_audit import ProposalCloseAudit
 from trading_ig_assistant.domain.proposal_lifecycle import ProposalState
 from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
+from trading_ig_assistant.domain.proposal_scanner_audit import (
+    ScannerProposalReviewAudit,
+    ScannerProposalReviewStep,
+)
 from trading_ig_assistant.domain.risk import RiskRejectionReason
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.scanner_ticket_status import (
@@ -41,6 +46,7 @@ _STATE_FILTERS = {
 }
 _STATES = frozenset(state.value for state in ProposalState)
 _REASONS = frozenset(reason.value for reason in RiskRejectionReason) | {
+    "reward_risk_below_minimum",
     "local_simulation_proposal_detected",
     "risk_inputs_attested",
     "risk_rejected",
@@ -90,6 +96,33 @@ _SCANNER_CONTEXT_REASONS = frozenset(
         "NEWS_NEUTRAL",
         "NEWS_CONFIRMS_TECHNICAL",
         "NEWS_OPPOSES_TECHNICAL",
+    }
+)
+_ARCHIVED_REVIEW_REASONS = {
+    "CALENDAR_HOLD": "monitor.tickets.calendar_hold",
+    "SCANNER_FRESH_SIGNAL_REQUIRED": "watchlist.scanner_proposal.scanner_fresh_signal_required",
+    "SCANNER_SIGNAL_CHANGED": "monitor.review.signal_changed",
+    "SCANNER_LEVELS_UNAVAILABLE": "watchlist.scanner_proposal.scanner_levels_unavailable",
+    "SCANNER_TICKET_UNAVAILABLE": "monitor.review.ticket_unavailable",
+    "CATALOGUE_QUOTE_UNAVAILABLE": "monitor.review.quote_unavailable",
+    "POST_ANNOUNCEMENT_QUOTE_REQUIRED": "watchlist.scanner_proposal.post_announcement_quote",
+    "TICKET_VALIDATION_BLOCKED": "monitor.review.validation_blocked",
+    "SCANNER_PRICE_CHECK_REQUIRED": "monitor.review.price_check_required",
+    "SCANNER_READY": "monitor.review.checks_passed",
+}
+_TICKET_QUOTE_REASONS = frozenset(
+    {
+        "BID_OFFER_INVALID",
+        "BID_OFFER_UNAVAILABLE",
+        "BROKER_DELAYED",
+        "EXACT_PRODUCT_BINDING_REQUIRED",
+        "IG_ACCOUNT_REQUIRED",
+        "IG_ENVIRONMENT_REQUIRED",
+        "LIVE_QUOTE_REQUIRED",
+        "LIVE_QUOTE_STALE",
+        "MARKET_NOT_CONFIRMED_TRADEABLE",
+        "PRODUCT_CURRENCY_UNAVAILABLE",
+        "PRODUCT_TYPE_UNKNOWN",
     }
 )
 
@@ -308,13 +341,13 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         details_layout = QtWidgets.QVBoxLayout(details)
         details_layout.setContentsMargins(0, 0, 0, 0)
         details_layout.addWidget(self._detail_heading)
-        details_layout.addWidget(self.detail_text)
+        details_layout.addWidget(self.detail_text, stretch=1)
         self._journal = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self._journal.addWidget(proposals)
         self._journal.addWidget(positions)
         self._journal.addWidget(details)
         self._journal.setChildrenCollapsible(False)
-        self._journal.setSizes((180, 130, 170))
+        self._journal.setSizes((130, 112, 220))
         self._journal_scroll = QtWidgets.QScrollArea()
         self._journal_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self._journal_scroll.setWidgetResizable(True)
@@ -347,7 +380,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             toolbar.addWidget(heading, stretch=1)
             toolbar.addWidget(action)
             layout.addLayout(toolbar)
-        layout.addWidget(table)
+        layout.addWidget(table, stretch=1)
         return heading, table, panel
 
     def set_research(self, snapshot: ResearchDashboardVM | None) -> None:
@@ -461,7 +494,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
         )
 
     def _ticket_deadline(
-        self, row: ScannerTicketStatus | ScannerTicketTransition
+        self, row: ScannerTicketStatus | ScannerTicketTransition | ScannerProposalReviewStep
     ) -> tuple[str, str]:
         if row.state == "waiting":
             deadline, kind = row.hold_until_utc, "resume"
@@ -873,6 +906,23 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
     def _position_cells(self, item: PositionReviewVM) -> tuple[str, ...]:
         tr = self._language.text
         prefix = (item.instrument_id, self._state(item.state))
+        if (audit := _archived_close(item)) is not None:
+            separator = QtCore.QLocale(self._language.locale).decimalPoint()
+            quantity, entry, exit_price, stop, target = (
+                _number(value, decimal_point=separator)
+                for value in (
+                    audit.quantity, audit.entry_price, audit.close_price, audit.stop, audit.target
+                )
+            )
+            return (
+                *prefix,
+                tr(f"monitor.direction.{audit.direction.value.lower()}"),
+                quantity,
+                entry,
+                exit_price,
+                f"{stop} / {target}",
+                _pnl(audit.net_pnl, audit.currency, decimal_point=separator),
+            )
         if item.order_intent_id is None:
             return (*prefix, *(_UNKNOWN,) * 6)
         if item.state == "executed":
@@ -905,6 +955,7 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
             if row.proposal_id == self._selected_proposal_id:
                 if self.proposal_table.currentIndex().row() != index:
                     self.proposal_table.selectRow(index)
+                    self.proposal_table.scrollTo(self._proposal_model.index(index, 0))
                 return
         self.proposal_table.selectionModel().clear()
 
@@ -950,7 +1001,11 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                     tr("monitor.reference").format(proposal=proposal.proposal_id),
                 )
             )
-            if proposal.scanner_origin and proposal.signal_id:
+            review = proposal.scanner_review_audit
+            if review is not None:
+                lines.extend(self._archived_review_lines(review))
+                lines.extend(("", tr("monitor.review.lifecycle")))
+            elif proposal.scanner_origin and proposal.signal_id:
                 lines.append(tr("monitor.scanner_origin").format(signal=proposal.signal_id))
             lines.append("")
             for transition in reversed(snapshot.decisions):
@@ -967,9 +1022,63 @@ class SimulationMonitoringPanel(QtWidgets.QWidget):
                     lines.append(
                         tr("monitor.position_reference").format(position=transition.position_id)
                     )
+            for position in snapshot.positions:
+                if position.proposal_id != proposal.proposal_id:
+                    continue
+                if (audit := _archived_close(position)) is not None:
+                    lines.extend(("", *self._close_lines(audit)))
         text = "\n".join(lines) if lines else tr("monitor.no_selection")
         if self.detail_text.toPlainText() != text:
             self.detail_text.setPlainText(text)
+
+    def _archived_review_lines(self, audit: ScannerProposalReviewAudit) -> list[str]:
+        tr = self._language.text
+        lines = [
+            tr("monitor.review.signals").format(
+                initial=audit.initial_signal_id, final=audit.final_signal_id
+            ),
+            "",
+            tr("monitor.review.heading"),
+        ]
+        for step in audit.steps:
+            state = tr(f"monitor.tickets.state.{step.state}")
+            reasons = [self._archived_review_reason(code) for code in step.reason_codes]
+            if step.reevaluated:
+                reasons.append(tr("monitor.tickets.reevaluated"))
+            reason = " · ".join(dict.fromkeys(reasons)) or _UNKNOWN
+            lines.append(f"{_time(step.at_utc)} · {state} · {reason}")
+            _, deadline = self._ticket_deadline(step)
+            if deadline:
+                lines.append(f"    {deadline}")
+            lines.extend(self._risk_lines(step.risk_audit))
+        return lines
+
+    def _archived_review_reason(self, code: str) -> str:
+        tr = self._language.text
+        if code.lower() in _REASONS:
+            return tr(f"monitor.reason.{code.lower()}")
+        upper = code.upper()
+        if upper in _SCANNER_CONTEXT_REASONS:
+            return tr(f"monitor.scanner.context.reason.{code.lower()}")
+        if upper in _TICKET_QUOTE_REASONS:
+            return tr(f"paper.ticket.reason.{upper}")
+        return tr(_ARCHIVED_REVIEW_REASONS.get(upper, "monitor.review.unknown_reason"))
+
+    def _close_lines(self, audit: ProposalCloseAudit) -> list[str]:
+        tr = self._language.text
+        separator = QtCore.QLocale(self._language.locale).decimalPoint()
+        return [
+            tr("monitor.close.summary").format(
+                position=audit.position_id,
+                reason=tr(f"monitor.close.reason.{audit.exit_reason.value}"),
+                pnl=_pnl(audit.net_pnl, audit.currency, decimal_point=separator),
+            ),
+            tr("monitor.close.prices").format(
+                quantity=_number(audit.quantity, decimal_point=separator),
+                entry=_number(audit.entry_price, decimal_point=separator),
+                exit=_number(audit.close_price, decimal_point=separator),
+            ),
+        ]
 
     def _risk_lines(self, audit: ProposalRiskAudit | None) -> list[str]:
         if audit is None:
@@ -1025,11 +1134,13 @@ def _time(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S") if value is not None else _UNKNOWN
 
 
-def _number(value: Decimal | None) -> str:
+def _number(value: Decimal | None, *, decimal_point: str = ".") -> str:
     if value is None:
         return _UNKNOWN
     rendered = format(value, "f")
-    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered.replace(".", decimal_point)
 
 
 def _money(
@@ -1040,6 +1151,21 @@ def _money(
     return f"{format_money(value, signed=signed, decimal_point=decimal_point)} {currency}"
 
 
-def _pnl(value: Decimal | None, currency: str | None, *, estimated: bool = False) -> str:
-    rendered = _money(value, currency, signed=True)
+def _pnl(
+    value: Decimal | None,
+    currency: str | None,
+    *,
+    estimated: bool = False,
+    decimal_point: str = ".",
+) -> str:
+    rendered = _money(value, currency, signed=True, decimal_point=decimal_point)
     return f"≈ {rendered}" if estimated and rendered != _UNKNOWN else rendered
+
+
+def _archived_close(item: PositionReviewVM) -> ProposalCloseAudit | None:
+    audit = item.close_audit
+    return (
+        audit
+        if item.state == "closed" and audit is not None and audit.position_id == item.position_id
+        else None
+    )

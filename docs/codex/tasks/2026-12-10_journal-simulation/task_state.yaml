@@ -1,0 +1,22 @@
+schema_version: 1
+task_id: "2026-12-10_journal-simulation"
+status: verified
+objective: "Retrouver les étapes du ticket Scanner soumis et les faits de clôture du simulateur après relance."
+scope:
+  allowed: ["journal local existant", "encodages de provenance optionnels", "interface Qt", "essais hors ligne"]
+  excluded: ["ordre IG", "changement de schéma", "backfill des anciens dossiers", "validation en séance"]
+requirements: ["SR Method 4.1", "confirmation manuelle", "identités exactes", "compatibilité", "dates UTC et Decimal"]
+decisions: ["decisions.md"]
+evidence: ["findings.md", "verification.md"]
+changed_files:
+  - "src/trading_ig_assistant/app/qt_paper_session_controller.py"
+  - "src/trading_ig_assistant/domain/proposal_scanner_audit.py"
+  - "src/trading_ig_assistant/domain/proposal_close_audit.py"
+  - "src/trading_ig_assistant/persistence/paper_session_codec.py"
+  - "src/trading_ig_assistant/services/research_projection_service.py"
+  - "src/trading_ig_assistant/ui/pages/simulation_monitoring_panel.py"
+verification:
+  status: pass
+  checks: ["Fed et confirmation", "clôtures", "réouverture SQLite", "isolation", "Qt", "régression"]
+next_action: "Regrouper la validation en séance selon verification.md."
+stop_reason: null

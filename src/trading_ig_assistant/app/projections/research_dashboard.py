@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from trading_ig_assistant.domain.proposal_close_audit import ProposalCloseAudit
 from trading_ig_assistant.domain.proposal_risk_audit import ProposalRiskAudit
+from trading_ig_assistant.domain.proposal_scanner_audit import ScannerProposalReviewAudit
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,7 @@ class ProposalWatchVM:
     created_at_utc: datetime | None = None
     signal_id: str | None = None
     scanner_origin: bool = False
+    scanner_review_audit: ScannerProposalReviewAudit | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -46,6 +49,7 @@ class PositionReviewVM:
     state: str
     observed_at_utc: datetime
     order_intent_id: str | None = None
+    close_audit: ProposalCloseAudit | None = None
 
     def __post_init__(self) -> None:
         if not all(

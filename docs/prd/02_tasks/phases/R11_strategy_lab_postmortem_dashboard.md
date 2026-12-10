@@ -110,9 +110,13 @@ compteur d’exposition exact au moment du refus restent à instrumenter.
 Le 10 décembre 2026, les tickets Scanner préparés ont reçu une vue de
 suivi avant soumission. Le détail du brouillon montre ses transitions
 horodatées, les motifs et les chiffres attestés par le contrôle de risque,
-dont les compteurs d’exposition disponibles. La chronologie du brouillon
-est limitée à la session. Le journal des soumissions conserve son parcours.
+dont les compteurs d’exposition disponibles. Une soumission après
+confirmation manuelle rattache ces étapes à la proposition journalisée.
+Les clôtures simulées journalisées ajoutent les prix, le motif et le
+résultat net attestés au dossier de la position. La validation en séance
+reste à effectuer.
 [Vérification de la chronologie](../../../codex/tasks/2026-12-10_ticket-decision-history/verification.md)
+[Vérification du journal](../../../codex/tasks/2026-12-10_journal-simulation/verification.md)
 
 ## R11-04 — POST-MORTEM MACRO/IA CONSULTATIF (P1)
 1. Réutiliser les faits structurés et les snapshots Macro/IA historiques R10 : disponibilité réelle à la date, instrument, horizon, modèle et version de prompt, source/provenance, validité et codes d'incertitude.

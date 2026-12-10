@@ -1,5 +1,16 @@
 # CURRENT_STATE.md — TradingIG
 
+## Journal des décisions et des clôtures simulées — 2026-12-10
+
+**Tableau de bord → Suivi simulation** relit la chronologie d’un ticket
+Scanner après soumission. Le détail rattache le signal initial et le
+signal confirmé aux phases d’attente, de réévaluation et de contrôle
+observées avant l’ouverture. Une clôture locale journalisée montre le
+motif, la quantité initiale, les prix d’entrée et de sortie finale ainsi
+que le PnL net simulé. Ces données restent consultables après relance
+dans le périmètre du compte qui a fourni la cotation.
+[Vérification](codex/tasks/2026-12-10_journal-simulation/verification.md)
+
 ## Chronologie des tickets de simulation — 2026-12-10
 
 Dans **Tableau de bord → Suivi simulation**, la ligne sélectionnée affiche

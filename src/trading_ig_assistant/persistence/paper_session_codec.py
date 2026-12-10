@@ -28,6 +28,10 @@ from trading_ig_assistant.domain.positions import (
     PaperPositionStatus,
     PaperQuote,
 )
+from trading_ig_assistant.domain.proposal_scanner_audit import (
+    read_scanner_review_audit,
+    scanner_review_audit_provenance,
+)
 from trading_ig_assistant.domain.risk import (
     AccountRiskState,
     ExposureState,
@@ -246,6 +250,7 @@ def _decode_order(value: dict[str, Any]) -> PaperOrderRecord:
 
 
 def _encode_submission(value: PaperTicketSubmission) -> dict[str, Any]:
+    audit = scanner_review_audit_provenance(value.scanner_review_audit)
     return {
         "ticket": _encode_ticket(value.ticket),
         "risk_request": _encode_risk_request(value.risk_request),
@@ -259,10 +264,12 @@ def _encode_submission(value: PaperTicketSubmission) -> dict[str, Any]:
             else None
         ),
         "scanner_strategy_id": value.scanner_strategy_id,
+        "scanner_review_audit": audit[0] if audit else None,
     }
 
 
 def _decode_submission(value: dict[str, Any]) -> PaperTicketSubmission:
+    audit = value.get("scanner_review_audit")
     return PaperTicketSubmission(
         ticket=_decode_ticket(_object(value.get("ticket"), "submission.ticket")),
         risk_request=_decode_risk_request(
@@ -287,6 +294,9 @@ def _decode_submission(value: dict[str, Any]) -> PaperTicketSubmission:
         ),
         scanner_strategy_id=_optional_text(
             value.get("scanner_strategy_id"), "submission.scanner_strategy_id"
+        ),
+        scanner_review_audit=(
+            read_scanner_review_audit((audit,)) if isinstance(audit, str) else None
         ),
     )
 
