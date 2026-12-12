@@ -18,7 +18,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoScopeError,
     DemoWorkingOrder,
 )
-from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
+from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL, IG_LIVE_BASE_URL
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
@@ -71,6 +71,8 @@ class ManualDemoConfirmation:
     entry_level: Decimal | None = None
     good_till_date_utc: datetime | None = None
     previous_entry_level: Decimal | None = None
+    environment: IGEnvironment = IGEnvironment.DEMO
+    account_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,7 @@ _ERROR_CODES = frozenset({
     "blocked", "expired", "position", "unavailable",
     "working_orders_unavailable", "working_order_changed", "trigger_level",
     "working_order_expiry", "working_order_risk",
+    "live_disabled", "live_openings_disarmed",
 })
 _SUBMISSION_ACTIONS = frozenset({"submit", "submit_pending"})
 _ExecutionOperation = Callable[
@@ -189,6 +192,7 @@ class _DemoWorker(QtCore.QThread):
 
 class ManualDemoController(QtCore.QObject):
     context_changed = QtCore.pyqtSignal(object)
+    environment_changed = QtCore.pyqtSignal(object)
     candidates_changed = QtCore.pyqtSignal(object)
     positions_changed = QtCore.pyqtSignal(object)
     positions_checked_at_changed = QtCore.pyqtSignal(object)
@@ -227,8 +231,13 @@ class ManualDemoController(QtCore.QObject):
     def busy(self) -> bool:
         return self._worker is not None
 
+    @property
+    def environment(self) -> IGEnvironment:
+        return self._scope.connection.environment if self._scope else IGEnvironment.DEMO
+
     def publish_current(self) -> None:
         self.context_changed.emit(self._scope.token if self._scope else None)
+        self.environment_changed.emit(self.environment)
         self.candidates_changed.emit(self._candidates())
         self.positions_changed.emit(self._rows())
         self.positions_checked_at_changed.emit(self._positions_checked_at)
@@ -253,7 +262,9 @@ class ManualDemoController(QtCore.QObject):
         connection = self._runtime.active_ig_connection
         generation_id = self._runtime.generation_id
         account_id = (
-            _eligible_account(connection)
+            _eligible_account(
+                connection, manual_live_enabled=getattr(self._runtime, "manual_live_enabled", False)
+            )
             if not self._connection_busy and connection is not None
             else None
         )
@@ -463,15 +474,23 @@ class ManualDemoController(QtCore.QObject):
         operation: _ExecutionOperation,
     ) -> _Outcome:
         try:
-            with self._runtime.manual_demo_session(scope.connection, scope.account_id) as broker:
+            live = scope.connection.environment is IGEnvironment.LIVE
+            session = (
+                self._runtime.manual_live_session if live else self._runtime.manual_demo_session
+            )
+            with session(scope.connection, scope.account_id) as broker:
                 if self._runtime.generation_id != scope.generation_id:
                     return self._context_changed(action)
+                read_quote = (
+                    self._runtime.read_manual_live_quote if live
+                    else self._runtime.read_manual_demo_quote
+                )
                 execution = ManualDemoExecution(
-                    broker,
-                    scope.account_id,
-                    self._journal,
-                    lambda: self._runtime.read_manual_demo_quote(scope.generation_id),
+                    broker, scope.account_id, self._journal,
+                    lambda: read_quote(scope.generation_id),
                     references=self._references,
+                    environment=scope.connection.environment,
+                    live_opening_armed=(lambda: self._live_opening_armed(scope)) if live else None,
                 )
                 if action == "history":
                     result = operation(execution)
@@ -540,6 +559,13 @@ class ManualDemoController(QtCore.QObject):
         except DemoScopeError:
             return self._context_changed(action)
 
+    def _live_opening_armed(self, scope: _Scope) -> bool:
+        return (
+            self._scope is scope and not self._openings_blocked and not self._closing
+            and self._runtime.active_ig_connection is scope.connection
+            and self._runtime.generation_id == scope.generation_id
+        )
+
     @staticmethod
     def _context_changed(action: str) -> _Outcome:
         status = "manual_demo.error.context_changed"
@@ -603,7 +629,7 @@ class ManualDemoController(QtCore.QObject):
         self.busy_changed.emit(False)
         if outcome.ticket is not None and not outcome.reconciliation_required:
             self._pending = outcome.ticket
-            self.confirmation_ready.emit(_confirmation(outcome.ticket))
+            self.confirmation_ready.emit(_confirmation(outcome.ticket, scope))
 
     def _set_status(self, key: str) -> None:
         self._status_key = key
@@ -730,12 +756,18 @@ def _history_row(activity: DemoActivity) -> ManualDemoHistoryRow | None:
     )
 
 
-def _eligible_account(connection: ActiveIGConnection) -> str | None:
+def _eligible_account(
+    connection: ActiveIGConnection, *, manual_live_enabled: bool = False,
+) -> str | None:
     adapter = connection.adapter
+    environment = connection.environment
+    base_url = IG_DEMO_BASE_URL
+    if environment is IGEnvironment.LIVE and manual_live_enabled:
+        base_url = IG_LIVE_BASE_URL
+    elif environment is not IGEnvironment.DEMO:
+        return None
     if (
-        connection.environment is not IGEnvironment.DEMO
-        or adapter.environment is not IGEnvironment.DEMO
-        or adapter.base_url != IG_DEMO_BASE_URL
+        adapter.environment is not environment or adapter.base_url != base_url
     ):
         return None
     account_id = connection.current_account_id
@@ -760,7 +792,7 @@ def _stop_editable(position: DemoPosition) -> bool:
     )
 
 
-def _confirmation(ticket: ManualDemoTicket) -> ManualDemoConfirmation:
+def _confirmation(ticket: ManualDemoTicket, scope: _Scope) -> ManualDemoConfirmation:
     return ManualDemoConfirmation(
         ticket_id=ticket.ticket_id,
         action=ticket.action,
@@ -781,5 +813,11 @@ def _confirmation(ticket: ManualDemoTicket) -> ManualDemoConfirmation:
         good_till_date_utc=ticket.good_till_date_utc,
         previous_entry_level=(
             ticket.working_order.level if ticket.working_order is not None else None
+        ),
+        environment=scope.connection.environment,
+        account_label=(
+            f"…{scope.account_id[-2:]}"
+            if scope.connection.environment is IGEnvironment.LIVE and len(scope.account_id) >= 4
+            else None
         ),
     )

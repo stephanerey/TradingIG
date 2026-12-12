@@ -270,7 +270,10 @@ def _directional_evidence(
         rule = _headline_rule(market, item, headline, fed_action)
         if rule is None:
             if "national-macro-release" in item.tags:
-                reason = "national_release_without_consensus"
+                reason = (
+                    "national_release_with_survey" if item.consensus is not None
+                    else "national_release_without_consensus"
+                )
             else:
                 reason = "fed_rate_hold" if fed_action == "maintain" else "unsupported_claim"
             evidence.append(SentimentEvidence(item, None, reason, expires))

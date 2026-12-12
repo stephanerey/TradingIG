@@ -59,6 +59,7 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
         layout.addWidget(self.table, stretch=1)
 
         controller.context_changed.connect(self._set_scope)
+        controller.environment_changed.connect(self.retranslate_ui)
         controller.history_changed.connect(self._set_snapshot)
         controller.busy_changed.connect(self._set_busy)
         self.retranslate_ui()
@@ -68,13 +69,18 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
         self._schedule_read()
 
     def retranslate_ui(self) -> None:
-        text = self._language.text
+        text = self._text
         self.title.setText(text("positions.history.title"))
         self.refresh.setText(text("manual_demo.refresh"))
         self.table.setAccessibleName(text("positions.history.title"))
         self.table.setHorizontalHeaderLabels([text(column) for column in self._columns])
         self._render_rows()
         self._render_status()
+
+    def _text(self, key: str) -> str:
+        return self._language.text(
+            key, ig_environment=self._controller.environment.value.upper()
+        )
 
     def _schedule_read(self) -> None:
         if self._scope is not None:
@@ -111,7 +117,7 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
 
     def _render_status(self) -> None:
         self.refresh.setEnabled(self._scope is not None and not self._busy)
-        text = self._language.text
+        text = self._text
         snapshot = self._snapshot
         if self._scope is None:
             parts = [text("manual_demo.unavailable")]

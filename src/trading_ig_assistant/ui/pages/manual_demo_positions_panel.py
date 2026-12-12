@@ -50,6 +50,7 @@ class ManualDemoPositionsPanel(QtWidgets.QWidget):
         layout.addWidget(self.table, stretch=1)
 
         controller.context_changed.connect(self._set_scope)
+        controller.environment_changed.connect(self.retranslate_ui)
         controller.positions_changed.connect(self._set_positions)
         controller.positions_checked_at_changed.connect(self._set_checked_at)
         controller.busy_changed.connect(self._set_busy)
@@ -62,11 +63,16 @@ class ManualDemoPositionsPanel(QtWidgets.QWidget):
         self._schedule_initial_read()
 
     def retranslate_ui(self) -> None:
-        self.title.setText(self._language.text("manual_demo.positions"))
+        self.title.setText(self._text("manual_demo.positions"))
         if self.refresh is not None:
             self.refresh.setText(self._language.text("manual_demo.refresh"))
         self.table.retranslate_ui()
         self._render_status()
+
+    def _text(self, key: str) -> str:
+        return self._language.text(
+            key, ig_environment=self._controller.environment.value.upper()
+        )
 
     def _schedule_initial_read(self) -> None:
         if self._can_read():
@@ -115,7 +121,7 @@ class ManualDemoPositionsPanel(QtWidgets.QWidget):
     def _render_status(self) -> None:
         if self.refresh is not None:
             self.refresh.setEnabled(self._scope is not None and not self._busy)
-        text = self._language.text
+        text = self._text
         if self._scope is None:
             message = text("manual_demo.unavailable")
         elif self._busy:

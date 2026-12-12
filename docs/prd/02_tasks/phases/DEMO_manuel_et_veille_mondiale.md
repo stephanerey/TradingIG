@@ -188,3 +188,12 @@ et utilise la première réception horodatée pour les bougies locales. Le
 [rapport de vérification](../../../codex/tasks/2026-12-09_simulation-comparative/verification.md)
 contient une fixture et un contrôle sur les archives réelles. Un échantillon
 plus long est requis pour comparer les résultats financiers hors réglage.
+
+La passe du 12 décembre ajoute un indicateur de couverture et un
+retard médian par source officielle, des publications NBS Chine et
+une comparaison entre la première estimation du PIB américain et
+une médiane de prévisions reçue avant cette publication. Le suivi
+direct optionnel des publications X de Donald Trump et Elon Musk
+utilise un accès autorisé et conserve leurs liens d’origine. Les
+éléments recueillis sur X sont des signaux de découverte.
+[Vérification de la veille](../../../codex/tasks/2026-12-12_recette-finale/market-watch-verification.md)

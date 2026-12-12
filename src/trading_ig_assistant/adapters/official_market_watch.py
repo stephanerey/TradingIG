@@ -13,7 +13,7 @@ from html import unescape
 from html.parser import HTMLParser
 from unicodedata import combining, normalize
 from urllib.error import HTTPError
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
@@ -28,7 +28,13 @@ from trading_ig_assistant.adapters.official_rss_news import (
     federal_reserve_monetary_news_provider,
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
-from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource, WatchValue
+from trading_ig_assistant.domain.market_watch import (
+    WatchConsensus,
+    WatchItem,
+    WatchResult,
+    WatchSource,
+    WatchValue,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 BLS_CALENDAR_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
@@ -51,6 +57,12 @@ BOJ_NEWS_URL = "https://www.boj.or.jp/en/rss/whatsnew.xml"
 COUNCIL_NEWS_URL = "https://www.consilium.europa.eu/en/rss/pressreleases.ashx"
 EIA_NEWS_URL = "https://www.eia.gov/rss/todayinenergy.xml"
 WHITE_HOUSE_ACTIONS_URL = "https://www.whitehouse.gov/presidential-actions/feed/"
+NBS_RELEASES_URL = "https://www.stats.gov.cn/english/PressRelease/"
+_SPF_BASE = "https://www.philadelphiafed.org/surveys-and-data/real-time-data-research/"
+SPF_SURVEYS_URL = _SPF_BASE + "survey-of-professional-forecasters"
+_SPF_PATH = re.compile(r"/surveys-and-data/real-time-data-research/spf-q([1-4])-(20\d{2})")
+_NBS_PATH = re.compile(r"/english/PressRelease/\d{6}/t(\d{8})_\d+\.html")
+_SPF_DATE = re.compile(r"\b(\d{1,2}) ([A-Z][a-z]{2}) ['’](\d{2})\b")
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _EUROSTAT_INDICATORS = "eurostat-euro-indicators-atom"
 _INSEE_CONJONCTURE = "insee-conjoncture-rss"
@@ -74,7 +86,7 @@ _FOMC_DECISION = re.compile(
 )
 _FED_LOOKBACK = timedelta(days=7)
 _FED_RETRY_DELAY = timedelta(minutes=15)
-_BEA_RELEASE_PATH = re.compile(r"/news/\d{4}/[a-z0-9][a-z0-9-]*")
+_BEA_RELEASE_PATH = re.compile(r"/news/\d{4}/[a-z0-9][a-z0-9-]*/?")
 _BEA_GDP = re.compile(
     r"^(?:Gross Domestic Product|GDP)\b.*\b"
     r"(1st|2nd|3rd|4th|first|second|third|fourth) quarter (?:and year )?(\d{4})\b",
@@ -93,6 +105,7 @@ _GDP_ANNUAL_RATE = re.compile(
     re.IGNORECASE,
 )
 _QUARTERS = {"1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth"}
+_QUARTER_NAMES = tuple(_QUARTERS.values())
 _CENSUS_NATIONAL_SERIES = frozenset({
     "advance monthly sales for retail and food services",
     "manufacturers' shipments, inventories, and orders",
@@ -300,6 +313,14 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
             markets=(CanonicalUnderlyingId.US_TECH_100,),
             classify=_classify_census_release,
             interval_seconds=_PRIORITY_INTERVAL,
+        ),
+        WatchSource(
+            "nbs-china-releases", "National Bureau of Statistics of China", "official",
+            _RSS_INTERVAL, lambda now: _poll_nbs_releases(fetch, now),
+        ),
+        WatchSource(
+            "philadelphia-fed-spf", "Philadelphia Fed — Survey of Professional Forecasters",
+            "official", _CALENDAR_INTERVAL, lambda now: _poll_spf(fetch, now),
         ),
         WatchSource(
             "fed-fomc-calendar",
@@ -585,7 +606,11 @@ def _qualify_bea_release(item: WatchItem, node: ElementTree.Element) -> WatchIte
         ):
             magnitude = Decimal(match[2])
             rate = magnitude if match[1].casefold() == "increased" else -magnitude
-            value = WatchValue("us_real_gdp_annualized_qoq_pct", rate)
+            value = WatchValue(
+                "us_real_gdp_annualized_qoq_pct", rate, int(period[2]),
+                _QUARTER_NAMES.index(match[3].casefold()) + 1,
+                advance_estimate=bool(re.search(r"\badvance estimate\b", item.title, re.I)),
+            )
         return replace(item, markets=(CanonicalUnderlyingId.US_TECH_100,), published_value=value)
     if not item.title.startswith(_BEA_NATIONAL_RELEASES):
         return None
@@ -598,6 +623,169 @@ def _qualify_bea_release(item: WatchItem, node: ElementTree.Element) -> WatchIte
 def _classify_census_release(headline: str) -> ContextCategory | None:
     # The joint BEA/Census international trade release already has a dated BEA link.
     return ContextCategory.GROWTH if headline.casefold() in _CENSUS_NATIONAL_SERIES else None
+
+
+def _poll_nbs_releases(fetch: RssFetcher, now: datetime) -> WatchResult:
+    document = _fetch(fetch, NBS_RELEASES_URL, {"text/html"})
+    page = _parse_public_page(document)
+    items = []
+    matched = False
+    partial = False
+    for link, label in page.links:
+        source = urljoin(NBS_RELEASES_URL, link)
+        parsed = urlsplit(source)
+        match = _NBS_PATH.fullmatch(parsed.path)
+        if match is None or parsed.hostname != "www.stats.gov.cn":
+            continue
+        _require_https_host(source, "www.stats.gov.cn")
+        title = re.sub(r"^\d+\.\s*", "", label)
+        category = _indicator_category(title)
+        if category is None and re.search(r"\b(?:consumer|producer) price index\w*\b", title, re.I):
+            category = ContextCategory.INFLATION
+        if category is None and re.search(r"\b(?:retail sales|purchasing managers)\b", title, re.I):
+            category = ContextCategory.GROWTH
+        link_day = page.link_dates.get(link)
+        if link_day is None or link_day.strftime("%Y%m%d") != match[1]:
+            partial = True
+            continue
+        matched = True
+        if category is None or not now.date() - timedelta(days=7) <= link_day <= now.date():
+            continue
+        # The listing gives a day, while the article clock can be missing or ambiguous.
+        items.append(WatchItem(
+            _stable_id("nbs-china-releases", parsed.path), title,
+            "National Bureau of Statistics of China", source, category, now,
+            tags=("asia", "china", "national-macro-release"), published_date=link_day,
+            markets=(CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40),
+        ))
+    if not matched:
+        raise ValueError("NBS listing does not expose its official release links")
+    return WatchResult(
+        tuple(items[:_MAX_ITEMS]), status="partial" if partial else "available",
+        detail="invalid_feed_entries" if partial else None,
+    )
+
+
+def _poll_spf(fetch: RssFetcher, now: datetime) -> WatchResult:
+    index = _parse_public_page(_fetch(fetch, SPF_SURVEYS_URL, {"text/html"}))
+    versions = {}
+    for href, _ in index.links:
+        url = urlsplit(urljoin(_SPF_BASE, href))
+        if (match := _SPF_PATH.fullmatch(url.path)) and url.hostname == "www.philadelphiafed.org":
+            _require_https_host(url.geturl(), "www.philadelphiafed.org")
+            versions[(int(match[2]), int(match[1]))] = urlunsplit(
+                ("https", url.netloc, url.path, "", "")
+            )
+    if not versions:
+        raise ValueError("SPF index does not expose a survey release")
+    year, quarter = max(versions)
+    url = versions[(year, quarter)]
+    document = _fetch(fetch, url, {"text/html"})
+    if urlsplit(document.final_url).path != urlsplit(url).path:
+        raise ValueError("SPF response does not match the requested release")
+    report = _parse_public_page(document)
+    quarter_name = _QUARTER_NAMES[quarter - 1].title()
+    heading = f"{quarter_name} Quarter {year} Survey of Professional Forecasters"
+    start = report.segments.index(heading)
+    text = " ".join(report.segments[start:start + 10])
+    dates = {
+        date(year, tuple(name[:3].title() for name in _MONTHS).index(match[2]) + 1, int(match[1]))
+        for match in _SPF_DATE.finditer(text)
+        if int(match[3]) == year % 100 and match[2].casefold() in {name[:3] for name in _MONTHS}
+    }
+    dates = {day for day in dates if (day.month - 1) // 3 + 1 == quarter and day <= now.date()}
+    values = _spf_values(report, year, quarter)
+    if len(dates) != 1 or len(values) != 1:
+        raise ValueError("SPF survey date or new GDP median is ambiguous")
+    day, rate = next(iter(dates)), next(iter(values))
+    value = WatchValue("us_real_gdp_annualized_qoq_pct", rate, year, quarter)
+    item = WatchItem(
+        _stable_id("philadelphia-fed-spf", f"{year}:Q{quarter}"),
+        f"Survey of Professional Forecasters — {year} Q{quarter}",
+        "Federal Reserve Bank of Philadelphia", url, ContextCategory.GROWTH, now,
+        published_date=day, markets=(CanonicalUnderlyingId.US_TECH_100,),
+        consensus=WatchConsensus(value, url, day, now),
+    )
+    return WatchResult((item,))
+
+
+def _spf_values(page: _PublicPageParser, year: int, quarter: int) -> set[Decimal]:
+    values = set()
+    for table in page.tables:
+        if not any("Real GDP (%)" in row for row in table):
+            continue
+        if not any(row[:3] == ["", "Previous", "New"] or row[:2] == ["Previous", "New"]
+                   for row in table):
+            continue
+        values.update(
+            Decimal(row[2]) for row in table
+            if len(row) == 7 and row[0] == f"{year}:Q{quarter}"
+            and re.fullmatch(r"[+-]?\d{1,2}(?:\.\d{1,3})?", row[2])
+        )
+    return values
+
+
+class _PublicPageParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[tuple[str, str]] = []
+        self.link_dates: dict[str, date] = {}
+        self.segments: list[str] = []
+        self.tables: list[list[list[str]]] = []
+        self._href: str | None = None
+        self._closed_href: str | None = None
+        self._label: list[str] = []
+        self._cell: list[str] | None = None
+        self._row: list[str] | None = None
+        self._table: list[list[str]] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            self._href = dict(attrs).get("href")
+            self._closed_href = None
+            self._label = []
+        elif tag == "table":
+            self._table = []
+        elif tag == "tr" and self._table is not None:
+            self._row = []
+        elif tag in {"td", "th"} and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None:
+            self._label.append(data)
+        if self._cell is not None:
+            self._cell.append(data)
+        if clean := _display_title(data):
+            self.segments.append(clean)
+            if self._closed_href is not None and re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean):
+                try:
+                    self.link_dates[self._closed_href] = date.fromisoformat(clean)
+                except ValueError:
+                    pass
+                self._closed_href = None
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._href is not None:
+            self.links.append((self._href, _display_title("".join(self._label))))
+            self._closed_href = self._href
+            self._href = None
+        elif tag in {"td", "th"} and self._row is not None and self._cell is not None:
+            self._row.append(_display_title("".join(self._cell)))
+            self._cell = None
+        elif tag == "tr" and self._table is not None and self._row is not None:
+            self._table.append(self._row)
+            self._row = None
+        elif tag == "table" and self._table is not None:
+            self.tables.append(self._table)
+            self._table = None
+
+
+def _parse_public_page(document: FetchedDocument) -> _PublicPageParser:
+    parser = _PublicPageParser()
+    parser.feed(document.body.decode("utf-8-sig"))
+    parser.close()
+    return parser
 
 
 def _extended_feed_item(

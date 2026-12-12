@@ -1,4 +1,4 @@
-"""Exercise the exact IG DEMO wire contract entirely offline."""
+"""Exercise the exact manual IG wire contracts entirely offline."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoProtocolError,
     DemoScopeError,
     IGManualDemoAdapter,
+    IGManualLiveAdapter,
 )
 from trading_ig_assistant.adapters.ig_rest import (
     IG_DEMO_BASE_URL,
@@ -32,6 +33,13 @@ from trading_ig_assistant.adapters.ig_rest import (
 )
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.manual_demo_execution import (
+    DemoQuote,
+    ManualDemoExecution,
+    ManualDemoNotSentError,
+)
 
 ACCOUNT = "TEST-DEMO-CFD"
 DEAL = "TEST-PRIVATE-DEAL"
@@ -642,6 +650,111 @@ def test_update_and_delete_native_working_order_use_v2_and_preserve_expiry():
     assert http.calls[4] == ("DELETE", action_path, http.calls[2][2], None)
 
 
+def test_enabled_live_scope_attests_and_uses_only_exact_pilot_routes():
+    attestation = _server_session()
+    ack = {"dealReference": REFERENCE}
+    http = FakeHttp(
+        {"positions": [_position_body()]}, {"workingOrders": [_working_order()]},
+        *[response for _ in range(7) for response in (attestation, ack)],
+    )
+    active = True
+    rest = _rest(http, environment=IGEnvironment.LIVE)
+    adapter = IGManualLiveAdapter(rest, ACCOUNT, authorize=lambda: active)
+    (position,) = adapter.positions()
+    (working_order,) = adapter.working_orders()
+    calls_at_guard = []
+
+    def guard():
+        calls_at_guard.append(len(http.calls))
+
+    _open(adapter, before_send=guard)
+    adapter.tighten_stop(position, Decimal("8165"), before_send=guard)
+    adapter.close_position(position, before_send=guard)
+    for order_type in ("STOP", "LIMIT"):
+        adapter.create_working_order(**_new_working_order(order_type=order_type), before_send=guard)
+    adapter.update_working_order(
+        working_order, level=Decimal("7559.1"), stop_distance=Decimal("10"),
+        limit_distance=Decimal("45"), before_send=guard,
+    )
+    adapter.cancel_working_order(working_order, before_send=guard)
+
+    assert calls_at_guard == [3, 5, 7, 9, 11, 13, 15]
+    assert all(call[1].startswith(f"{IG_LIVE_BASE_URL}/") for call in http.calls)
+    assert [
+        (method, url.removeprefix(IG_LIVE_BASE_URL), headers["VERSION"])
+        for method, url, headers, _ in http.calls[3::2]
+    ] == [
+        ("POST", "/positions/otc", "2"),
+        ("PUT", f"/positions/otc/{DEAL}", "2"),
+        ("POST", "/positions/otc", "1"),
+        ("POST", "/workingorders/otc", "2"),
+        ("POST", "/workingorders/otc", "2"),
+        ("PUT", f"/workingorders/otc/{DEAL}", "2"),
+        ("DELETE", f"/workingorders/otc/{DEAL}", "2"),
+    ]
+    assert http.calls[7][2]["_method"] == "DELETE"
+
+    active = False
+    with pytest.raises(DemoScopeError, match="authorization"):
+        adapter.positions()
+    assert len(http.calls) == 16
+
+
+def test_live_adapter_refuses_missing_confirmation_and_mismatched_environment():
+    http = FakeHttp()
+    adapter = IGManualLiveAdapter(
+        _rest(http, environment=IGEnvironment.LIVE), ACCOUNT, authorize=lambda: True
+    )
+
+    with pytest.raises(DemoPreflightError, match="confirmation guard"):
+        _open(adapter)
+    with pytest.raises(DemoScopeError, match="endpoint"):
+        IGManualLiveAdapter(_rest(http), ACCOUNT, authorize=lambda: True)
+    with pytest.raises(DemoScopeError, match="authorization"):
+        IGManualLiveAdapter(
+            _rest(http, environment=IGEnvironment.LIVE), ACCOUNT, authorize=lambda: False
+        )
+    assert http.calls == []
+
+
+def test_live_stop_rereads_position_inside_the_attested_wire_preflight(tmp_path):
+    account = {"accounts": [{
+        "accountId": ACCOUNT, "accountName": "Test CFD", "accountType": "CFD", "currency": "EUR",
+        "preferred": True, "status": "ENABLED", "balance": {},
+    }]}
+    unchanged = {"positions": [_position_body()]}
+    changed = {"positions": [_position_body(stopLevel=8166)]}
+    http = FakeHttp(
+        account, unchanged, _market_body(), _market_body(), account, unchanged,
+        _server_session(), changed,
+    )
+    broker = IGManualLiveAdapter(
+        _rest(http, environment=IGEnvironment.LIVE), ACCOUNT, authorize=lambda: True,
+    )
+    store = SQLiteStore(tmp_path / "live-stop.sqlite")
+    store.initialize()
+    journal = JournalEventRepository(store)
+    execution = ManualDemoExecution(
+        broker, ACCOUNT, journal,
+        lambda: DemoQuote(Decimal("8170"), Decimal("8171"), NOW, NOW),
+        now=lambda: NOW, environment=IGEnvironment.LIVE,
+    )
+    ticket = execution.prepare_stop(DEAL, "8165")
+    with pytest.raises(ManualDemoNotSentError, match="changed"):
+        execution.submit(ticket, openings_blocked=True)
+
+    assert [
+        (method, url.removeprefix(IG_LIVE_BASE_URL)) for method, url, _, _ in http.calls
+    ] == [
+        ("GET", "/accounts"), ("GET", "/positions"), ("GET", f"/markets/{PILOT_EPIC}"),
+        ("GET", f"/markets/{PILOT_EPIC}"), ("GET", "/accounts"), ("GET", "/positions"),
+        ("GET", "/session"), ("GET", "/positions"),
+    ]
+    assert [entry.event_type for entry in journal.list_events()] == [
+        "ig_live_started", "ig_live_cancelled",
+    ]
+
+
 def test_working_order_requires_the_client_reference_in_the_broker_acknowledgement():
     adapter, http = _adapter(
         {"accountId": ACCOUNT, "currency": "EUR"}, {"dealReference": "DOES_NOT_MATCH"},
@@ -961,7 +1074,16 @@ def test_working_order_history_preserves_trigger_level_and_broker_action():
         assert DEAL not in repr(activity)
 
 
-def test_demo_urllib_blocks_redirect_and_hides_broker_response_details(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("environment", "base_url", "redirect_base"),
+    [
+        (IGEnvironment.DEMO, IG_DEMO_BASE_URL, IG_LIVE_BASE_URL),
+        (IGEnvironment.LIVE, IG_LIVE_BASE_URL, IG_DEMO_BASE_URL),
+    ],
+)
+def test_manual_urllib_blocks_cross_profile_redirect_and_hides_broker_details(
+    monkeypatch, caplog, environment, base_url, redirect_base,
+):
     requested_urls = []
     build_opener = ig_rest.urllib.request.build_opener
 
@@ -969,7 +1091,7 @@ def test_demo_urllib_blocks_redirect_and_hides_broker_response_details(monkeypat
         def https_open(self, request):
             requested_urls.append(request.full_url)
             headers = Message()
-            headers["Location"] = f"{IG_LIVE_BASE_URL}/confirms/{REFERENCE}"
+            headers["Location"] = f"{redirect_base}/confirms/{REFERENCE}"
             response = addinfourl(
                 io.BytesIO(f"broker detail {DEAL}".encode()), headers, request.full_url, 302
             )
@@ -981,12 +1103,16 @@ def test_demo_urllib_blocks_redirect_and_hides_broker_response_details(monkeypat
         "build_opener",
         lambda *handlers: build_opener(ProxyHandler({}), OfflineHTTPS(), *handlers),
     )
-    adapter = IGManualDemoAdapter(_rest(None), ACCOUNT)
+    rest = _rest(None, environment=environment)
+    adapter = (
+        IGManualLiveAdapter(rest, ACCOUNT, authorize=lambda: True)
+        if environment is IGEnvironment.LIVE else IGManualDemoAdapter(rest, ACCOUNT)
+    )
 
     with caplog.at_level(logging.DEBUG), pytest.raises(DemoProtocolError) as error:
         adapter.confirmation(REFERENCE)
 
-    assert requested_urls == [f"{IG_DEMO_BASE_URL}/confirms/{REFERENCE}"]
+    assert requested_urls == [f"{base_url}/confirms/{REFERENCE}"]
     for value in (DEAL, REFERENCE, "synthetic-token", "synthetic-cst"):
         assert value not in caplog.text
         assert value not in str(error.value)

@@ -112,7 +112,7 @@ class UrllibHttpClient:
     ) -> HttpResponse:
         return self._send(method, url, headers=headers, json_body=json_body, timeout=timeout)
 
-    def _request_demo(
+    def _request_manual(
         self,
         method: str,
         url: str,
@@ -120,9 +120,10 @@ class UrllibHttpClient:
         headers: dict[str, str],
         json_body: dict[str, Any] | None = None,
         timeout: float,
+        base_url: str,
     ) -> HttpResponse:
         return self._send(
-            method, url, headers=headers, json_body=json_body, timeout=timeout, exact_demo=True
+            method, url, headers=headers, json_body=json_body, timeout=timeout, manual_base=base_url
         )
 
     def _send(
@@ -133,7 +134,7 @@ class UrllibHttpClient:
         headers: dict[str, str],
         json_body: dict[str, Any] | None,
         timeout: float,
-        exact_demo: bool = False,
+        manual_base: str | None = None,
     ) -> HttpResponse:
         body_bytes = None
         if json_body is not None:
@@ -148,9 +149,9 @@ class UrllibHttpClient:
         )
 
         open_url = urllib.request.urlopen
-        if exact_demo:
+        if manual_base is not None:
             open_url = urllib.request.build_opener(_NoIGRedirect()).open
-        logged_url = IG_DEMO_BASE_URL if exact_demo else _safe_url_for_log(url)
+        logged_url = manual_base or _safe_url_for_log(url)
 
         try:
             LOGGER.debug(
@@ -163,7 +164,7 @@ class UrllibHttpClient:
             )
             with open_url(request, timeout=timeout) as response:
                 raw_body = response.read().decode("utf-8")
-                parse_options = {"parse_float": Decimal} if exact_demo else {}
+                parse_options = {"parse_float": Decimal} if manual_base else {}
                 parsed_body = json.loads(raw_body, **parse_options) if raw_body else {}
                 LOGGER.debug(
                     "HTTP request success method=%s url=%s status=%s",
@@ -177,9 +178,9 @@ class UrllibHttpClient:
                     body=parsed_body,
                 )
         except urllib.error.HTTPError as exc:
-            if exact_demo:
+            if manual_base is not None:
                 exc.close()
-                raise IGAPIError(f"IG DEMO REST request failed with HTTP {exc.code}.") from None
+                raise IGAPIError(f"IG manual REST request failed with HTTP {exc.code}.") from None
             raw_body = exc.read().decode("utf-8")
             try:
                 parsed_body = json.loads(raw_body) if raw_body else {}
@@ -197,8 +198,8 @@ class UrllibHttpClient:
                 f"IG REST request failed with HTTP {exc.code}: {detail}"
             ) from None
         except urllib.error.URLError as exc:
-            if exact_demo:
-                raise IGAPIError("IG DEMO REST request failed.") from None
+            if manual_base is not None:
+                raise IGAPIError("IG manual REST request failed.") from None
             detail = _safe_error_detail({"reason": str(exc.reason)}, headers, json_body)
             LOGGER.debug(
                 "HTTP request URLError method=%s url=%s reason=%s",
@@ -596,17 +597,21 @@ class IGRestAdapter:
         json_body: dict[str, Any] | None = None,
         include_session: bool = True,
         extra_headers: dict[str, str] | None = None,
-        demo_session: IGSession | None = None,
+        manual_scope: tuple[IGEnvironment, IGSession] | None = None,
     ) -> HttpResponse:
         base_url = self.base_url
         session = self._session
-        if demo_session is not None and (
-            self.environment is not IGEnvironment.DEMO
-            or base_url != IG_DEMO_BASE_URL
-            or session is not demo_session
-            or not include_session
-        ):
-            raise LiveTradingDisabledError("The original IG DEMO session is required.")
+        if manual_scope is not None:
+            environment, expected_session = manual_scope
+            if (
+                (environment is not IGEnvironment.DEMO and environment is not IGEnvironment.LIVE)
+                or self.environment is not environment
+                or base_url != ig_base_url(environment)
+                or session is not expected_session
+                or self.read_only is not True
+                or not include_session
+            ):
+                raise LiveTradingDisabledError("The original IG manual session is required.")
         headers = {
             "Accept": "application/json; charset=UTF-8",
             "VERSION": version,
@@ -621,24 +626,32 @@ class IGRestAdapter:
             headers["CST"] = session.cst
             headers["X-SECURITY-TOKEN"] = session.security_token
 
-        request = self._http_client.request
-        if demo_session is not None and isinstance(self._http_client, UrllibHttpClient):
-            request = self._http_client._request_demo
-        response = request(
-            method,
-            f"{base_url}{path}",
-            headers=headers,
-            json_body=json_body,
-            timeout=self.timeout,
-        )
+        url = f"{base_url}{path}"
+        if manual_scope is not None and isinstance(self._http_client, UrllibHttpClient):
+            response = self._http_client._request_manual(
+                method, url, headers=headers, json_body=json_body, timeout=self.timeout,
+                base_url=base_url,
+            )
+        else:
+            response = self._http_client.request(
+                method, url, headers=headers, json_body=json_body, timeout=self.timeout
+            )
         if response.status_code >= 400:
-            if demo_session is not None:
-                raise IGAPIError(f"IG DEMO REST request failed with HTTP {response.status_code}.")
+            if manual_scope is not None:
+                raise IGAPIError(f"IG manual REST request failed with HTTP {response.status_code}.")
             raise IGAPIError(
                 f"IG REST request failed with HTTP {response.status_code}: "
                 f"{_safe_error_detail(response.body, headers, json_body)}"
             )
         return response
+
+
+def ig_base_url(environment: IGEnvironment) -> str:
+    if environment is IGEnvironment.LIVE:
+        return IG_LIVE_BASE_URL
+    if environment is IGEnvironment.DEMO:
+        return IG_DEMO_BASE_URL
+    raise LiveTradingDisabledError("The manual session requires an exact IG profile.")
 
 
 def _case_insensitive_header(headers: dict[str, str], name: str) -> str | None:

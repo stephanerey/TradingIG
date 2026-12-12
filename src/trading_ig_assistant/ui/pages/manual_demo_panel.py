@@ -8,6 +8,7 @@ from decimal import Decimal
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.qt_manual_demo_controller import (
     ManualDemoConfirmation,
     ManualDemoPositionRow,
@@ -80,6 +81,7 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
         self._language = language
+        self._environment = IGEnvironment.DEMO
         self._scope: str | None = None
         self._epoch = 0
         self._busy = False
@@ -87,6 +89,15 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
         self._reconciliation_required = False
         self._confirmation: QtWidgets.QMessageBox | None = None
         self._confirmation_ticket: tuple[str, int] | None = None
+
+    def set_environment(self, environment: IGEnvironment) -> None:
+        if self._environment is not environment:
+            self._invalidate_confirmation()
+            self._environment = environment
+            self.retranslate_ui()
+
+    def _text(self, key: str) -> str:
+        return self._language.text(key, ig_environment=self._environment.value.upper())
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -105,11 +116,15 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
         self._sync_controls()
 
     def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
-        text = self._language.text
+        if ticket.environment is not self._environment:
+            self.confirmation_cancelled.emit(ticket.ticket_id)
+            return
+        text = self._text
         decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
+        account = ticket.account_label or ticket.account_ref
         lines = [
             text(f"manual_demo.confirm.{ticket.action}"),
-            text("manual_demo.confirm.account").format(account=ticket.account_ref),
+            text("manual_demo.confirm.account").format(account=account),
         ]
         if ticket.action in {"open", "pending_create"}:
             lines.append(text("manual_demo.confirm.pilot_account"))
@@ -156,18 +171,22 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
             return
         dialog = QtWidgets.QMessageBox(self)
         dialog.setObjectName("ManualDemoConfirmation")
-        dialog.setIcon(QtWidgets.QMessageBox.Question)
-        dialog.setWindowTitle(self._language.text("manual_demo.confirm_title"))
+        live = self._environment is IGEnvironment.LIVE
+        dialog.setIcon(QtWidgets.QMessageBox.Warning if live else QtWidgets.QMessageBox.Question)
+        dialog.setWindowTitle(self._text(
+            "manual_live.confirm_title" if live else "manual_demo.confirm_title"
+        ))
         dialog.setTextFormat(QtCore.Qt.PlainText)
-        dialog.setText(f"{self._language.text('manual_demo.confirm_text')}\n\n{summary}")
+        intro = self._text("manual_live.confirm_text" if live else "manual_demo.confirm_text")
+        dialog.setText(f"{intro}\n\n{summary}")
         dialog.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
         dialog.setDefaultButton(QtWidgets.QMessageBox.No)
         dialog.setEscapeButton(QtWidgets.QMessageBox.No)
         dialog.button(QtWidgets.QMessageBox.Yes).setText(
-            self._language.text("manual_demo.confirm_yes")
+            self._text("manual_live.confirm_yes" if live else "manual_demo.confirm_yes")
         )
         dialog.button(QtWidgets.QMessageBox.No).setText(
-            self._language.text("manual_demo.confirm_no")
+            self._text("manual_demo.confirm_no")
         )
         self._confirmation = dialog
         self._confirmation_ticket = (ticket_id, self._epoch)
@@ -360,11 +379,11 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
 
     def set_status_key(self, key: str) -> None:
         self._status_key = key
-        self.status.setText(self._language.text(key) if key else "")
+        self.status.setText(self._text(key) if key else "")
         self.status.setVisible(bool(key))
 
     def retranslate_ui(self) -> None:
-        text = self._language.text
+        text = self._text
         widgets = {
             "entry_group": self.entry_group,
             "product": self._product_label,

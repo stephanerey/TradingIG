@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.qt_manual_demo_controller import (
     ManualDemoConfirmation,
@@ -32,6 +33,7 @@ class PositionsPage(QtWidgets.QWidget):
     ) -> None:
         super().__init__()
         self._language = language
+        self._manual_environment = IGEnvironment.DEMO
         self._snapshot: DashboardVM | None = None
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -105,6 +107,8 @@ class PositionsPage(QtWidgets.QWidget):
         panel.reconcile_requested.connect(controller.reconcile)
         panel.openings_blocked_changed.connect(controller.set_openings_blocked)
         controller.context_changed.connect(panel.set_context)
+        controller.environment_changed.connect(panel.set_environment)
+        controller.environment_changed.connect(self._set_manual_environment)
         controller.candidates_changed.connect(panel.set_candidates)
         controller.positions_changed.connect(panel.set_positions)
         controller.busy_changed.connect(panel.set_busy)
@@ -115,6 +119,11 @@ class PositionsPage(QtWidgets.QWidget):
         controller.confirmation_ready.connect(self._show_manual_demo_ticket)
         controller.publish_current()
         return panel
+
+    def _set_manual_environment(self, environment: IGEnvironment) -> None:
+        if self._manual_environment is not environment:
+            self._manual_environment = environment
+            self.retranslate_ui()
 
     def _show_manual_demo_ticket(self, ticket: ManualDemoConfirmation) -> None:
         panel = (
@@ -133,11 +142,14 @@ class PositionsPage(QtWidgets.QWidget):
         if status is None:
             self.manual_demo_submission.hide()
             return
-        text = self._language.text(status.status_key)
+        text = self._manual_text(status.status_key)
         if status.reason_key:
-            text = text.format(reason=self._language.text(status.reason_key))
+            text = text.format(reason=self._manual_text(status.reason_key))
         self.manual_demo_submission.setText(text)
         self.manual_demo_submission.show()
+
+    def _manual_text(self, key: str) -> str:
+        return self._language.text(key, ig_environment=self._manual_environment.value.upper())
 
     def _add_paper_persistence_controls(self) -> None:
         controls = QtWidgets.QWidget()
@@ -210,6 +222,8 @@ class PositionsPage(QtWidgets.QWidget):
             if self.manual_demo_panel is None
             else "positions.safety_manual_demo"
         )
+        if self._manual_environment is IGEnvironment.LIVE:
+            safety_key = "positions.safety_manual_live"
         self.safety.setText(self._language.text(safety_key))
         self._render_submission_status()
         spec = PAGE_SPEC_BY_KEY["positions"]
@@ -217,7 +231,7 @@ class PositionsPage(QtWidgets.QWidget):
             self.tabs.setTabText(index, self._language.text(key))
         if self.manual_demo_panel is not None:
             index = self.tabs.indexOf(self.manual_demo_panel)
-            self.tabs.setTabText(index, self._language.text("manual_demo.tab"))
+            self.tabs.setTabText(index, self._manual_text("manual_demo.tab"))
             self.manual_demo_panel.retranslate_ui()
         self.paper_model.retranslate_ui()
         if isinstance(self.open_panel, ManualDemoPositionsPanel):

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from threading import Event
@@ -98,6 +99,48 @@ def test_watch_reports_old_public_sources_as_stale_while_paused(tmp_path):
     snapshot = service.snapshot(running=False, busy=False, discovery_enabled=False)
     assert snapshot.sources[0].status == "stale"
     assert snapshot.sources[0].last_success_at_utc == NOW
+
+
+def test_watch_source_reports_unique_useful_items_and_its_attested_delay_sample(tmp_path):
+    journal = _journal(tmp_path)
+    clock = [NOW]
+
+    def item(identity, *, relevant=False, verification="official", delay=None):
+        return WatchItem(
+            identity, "Test headline", "News source", f"https://example.test/{identity}",
+            ContextCategory.GROWTH, NOW,
+            published_at_utc=NOW - timedelta(seconds=delay) if delay is not None else None,
+            verification=verification,
+            markets=(CanonicalUnderlyingId.US_TECH_100,) if relevant else (),
+        )
+
+    rows = (item("relevant", relevant=True, delay=1), item("other", delay=9), item("unknown"))
+    variant = replace(rows[1], title="Slightly different title for the same publication")
+    sources = (
+        WatchSource(
+            "official", "Official", "official", 180, lambda _: WatchResult((*rows, variant)),
+        ),
+        WatchSource("discovery", "Discovery", "discovery", 180, lambda _: WatchResult((
+            item("search", relevant=True, verification="unconfirmed", delay=6),
+        ))),
+    )
+    service = MarketWatchService(sources, journal, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    official, discovery = _snapshot(service).sources
+    assert (official.useful_items, official.observed_items) == (1, 3)
+    assert official.useful_markets == (CanonicalUnderlyingId.US_TECH_100,)
+    assert official.publication_delay_samples == 2
+    assert official.publication_delay_seconds == 5
+    assert official.publication_delay_measured_at_utc == NOW
+    assert (discovery.useful_items, discovery.observed_items) == (0, 1)
+    assert discovery.publication_delay_seconds is None
+
+    clock[0] += timedelta(seconds=181)
+    restarted = MarketWatchService(sources, journal, now=lambda: clock[0])
+    restarted.collect(discovery_enabled=False, cancelled=lambda: False)
+    measured = _snapshot(restarted).sources[0]
+    assert measured.publication_delay_seconds == 5
+    assert measured.publication_delay_measured_at_utc == NOW
 
 
 def test_watch_reloads_last_attempt_and_measures_gap_after_failure(tmp_path):

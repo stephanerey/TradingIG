@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.instruments import MarketDetails
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.products import ProductDirection
@@ -36,6 +37,7 @@ class DemoBarrierObservation:
     quoted_at_utc: datetime | None
     undelayed: bool
     quote_source: str = "rest"
+    environment: IGEnvironment = IGEnvironment.DEMO
 
     def estimate(
         self, *, quantity: Decimal, target: Decimal | None, now: datetime,
@@ -73,6 +75,7 @@ def build_demo_barrier_observation(
     direction: ProductDirection,
     received_at: datetime,
     account_ref: str,
+    environment: IGEnvironment = IGEnvironment.DEMO,
 ) -> DemoBarrierObservation | None:
     instrument = details.raw.get("instrument")
     if (
@@ -113,6 +116,7 @@ def build_demo_barrier_observation(
             or _absolute_quote_time(snapshot.get("updateTimeUTC"))
         ),
         undelayed=type(snapshot.get("delayTime")) is int and snapshot["delayTime"] == 0,
+        environment=environment,
     )
 
 

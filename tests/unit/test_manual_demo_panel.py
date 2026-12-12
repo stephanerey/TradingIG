@@ -16,7 +16,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoPosition,
     DemoWorkingOrder,
 )
-from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
+from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL, IG_LIVE_BASE_URL
 from trading_ig_assistant.app import qt_manual_demo_controller
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.dashboard import (
@@ -48,6 +48,7 @@ DEMO_SCOPE = "opaque-demo-scope"
 
 class _Runtime:
     generation_id = 1
+    manual_live_enabled = False
 
     def __init__(self) -> None:
         self.active_ig_connection = _active_account(IGEnvironment.DEMO)
@@ -63,6 +64,18 @@ class _Runtime:
         assert generation_id == self.generation_id
         return None
 
+    @contextmanager
+    def manual_live_session(self, expected, account_id):
+        assert self.manual_live_enabled
+        assert expected is self.active_ig_connection
+        assert expected.environment is IGEnvironment.LIVE
+        assert account_id == expected.current_account_id
+        yield object()
+
+    def read_manual_live_quote(self, generation_id):
+        assert generation_id == self.generation_id and self.manual_live_enabled
+        return None
+
 
 def _active_account(
     environment: IGEnvironment, account_id: str = "private-account-id"
@@ -70,7 +83,7 @@ def _active_account(
     account = Account(account_id, "test CFD", "CFD", "EUR")
     adapter = SimpleNamespace(
         environment=environment,
-        base_url=IG_DEMO_BASE_URL,
+        base_url=IG_LIVE_BASE_URL if environment is IGEnvironment.LIVE else IG_DEMO_BASE_URL,
         session=SimpleNamespace(current_account_id=account.account_id),
     )
     return ActiveIGConnection(environment, account.account_id, [account], adapter)
@@ -376,6 +389,71 @@ def test_working_order_confirmation_is_invalidated_on_switch_to_live(integrated_
     assert not panel.arm_openings.isEnabled() and not panel.refresh.isEnabled()
     assert panel.orders.rowCount() == 0
     assert execution.submissions == []
+
+
+def test_live_ticket_is_explicit_scoped_unarmed_and_rejected_after_account_change(
+    integrated_panel, monkeypatch,
+):
+    runtime, execution, controller, panel = integrated_panel
+    executions = []
+
+    def execution_factory(*_args, **kwargs):
+        executions.append(kwargs)
+        return execution
+
+    monkeypatch.setattr(qt_manual_demo_controller, "ManualDemoExecution", execution_factory)
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE, "fixture-live-A1")
+    runtime.generation_id += 1
+    controller.sync_context()
+    assert not panel.refresh.isEnabled()
+    assert not executions
+
+    runtime.manual_live_enabled = True
+    controller.sync_context()
+    assert panel.refresh.isEnabled()
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    assert executions[-1]["environment"] is IGEnvironment.LIVE
+    assert not executions[-1]["live_opening_armed"]()
+    assert not panel.arm_openings.isChecked()
+    assert not panel.prepare_open.isEnabled()
+
+    def prepare():
+        panel.arm_openings.click()
+        panel.product.setCurrentIndex(1)
+        panel.direction.setCurrentIndex(0)
+        panel.quantity.setText("0.5")
+        panel.stop_distance.setText("15")
+        panel.prepare_open.click()
+        for _ in range(100):
+            QtTest.QTest.qWait(5)
+            if panel._confirmation is not None:
+                break
+        assert panel._confirmation is not None
+        return panel._confirmation
+
+    dialog = prepare()
+    assert executions[-1]["live_opening_armed"]()
+    assert "IG LIVE" in dialog.windowTitle()
+    assert "real IG account" in dialog.text()
+    assert "…A1" in dialog.text()
+    assert dialog.defaultButton() == dialog.button(QtWidgets.QMessageBox.No)
+    assert execution.submissions == []
+    runtime.active_ig_connection = _active_account(IGEnvironment.LIVE, "fixture-live-B2")
+    runtime.generation_id += 1
+    controller.sync_context()
+    assert panel._confirmation is None and not panel.arm_openings.isChecked()
+    assert not executions[-1]["live_opening_armed"]()
+    assert execution.submissions == []
+
+    panel.refresh.click()
+    _wait_until_idle(controller)
+    dialog = prepare()
+    assert "…B2" in dialog.text()
+    dialog.button(QtWidgets.QMessageBox.Yes).click()
+    _wait_until_idle(controller)
+    assert len(execution.submissions) == 1
+    assert executions[-1]["environment"] is IGEnvironment.LIVE
 
 
 def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):

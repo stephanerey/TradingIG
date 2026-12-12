@@ -12,6 +12,7 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.app.projections.research_diagnostics import MarketSeriesHealthVM
 from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
 from trading_ig_assistant.domain.market_data import ChartPriceBasis
+from trading_ig_assistant.domain.market_history import MarketDataIssueKind
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.replay import ReplayMode
@@ -25,9 +26,15 @@ from trading_ig_assistant.services.market_sentiment_economics_service import (
 from trading_ig_assistant.services.market_sentiment_replay_service import (
     MAX_SENTIMENT_REPLAY_CANDLES,
 )
-from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortemVariant
+from trading_ig_assistant.services.replay_postmortem_service import (
+    ReplayPostmortemVariant,
+    summarize_replay_context,
+    technical_reference_for_filtered_signal,
+)
 from trading_ig_assistant.services.strategy_lab_runner import (
     MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET,
+    MAX_STRATEGY_LAB_WINDOWED_CANDLES,
+    MAX_STRATEGY_LAB_WINDOWED_DAYS,
     StrategyLabArchiveSelection,
     StrategyLabExperimentResult,
     StrategyLabRunRequest,
@@ -38,7 +45,8 @@ from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.utils.money import format_money
 
 _REFERENCES = dict(INITIAL_IG_REFERENCE_EPICS)
-_MODES = ("fixture", "archive", "capacity_fixture", "capacity_archive")
+_MODES = ("fixture", "archive", "archive_windows", "capacity_fixture", "capacity_archive")
+_ARCHIVE_MODES = frozenset({"archive", "archive_windows", "capacity_archive"})
 _STRATEGIES = ("trend_follow", "breakout", "pullback")
 _PROFILES = ("standard", "prudent", "reactif", "comparison")
 _RESULT_COLUMNS = ("profile", "variant", "window", "sample", "entries", "closed", "pnl", "drawdown")
@@ -49,7 +57,7 @@ _REPLAY_MODES = (
 )
 _DATASET_ERRORS = frozenset({
     "EMPTY_DATASET", "DATASET_LIMIT_EXCEEDED", "INSUFFICIENT_WARMUP", "DATASET_GAP",
-    "INVALID_RECEIPT",
+    "INVALID_RECEIPT", "WINDOW_LIMIT_EXCEEDED",
 })
 _EXPLANATIONS = {
     "BRACKET_BREACHED_AT_OPEN": "lab.reason.levels",
@@ -122,6 +130,9 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self.status = QtWidgets.QLabel()
         self.status.setObjectName("strategyLabStatus")
         self.status.setWordWrap(True)
+        self.coverage_button = QtWidgets.QPushButton()
+        self.coverage_button.setObjectName("strategyLabCoverage")
+        self.coverage_button.hide()
         self.result_table = QtWidgets.QTableWidget(0, len(_RESULT_COLUMNS))
         self.result_table.setObjectName("strategyLabResults")
         self.result_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -169,7 +180,10 @@ class StrategyLabPanel(QtWidgets.QWidget):
         for button in (self.run_button, self.cancel_button, self.export_button, self.ai_button):
             controls.addWidget(button)
         layout.addLayout(controls)
-        layout.addWidget(self.status)
+        coverage_row = QtWidgets.QHBoxLayout()
+        coverage_row.addWidget(self.status, stretch=1)
+        coverage_row.addWidget(self.coverage_button)
+        layout.addLayout(coverage_row)
         layout.addWidget(self.result_table, stretch=1)
         layout.addWidget(self.detail)
 
@@ -179,6 +193,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self.cancel_button.clicked.connect(controller.cancel)
         self.export_button.clicked.connect(self._export)
         self.ai_button.clicked.connect(self._request_ai)
+        self.coverage_button.clicked.connect(self._show_archive_coverage)
         self.result_table.currentCellChanged.connect(self._show_detail)
         controller.busy_changed.connect(self._set_busy)
         controller.progress.connect(self._set_progress)
@@ -289,6 +304,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self.cancel_button.setText(tr("lab.cancel"))
         self.export_button.setText(tr("lab.export"))
         self.ai_button.setText(tr("lab.ai"))
+        self.coverage_button.setText(tr("lab.archive.details"))
         for combo, group, options in (
             (self.mode, "source", _MODES),
             (self.strategy, "strategy", _STRATEGIES),
@@ -311,7 +327,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
 
     def _sync_controls(self) -> None:
         mode = self.mode.currentData()
-        is_archive = mode in {"archive", "capacity_archive"}
+        is_archive = mode in _ARCHIVE_MODES
         is_capacity = mode in {"capacity_fixture", "capacity_archive"}
         for key in ("environment", "market", "basis", "start", "end"):
             self._field_labels[key].setVisible(is_archive)
@@ -341,7 +357,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
         archive = None
         capacity = None
         selected_account = None
-        if mode in {"archive", "capacity_archive"}:
+        if mode in _ARCHIVE_MODES:
             environment = self.environment.currentData()
             account_ref = self._account_refs.get(environment)
             if account_ref is None:
@@ -359,8 +375,13 @@ class StrategyLabPanel(QtWidgets.QWidget):
                     return
             starts = _edit_utc(self.start_at)
             ends = _edit_utc(self.end_at)
-            if ends <= starts or ends - starts > timedelta(minutes=self._archive_limit()):
-                self._set_status("period")
+            separate = mode == "archive_windows"
+            span = (
+                timedelta(days=MAX_STRATEGY_LAB_WINDOWED_DAYS) if separate
+                else timedelta(minutes=self._archive_limit())
+            )
+            if ends <= starts or ends - starts > span:
+                self._set_status("windowed_period" if separate else "period")
                 return
             selections = tuple(
                 StrategyLabArchiveSelection(
@@ -374,7 +395,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
                 )
                 for key in markets
             )
-            if mode == "archive":
+            if mode in {"archive", "archive_windows"}:
                 archive = selections[0]
             else:
                 capacity = selections
@@ -407,6 +428,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
                 ),
                 currency=currency,
                 mode=replay_mode,
+                separate_windows=mode == "archive_windows",
             )
         except ValueError:
             self._set_status("run")
@@ -434,7 +456,9 @@ class StrategyLabPanel(QtWidgets.QWidget):
         self._research_result = result
         self._capacity_result = ()
         self._render_results()
-        if result.synthetic:
+        if result.windows:
+            self._set_status("archive_windows")
+        elif result.synthetic:
             self._set_status(
                 "synthetic_exploration" if result.mode is ReplayMode.EX_POST_DISCOVERY
                 else "synthetic"
@@ -474,6 +498,7 @@ class StrategyLabPanel(QtWidgets.QWidget):
         tr = self._language.text
         message = tr(f"lab.status.{self._status_key}").format(
             current=current, total=total, limit=self._archive_limit(),
+            days=MAX_STRATEGY_LAB_WINDOWED_DAYS,
         )
         if self._status_gap is not None:
             start, end = self._status_gap
@@ -494,11 +519,86 @@ class StrategyLabPanel(QtWidgets.QWidget):
                     windows=len(plan.folds), train=plan.train_points,
                     validation=plan.validation_points, test=plan.test_points,
                 )
+            if result.windows:
+                closures = sum(
+                    item.issue_kind is MarketDataIssueKind.EXPECTED_CLOSURE
+                    for item in result.breaks
+                )
+                message += "\n" + tr("lab.run_windows").format(
+                    tested=sum(window.tested for window in result.windows),
+                    total=len(result.windows), closures=closures,
+                    other=len(result.breaks) - closures,
+                )
+            if result.declined is not None:
+                message += "\n" + tr("lab.audit.summary").format(count=len(result.declined.rows))
         self.status.setText(message)
+        self.coverage_button.setVisible(
+            self._research_result is not None
+            and bool(self._research_result.windows or self._research_result.declined is not None)
+        )
+
+    def _show_archive_coverage(self) -> None:
+        result = self._research_result
+        if result is None or (not result.windows and result.declined is None):
+            return
+        tr = self._language.text
+        dialog = QtWidgets.QDialog(self)
+        dialog.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        dialog.setWindowTitle(tr("lab.archive.details"))
+        dialog.resize(780, 430)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        display = QtWidgets.QPlainTextEdit(self._archive_coverage_detail(result), dialog)
+        display.setReadOnly(True)
+        layout.addWidget(display)
+        controls = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close, parent=dialog)
+        controls.rejected.connect(dialog.reject)
+        layout.addWidget(controls)
+        dialog.open()
+
+    def _archive_coverage_detail(self, result: StrategyLabRunResult) -> str:
+        tr = self._language.text
+        windows = (
+            tr("lab.archive.window_detail").format(
+                number=item.number, candles=item.candle_count,
+                start=_utc_text(item.starts_at_utc), end=_utc_text(item.ends_at_utc),
+                state=tr("lab.archive.tested" if item.tested else "lab.archive.too_short"),
+            )
+            for item in result.windows
+        )
+        breaks = (
+            tr("lab.archive.break_detail").format(
+                kind=tr(f"lab.archive.break.{item.issue_kind.value}"),
+                start=_utc_text(item.starts_at_utc), end=_utc_text(item.ends_at_utc),
+            )
+            for item in result.breaks
+        )
+        lines = []
+        if result.windows:
+            lines.extend((tr("lab.archive.coverage"), *windows, *breaks))
+        if result.declined is not None:
+            lines.extend((
+                "", tr("lab.audit.heading"),
+                tr("lab.audit.summary").format(count=len(result.declined.rows)),
+            ))
+            if result.declined.rows:
+                lines.append(tr("lab.audit.unmeasurable"))
+            if result.declined.limited:
+                lines.append(tr("lab.audit.limited"))
+            lines.extend(
+                tr("lab.audit.row").format(
+                    at=_utc_text(item.decided_at_utc),
+                    state=tr(f"monitor.state.{item.state.value}"),
+                    reasons=", ".join(item.reason_codes),
+                )
+                for item in result.declined.rows
+            )
+        return "\n".join(lines).lstrip()
 
     def _archive_limit(self) -> int:
         if self.mode.currentData() == "capacity_archive":
             return MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET
+        if self.mode.currentData() == "archive_windows":
+            return MAX_STRATEGY_LAB_WINDOWED_CANDLES
         return MAX_SENTIMENT_REPLAY_CANDLES
 
     def _render_results(self) -> None:
@@ -516,6 +616,10 @@ class StrategyLabPanel(QtWidgets.QWidget):
                             tr("lab.window.full") if fold.postmortem.test_partition is None
                             else str(fold.number)
                         )
+                        if experiment.window_number is not None:
+                            window = tr("lab.window.archive").format(
+                                number=experiment.window_number, fold=window,
+                            )
                         rows.append((
                             tr(f"lab.profile.{experiment.profile}"),
                             tr(f"lab.variant.{variant.variant.value}"),
@@ -565,6 +669,10 @@ class StrategyLabPanel(QtWidgets.QWidget):
                 tr("lab.window.full") if report.test_partition is None
                 else tr("lab.window.test").format(fold=fold_number)
             )
+            if experiment.window_number is not None:
+                window = tr("lab.window.archive").format(
+                    number=experiment.window_number, fold=window,
+                )
             text = tr("lab.sample_detail").format(
                 window=window, sample=len(report.rows), start=_utc_text(report.starts_at_utc),
                 end=_utc_text(report.ends_at_utc), dataset=report.dataset_sha256[:12],
@@ -596,6 +704,34 @@ class StrategyLabPanel(QtWidgets.QWidget):
                 )
             else:
                 text += "\n" + tr("lab.metrics_empty")
+            groups = summarize_replay_context(report, variant.variant)
+            details = " · ".join(
+                tr("lab.regime.group").format(
+                    context=tr(f"lab.regime.{group.context}"),
+                    decisions=group.decisions, closed=group.closed,
+                    pnl=(
+                        self._money(group.net_pnl, report.currency)
+                        if group.net_pnl is not None else "—"
+                    ),
+                )
+                for group in groups
+            )
+            text += "\n" + tr("lab.regime.summary").format(
+                market=tr(f"lab.market.{report.market.value}"), detail=details,
+            )
+            forced = sum(group.forced_closes for group in groups)
+            if forced and experiment.window_number is not None:
+                text += "\n" + tr("lab.archive.forced_closes").format(count=forced)
+            references = [
+                technical_reference_for_filtered_signal(entry, outcome)[0]
+                for entry in report.rows
+                for outcome in entry.outcomes if outcome.variant is variant.variant
+            ]
+            filtered = sum(status is not None for status in references)
+            if filtered:
+                text += "\n" + tr("lab.regime.references").format(
+                    measurable=references.count("technical_comparison"), total=filtered,
+                )
         elif 0 <= row < len(self._capacity_result):
             item = self._capacity_result[row]
             text = self._language.text("lab.capacity_detail").format(

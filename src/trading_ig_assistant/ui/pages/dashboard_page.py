@@ -9,6 +9,7 @@ from math import ceil
 import pyqtgraph as pg
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.common import Amount, Availability
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.optimization import OptimizationReviewVM
@@ -33,6 +34,7 @@ class DashboardPage(QtWidgets.QWidget):
     ) -> None:
         super().__init__()
         self._language = language
+        self._manual_environment = IGEnvironment.DEMO
         self._snapshot: DashboardVM | None = None
         self._optimization: OptimizationReviewVM | None = None
         self._scanner_snapshot: ScannerVM | None = None
@@ -166,6 +168,7 @@ class DashboardPage(QtWidgets.QWidget):
                 language, manual_demo, allow_refresh=False
             )
             self.tabs.addTab(self.manual_demo_dashboard, "")
+            manual_demo.environment_changed.connect(self._set_manual_environment)
         self.tabs.addTab(self.overview, "")
         self.tabs.addTab(self.performance, "")
         self.tabs.addTab(self.ai_improvement, "")
@@ -269,7 +272,7 @@ class DashboardPage(QtWidgets.QWidget):
             self.tabs.setTabText(self.tabs.indexOf(panel), self._language.text(label))
         if self.manual_demo_dashboard is not None:
             index = self.tabs.indexOf(self.manual_demo_dashboard)
-            self.tabs.setTabText(index, self._language.text("tab.dashboard_ig_demo"))
+            self.tabs.setTabText(index, self._manual_text("tab.dashboard_ig_demo"))
             self.manual_demo_dashboard.retranslate_ui()
         self.simulation_monitoring.retranslate_ui()
         self.ai_evidence.setHorizontalHeaderLabels(
@@ -321,7 +324,7 @@ class DashboardPage(QtWidgets.QWidget):
         if self.manual_demo_dashboard is not None and (
             self.tabs.currentWidget() is self.manual_demo_dashboard
         ):
-            self.scope_label.setText(text("dashboard.scope.ig_demo"))
+            self.scope_label.setText(self._manual_text("dashboard.scope.ig_demo"))
         elif self._snapshot is None:
             self.scope_label.setText(text("dashboard.scope.unavailable"))
         else:
@@ -330,6 +333,14 @@ class DashboardPage(QtWidgets.QWidget):
                     timestamp=_utc_text(self._snapshot.generated_at_utc)
                 )
             )
+
+    def _set_manual_environment(self, environment: IGEnvironment) -> None:
+        if self._manual_environment is not environment:
+            self._manual_environment = environment
+            self.retranslate_ui()
+
+    def _manual_text(self, key: str) -> str:
+        return self._language.text(key, ig_environment=self._manual_environment.value.upper())
 
     def _refresh_monitoring_summary(self) -> None:
         counts = Counter(ticket.state for ticket in self._scanner_tickets)

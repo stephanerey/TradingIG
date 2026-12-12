@@ -1,12 +1,24 @@
+from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
 
 from trading_ig_assistant.adapters.credentials import IGCredentials
-from trading_ig_assistant.adapters.ig_rest import IGAPIError, IGSession
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, DemoScopeError
+from trading_ig_assistant.adapters.ig_rest import (
+    IGAPIError,
+    IGRestAdapter,
+    IGSession,
+    LiveTradingDisabledError,
+)
 from trading_ig_assistant.app.config import IGEnvironment
-from trading_ig_assistant.app.runtime.ig_session_runtime import ReadOnlyIGSessionRuntime
+from trading_ig_assistant.app.runtime.ig_session_runtime import (
+    ActiveIGConnection,
+    ReadOnlyIGSessionRuntime,
+)
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.services.ig_connection_service import (
     AccountSwitchNotConfirmedError,
     IGConnectionRequest,
@@ -109,6 +121,66 @@ def test_manual_demo_pins_runtime_account_until_worker_finishes() -> None:
                 pytest.fail("a stale ticket reached the broker")
         runtime.disconnect()
         assert adapter.logged_out
+
+
+def test_manual_live_requires_opt_in_and_only_owns_the_attested_runtime_scope() -> None:
+    http = mock.Mock()
+    adapter = IGRestAdapter(environment=IGEnvironment.LIVE, http_client=http)
+    adapter._session = IGSession("fake-cst", "fake-token", "ACCOUNT-A")
+    connection = ActiveIGConnection(IGEnvironment.LIVE, "ACCOUNT-A", [], adapter)
+    default_runtime = ReadOnlyIGSessionRuntime()
+    default_runtime.replace_for_legacy_migration(connection)
+
+    with pytest.raises(RuntimeError, match="live_disabled"):
+        with default_runtime.manual_live_session(connection, "ACCOUNT-A"):
+            pytest.fail("default runtime provided LIVE mutation access")
+
+    enabled_runtime = ReadOnlyIGSessionRuntime(manual_live_enabled=True)
+    enabled_runtime.replace_for_legacy_migration(connection)
+    with pytest.raises(RuntimeError, match="context_changed"):
+        with enabled_runtime.manual_demo_session(connection, "ACCOUNT-A"):
+            pytest.fail("DEMO context provided LIVE mutation access")
+    with pytest.raises(RuntimeError, match="context_changed"):
+        with enabled_runtime.manual_live_session(connection, "ACCOUNT-B"):
+            pytest.fail("wrong account provided LIVE mutation access")
+    with enabled_runtime.manual_live_session(connection, "ACCOUNT-A") as broker:
+        assert broker.environment is IGEnvironment.LIVE
+        assert adapter.read_only is True
+        with pytest.raises(LiveTradingDisabledError):
+            adapter.create_otc_position()
+        with pytest.raises(RuntimeError, match="busy"):
+            enabled_runtime.disconnect()
+    with pytest.raises(DemoScopeError, match="authorization"):
+        broker.positions()
+    http.request.assert_not_called()
+
+
+def test_runtime_live_quotes_are_bound_to_live_account_and_generation() -> None:
+    runtime = TradingRuntime(manual_live_enabled=True)
+    generation = runtime.begin_generation()
+    connection = ActiveIGConnection(
+        IGEnvironment.LIVE, "ACCOUNT-A", [], IGRestAdapter(IGEnvironment.LIVE)
+    )
+    now = datetime(2026, 12, 12, 12, tzinfo=UTC)
+    quote = Quote(PILOT_EPIC, 8000, 8001, timestamp_ms=int(now.timestamp() * 1000))
+
+    runtime.publish_manual_live_price(generation, quote, now)
+    assert runtime.read_manual_live_quote(generation) is None
+    runtime.replace_ig_connection_for_legacy_migration(connection)
+    runtime.publish_manual_demo_price(generation, quote, now)
+    assert runtime.read_manual_live_quote(generation) is None
+    stale_owner = ActiveIGConnection(IGEnvironment.LIVE, "ACCOUNT-A", [], connection.adapter)
+    runtime.publish_manual_live_price(generation, quote, now, expected=stale_owner)
+    assert runtime.read_manual_live_quote(generation) is None
+    runtime.publish_manual_live_price(generation, quote, now)
+    assert runtime.read_manual_live_quote(generation) is not None
+    connection.current_account_id = "ACCOUNT-B"
+    assert runtime.read_manual_live_quote(generation) is None
+    runtime.publish_manual_live_price(generation, quote, now)
+    assert runtime.read_manual_live_quote(generation) is not None
+    current_generation = runtime.begin_generation()
+    runtime.publish_manual_live_price(generation, quote, now)
+    assert runtime.read_manual_live_quote(current_generation) is None
 
 
 def test_read_only_session_runtime_rejects_a_second_active_adapter() -> None:

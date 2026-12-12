@@ -1,4 +1,4 @@
-"""Broker evidence and mutations for the supervised manual IG DEMO pilot."""
+"""Broker evidence and mutations for the supervised manual IG pilot."""
 
 from __future__ import annotations
 
@@ -11,10 +11,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 from trading_ig_assistant.adapters.ig_rest import (
-    IG_DEMO_BASE_URL,
     IGAPIError,
     IGRestAdapter,
+    IGSession,
     LiveTradingDisabledError,
+    ig_base_url,
 )
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
@@ -51,7 +52,7 @@ _EUR_AMOUNT = re.compile(
 
 
 class DemoScopeError(LiveTradingDisabledError):
-    """The active session or trade is outside the authorized DEMO pilot."""
+    """The active session or trade is outside the authorized manual pilot."""
 
 
 class DemoPreflightError(DemoScopeError):
@@ -181,11 +182,17 @@ class DemoOrderHistory:
 class IGManualDemoAdapter:
     """Use the already active IG DEMO session for a single attested account."""
 
+    _environment = IGEnvironment.DEMO
+
     def __init__(self, adapter: IGRestAdapter, account_id: str) -> None:
         self._adapter = adapter
         self._account_id = account_id
         self._session = adapter.session
         self._require_scope()
+
+    @property
+    def environment(self) -> IGEnvironment:
+        return self._environment
 
     def accounts(self) -> tuple[Account, ...]:
         return tuple(
@@ -195,7 +202,7 @@ class IGManualDemoAdapter:
 
     def market(self, epic: str) -> DemoMarket:
         if epic != PILOT_EPIC:
-            raise DemoScopeError("Only the pilot market may be read for manual IG DEMO execution.")
+            raise DemoScopeError("Only the pilot market may be read for manual IG execution.")
         body = self._request("GET", f"/markets/{PILOT_EPIC}", version="3")
         market = _parse_market(body)
         if market.epic != epic:
@@ -235,7 +242,7 @@ class IGManualDemoAdapter:
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
     ) -> DemoDayLedger:
         if currency != PILOT_CURRENCY:
-            raise DemoScopeError("Only EUR is authorized for the manual IG DEMO ledger.")
+            raise DemoScopeError("Only EUR is authorized for the manual IG ledger.")
         _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(hours=25))
         query = urlencode(
             {
@@ -362,9 +369,9 @@ class IGManualDemoAdapter:
     ) -> str:
         _require_pilot_instrument(epic, expiry, currency)
         if not isinstance(direction, OrderDirection):
-            raise DemoScopeError("Manual IG DEMO requires a recognized order direction.")
+            raise DemoScopeError("Manual IG requires a recognized order direction.")
         if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
-            raise DemoScopeError("Manual IG DEMO requires the exact pilot trade size.")
+            raise DemoScopeError("Manual IG requires the exact pilot trade size.")
         reference = _identifier(deal_reference, _REFERENCE)
         body = {
             "currencyCode": currency,
@@ -407,7 +414,7 @@ class IGManualDemoAdapter:
             or (position.direction is OrderDirection.BUY and stop_level <= current)
             or (position.direction is OrderDirection.SELL and stop_level >= current)
         ):
-            raise DemoScopeError("Manual IG DEMO may only tighten an existing normal fixed stop.")
+            raise DemoScopeError("Manual IG may only tighten an existing normal fixed stop.")
         body: dict[str, Any] = {"guaranteedStop": False, "trailingStop": False, "stopLevel": level}
         if position.limit_level is not None:
             body["limitLevel"] = _outbound_decimal(position.limit_level)
@@ -435,9 +442,9 @@ class IGManualDemoAdapter:
     ) -> str:
         _require_pilot_instrument(epic, PILOT_EXPIRY, PILOT_CURRENCY)
         if not isinstance(direction, OrderDirection):
-            raise DemoScopeError("Manual IG DEMO requires a recognized order direction.")
+            raise DemoScopeError("Manual IG requires a recognized order direction.")
         if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
-            raise DemoScopeError("Manual IG DEMO requires the exact pilot trade size.")
+            raise DemoScopeError("Manual IG requires the exact pilot trade size.")
         reference = _identifier(deal_reference, _REFERENCE)
         body = _working_order_body(
             order_type, level, stop_distance, limit_distance, good_till_date_utc,
@@ -475,7 +482,7 @@ class IGManualDemoAdapter:
             (order.stop_distance is not None and stop_distance > order.stop_distance)
             or (order.limit_distance is not None and limit_distance is None)
         ):
-            raise DemoScopeError("Manual IG DEMO requires the existing order protections.")
+            raise DemoScopeError("Manual IG requires the existing order protections.")
         return self._mutation(
             "PUT",
             f"{_WORKING_ORDERS_OTC_PATH}/{order.deal_id}",
@@ -536,34 +543,43 @@ class IGManualDemoAdapter:
         extra_headers: dict[str, str] | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> str:
+        if self.environment is IGEnvironment.LIVE and before_send is None:
+            raise DemoPreflightError("Manual LIVE requires a pre-submission confirmation guard.")
         # Keep a local login, logout or account switch from interleaving with the attestation/write.
         with self._adapter._session_lock:
             try:
                 session = self._request("GET", "/session", version="1")
             except (DemoScopeError, DemoProtocolError):
                 raise DemoPreflightError(
-                    "IG DEMO session attestation failed before submission."
+                    "IG session attestation failed before submission."
                 ) from None
             if (
                 session.get("accountId") != self._account_id
                 or session.get("currency") != PILOT_CURRENCY
             ):
                 raise DemoPreflightError(
-                    "IG did not attest the permitted DEMO account and currency."
+                    "IG did not attest the permitted account and currency."
                 )
             if before_send is not None:
                 before_send()
+            if self.environment is IGEnvironment.LIVE:
+                try:
+                    self._require_scope()
+                except DemoScopeError:
+                    raise DemoPreflightError(
+                        "Manual LIVE scope changed before submission."
+                    ) from None
             response = self._request(
                 method, path, version=version, body=body, extra_headers=extra_headers
             )
         return _identifier(response.get("dealReference"), _REFERENCE)
 
-    def _require_scope(self) -> None:
+    def _require_scope(self) -> IGSession:
         if (
-            self._adapter.environment is not IGEnvironment.DEMO
-            or self._adapter.base_url != IG_DEMO_BASE_URL
+            self._adapter.environment is not self.environment
+            or self._adapter.base_url != ig_base_url(self.environment)
         ):
-            raise DemoScopeError("Manual execution requires the official IG DEMO endpoint.")
+            raise DemoScopeError("Manual execution requires the official IG profile endpoint.")
         session = self._adapter.session
         if (
             not self._account_id
@@ -573,8 +589,9 @@ class IGManualDemoAdapter:
             or self._adapter.read_only is not True
         ):
             raise DemoScopeError(
-                "Manual execution requires the original authenticated IG DEMO account."
+                "Manual execution requires the original authenticated IG account."
             )
+        return session
 
     def _request(
         self,
@@ -585,7 +602,7 @@ class IGManualDemoAdapter:
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self._require_scope()
+        session = self._require_scope()
         try:
             response = self._adapter._request(
                 method,
@@ -593,18 +610,35 @@ class IGManualDemoAdapter:
                 version=version,
                 json_body=body,
                 extra_headers=extra_headers,
-                demo_session=self._session,
+                manual_scope=(self.environment, session),
             )
         except LiveTradingDisabledError:
             raise DemoScopeError(
-                "The original authenticated IG DEMO session is required."
+                "The original authenticated IG session is required."
             ) from None
         except (IGAPIError, OSError, ValueError):
-            raise DemoProtocolError("IG DEMO did not return a usable response.") from None
+            raise DemoProtocolError("IG did not return a usable manual order response.") from None
         self._require_scope()
         if not 200 <= response.status_code < 300:
-            raise DemoProtocolError("IG DEMO did not return a successful HTTP status.")
+            raise DemoProtocolError("IG did not return a successful HTTP status.")
         return _object(response.body)
+
+
+class IGManualLiveAdapter(IGManualDemoAdapter):
+    """Use the exact LIVE session while an opted-in runtime operation owns it."""
+
+    _environment = IGEnvironment.LIVE
+
+    def __init__(
+        self, adapter: IGRestAdapter, account_id: str, *, authorize: Callable[[], bool]
+    ) -> None:
+        self._authorize = authorize
+        super().__init__(adapter, account_id)
+
+    def _require_scope(self) -> IGSession:
+        if self._authorize() is not True:
+            raise DemoScopeError("Manual LIVE authorization is no longer active.")
+        return super()._require_scope()
 
 
 def _parse_market(body: dict[str, Any]) -> DemoMarket:
@@ -824,7 +858,7 @@ def _parse_activity(
 
 def _require_pilot_instrument(epic: str, expiry: str, currency: str) -> None:
     if (epic, expiry, currency) != (PILOT_EPIC, PILOT_EXPIRY, PILOT_CURRENCY):
-        raise DemoScopeError("Manual IG DEMO is restricted to the France 40 EUR cash pilot.")
+        raise DemoScopeError("Manual IG is restricted to the France 40 EUR cash pilot.")
 
 
 def _require_pilot_position(position: DemoPosition) -> None:
@@ -837,7 +871,7 @@ def _require_pilot_position(position: DemoPosition) -> None:
         or not position.size.is_finite()
         or position.size != PILOT_SIZE
     ):
-        raise DemoScopeError("Manual IG DEMO requires an attested pilot position.")
+        raise DemoScopeError("Manual IG requires an attested pilot position.")
 
 
 def _require_pilot_working_order(order: DemoWorkingOrder) -> None:
@@ -855,7 +889,7 @@ def _require_pilot_working_order(order: DemoWorkingOrder) -> None:
         or order.order_type not in _WORKING_ORDER_TYPES
         or order.time_in_force != time_in_force
     ):
-        raise DemoScopeError("Manual IG DEMO requires an attested pilot working order.")
+        raise DemoScopeError("Manual IG requires an attested pilot working order.")
 
 
 def _working_order_body(
@@ -866,7 +900,7 @@ def _working_order_body(
     good_till_date_utc: datetime | None,
 ) -> dict[str, Any]:
     if order_type not in _WORKING_ORDER_TYPES:
-        raise DemoScopeError("Manual IG DEMO requires a STOP or LIMIT working order.")
+        raise DemoScopeError("Manual IG requires a STOP or LIMIT working order.")
     body: dict[str, Any] = {
         "guaranteedStop": False,
         "level": _outbound_decimal(level),
@@ -981,7 +1015,7 @@ def _distance(value: Any) -> DemoDistance:
 
 def _outbound_decimal(value: Decimal) -> float:
     if not isinstance(value, Decimal) or not value.is_finite() or not 0 < value <= _MAX_DECIMAL:
-        raise DemoScopeError("Manual IG DEMO requires a positive bounded order value.")
+        raise DemoScopeError("Manual IG requires a positive bounded order value.")
     wire = float(value)
     wire_decimal = Decimal(str(wire))
     if wire_decimal != value or wire_decimal.as_tuple().exponent < -12:

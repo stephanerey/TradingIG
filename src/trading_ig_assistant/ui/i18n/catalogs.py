@@ -112,6 +112,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.news.reason.national_release_without_consensus": (
             "Statistique publiée, consensus indisponible"
         ),
+        "sentiment.news.reason.national_release_with_survey": (
+            "Statistique comparée à l’enquête SPF"
+        ),
         "sentiment.no_direction": "Preuves directionnelles insuffisantes",
         "sentiment.discordant": "Preuves contradictoires",
         "sentiment.risk": "Risque événementiel · {level}",
@@ -156,6 +159,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.reason.national_release_without_consensus": (
             "Statistique publiée, consensus indisponible"
         ),
+        "sentiment.reason.national_release_with_survey": "Statistique comparée à l’enquête SPF",
+        "sentiment.consensus.survey_gap": "Médiane enquête SPF {estimate} % · écart {gap} pts",
+        "sentiment.consensus.survey_evidence": (
+            "Fed de Philadelphie · enquête publiée le {day} · reçue le {received}\n{source}"
+        ),
         "sentiment.value.us_real_gdp_annualized_qoq_pct": (
             "PIB réel américain, variation trimestrielle annualisée {value} %"
         ),
@@ -169,6 +177,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watch.auto_start_save_failed": "Préférence de démarrage non enregistrée",
         "watch.discovery": "Inclure les recherches Tavily",
+        "watch.discovery_with_x": "Inclure les recherches Tavily et X",
+        "watch.discovery_with_x_tooltip": (
+            "Les recherches utilisent le quota Tavily. X est plafonné à 12 requêtes "
+            "par lancement, avec facturation possible par X."
+        ),
         "watch.discovery_tooltip": (
             "Découverte thématique et suivi ciblé de Trump et Musk selon le quota Tavily."
         ),
@@ -201,10 +214,24 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watch.column.gap": "Interruption",
         "watch.credits_tooltip": "Crédits utilisés à la dernière tentative.",
         "watch.gap_tooltip": "Interruption constatée au-delà de la cadence prévue.",
+        "watch.column.useful": "Utile / lus",
+        "watch.column.median_delay": "Retard médian",
+        "watch.useful_tooltip": (
+            "Faits officiels pertinents pour les marchés suivis / faits uniques au dernier relevé. "
+            "Publications et révisions depuis 7 jours, échéances dans les 30 jours, "
+            "enquêtes SPF récentes."
+        ),
+        "watch.median_delay_tooltip": (
+            "Délai médian entre la publication officielle horodatée et la première réception, "
+            "au dernier relevé ayant fourni des publications nouvelles."
+        ),
+        "watch.delay_sample": "Échantillon : {count} · {time}",
         "watch.time.scheduled": "Échéance · {time}",
         "watch.time.scheduled_date": "Échéance · {day}",
         "watch.time.scheduled_date_tooltip": "Heure de publication non annoncée.",
         "watch.time.published": "Publié · {time}",
+        "watch.time.published_date": "Publié · {day}",
+        "watch.time.published_date_tooltip": "Date publiée par la source. Heure inconnue.",
         "watch.time.updated": "Mis à jour · {time}",
         "watch.time.unknown": "Heure inconnue",
         "watch.time.first_receipt": "Première réception · {time}",
@@ -226,6 +253,15 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watch.source_status.quota": "Quota atteint",
         "watch.source_incomplete": "La source n’a pas pu être lue intégralement.",
         "watch.source_detail.invalid_feed_entries": "Certaines publications sont illisibles.",
+        "watch.source_detail.x_access_denied": "X a refusé la clé ou les droits du projet.",
+        "watch.source_detail.x_budget_exhausted": "Plafond de 12 requêtes X atteint.",
+        "watch.source_detail.x_network_error": "X est temporairement inaccessible.",
+        "watch.source_detail.x_page_incomplete": "Une seule page X est consultée à chaque relève.",
+        "watch.source_detail.x_poll_too_soon": "La prochaine lecture X est différée.",
+        "watch.source_detail.x_rate_limited": "X a appliqué une limite de fréquence.",
+        "watch.source_detail.x_request_failed": "X a refusé la recherche.",
+        "watch.source_detail.x_response_invalid": "Réponse X inutilisable.",
+        "watch.source_detail.x_token_missing": "Le jeton X est absent.",
         "watch.source_detail.fed_statement_unconfirmed": (
             "La décision de taux n’a pas pu être lue dans le communiqué."
         ),
@@ -257,6 +293,7 @@ CATALOGS: dict[str, dict[str, str]] = {
             "{environment} · SIMULATION · aucun ordre IG"
         ),
         "header.manual_demo_safety": "DEMO · ordres manuels confirmés",
+        "header.manual_live_safety": "LIVE · ordres réels sur confirmation",
         "header.account_family_cfd": "CFD",
         "header.account_family_options": "BARRIÈRES & OPTIONS",
         "header.account_family_spreadbet": "SPREAD BET",
@@ -311,14 +348,16 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Simulation indisponible — aucune donnée inventée"
         ),
         "dashboard.scope.paper": "SIMULATION LOCALE · état au {timestamp}",
-        "dashboard.scope.ig_demo": "IG DEMO · Lecture seule",
+        "dashboard.scope.ig_demo": "IG {ig_environment} · Lecture seule",
         "dashboard.tab.account": "Compte et positions",
         "dashboard.monitoring.summary": (
             "Prêts à confirmer {ready}  ·  En attente {waiting}  ·  Bloqués {blocked}"
             "  ·  Positions simulées ouvertes {positions}"
         ),
         "dashboard.ig_demo.positions_unchecked": "En attente de la lecture des positions chez IG.",
-        "dashboard.ig_demo.positions_unavailable": "Lecture des positions IG DEMO indisponible.",
+        "dashboard.ig_demo.positions_unavailable": (
+            "Lecture des positions IG {ig_environment} indisponible."
+        ),
         "dashboard.kpi.equity": "Equity",
         "dashboard.kpi.balance": "Solde compte IG",
         "dashboard.kpi.available": "Fonds disponibles",
@@ -433,7 +472,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watchlist.no_market": "Aucun marché de référence sélectionné.",
         "watchlist.no_product": "Aucun produit suivi",
-        "barrier_demo.title": "Barrière et niveau de knock-out · IG DEMO",
+        "barrier_demo.title": "Barrière et niveau de knock-out · IG {ig_environment}",
         "barrier_demo.quantity": "Quantité indicative",
         "barrier_demo.target": "Prime cible (points)",
         "barrier_demo.none": "Aucune",
@@ -639,10 +678,22 @@ CATALOGS: dict[str, dict[str, str]] = {
             "IG DEMO manuel pour les positions au marché. "
             "En attente pour les ordres STOP et LIMIT. IG LIVE est en lecture seule."
         ),
-        "manual_demo.tab": "IG DEMO manuel",
-        "manual_demo.unavailable": "Connectez un compte CFD IG DEMO admissible.",
-        "manual_demo.ready": "Compte IG DEMO connecté. Rafraîchissez les positions du courtier.",
-        "manual_demo.entry_group": "Ouverture au marché · CFD IG DEMO",
+        "positions.safety_manual_live": (
+            "IG LIVE · Compte réel. Chaque ordre exige une confirmation explicite."
+        ),
+        "manual_live.confirm_title": "IG LIVE · Confirmer l’opération réelle",
+        "manual_live.confirm_text": "Ta confirmation enverra cette opération au compte IG réel.",
+        "manual_live.confirm_yes": "Envoyer sur IG LIVE",
+        "manual_demo.error.live_disabled": "Le lancement courant utilise IG LIVE en lecture seule.",
+        "manual_demo.error.live_openings_disarmed": (
+            "Autorisez les ouvertures pour ce compte LIVE et préparez à nouveau l’opération."
+        ),
+        "manual_demo.tab": "IG {ig_environment} manuel",
+        "manual_demo.unavailable": "Connectez un compte CFD IG {ig_environment} admissible.",
+        "manual_demo.ready": (
+            "Compte IG {ig_environment} connecté. Rafraîchissez les positions du courtier."
+        ),
+        "manual_demo.entry_group": "Ouverture au marché · CFD IG {ig_environment}",
         "manual_demo.product": "Contrat IG",
         "manual_demo.product_prompt": "Choisir le contrat du pilote",
         "manual_demo.direction": "Sens",
@@ -659,9 +710,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.stop_estimate": "Perte indicative au stop {value}",
         "manual_demo.limit_estimate": "Gain brut indicatif {value}",
         "manual_demo.estimate_tooltip": "Estimation hors spread, glissement et frais.",
-        "manual_demo.arm_openings": "Autoriser les ouvertures pour cette session DEMO",
+        "manual_demo.arm_openings": "Autoriser les ouvertures pour cette session {ig_environment}",
         "manual_demo.prepare_open": "Préparer l’ouverture",
-        "manual_demo.positions": "Positions du courtier · IG DEMO",
+        "manual_demo.positions": "Positions du courtier · IG {ig_environment}",
         "manual_demo.refresh": "Rafraîchir",
         "manual_demo.reconcile": "Relire l’état chez IG",
         "manual_demo.epic": "EPIC",
@@ -674,20 +725,20 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.stop_level": "Nouveau niveau du stop",
         "manual_demo.prepare_stop": "Préparer le resserrement",
         "manual_demo.prepare_close": "Préparer la clôture",
-        "manual_demo.confirm_title": "IG DEMO · Confirmer l’opération",
-        "manual_demo.confirm_text": "Vérifie les paramètres avant l’envoi à IG DEMO.",
+        "manual_demo.confirm_title": "IG {ig_environment} · Confirmer l’opération",
+        "manual_demo.confirm_text": "Vérifie les paramètres avant l’envoi à IG {ig_environment}.",
         "manual_demo.confirm_yes": "Confirmer l’envoi",
         "manual_demo.confirm_no": "Annuler",
         "manual_demo.confirm.open": "Ouvrir une position au marché avec un stop de protection",
         "manual_demo.confirm.stop": "Resserrer le stop de la position",
         "manual_demo.confirm.close": "Clôturer intégralement la position au marché",
-        "manual_demo.confirm.pending_create": "Placer un ordre en attente chez IG DEMO",
+        "manual_demo.confirm.pending_create": "Placer un ordre en attente chez IG {ig_environment}",
         "manual_demo.confirm.pending_edit": "Modifier l’ordre en attente sélectionné",
         "manual_demo.confirm.pending_cancel": "Annuler l’ordre en attente sélectionné",
         "manual_demo.confirm.previous_entry": "Seuil de déclenchement actuel {value}",
         "manual_demo.confirm.entry": "Seuil de déclenchement {value}",
         "manual_demo.pending.confirm.expiry": "Validité · {value}",
-        "manual_demo.pending.heading": "Ordres en attente chez IG DEMO",
+        "manual_demo.pending.heading": "Ordres en attente chez IG {ig_environment}",
         "manual_demo.pending.new": "Nouvel ordre en attente · France 40 au comptant (CFD EUR)",
         "manual_demo.pending.direction": "Sens",
         "manual_demo.pending.type": "Type d’ordre",
@@ -711,19 +762,23 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.pending.prepare": "Préparer l’ordre",
         "manual_demo.pending.edit": "Modifier l’ordre sélectionné",
         "manual_demo.pending.cancel": "Annuler l’ordre sélectionné",
-        "manual_demo.pending.unchecked": "Lecture des ordres en attente chez IG DEMO.",
-        "manual_demo.pending.empty": "Aucun ordre en attente sur ce compte IG DEMO.",
+        "manual_demo.pending.unchecked": "Lecture des ordres en attente chez IG {ig_environment}.",
+        "manual_demo.pending.empty": "Aucun ordre en attente sur ce compte IG {ig_environment}.",
         "manual_demo.pending.checked": "Ordres relus chez IG à {timestamp}.",
         "manual_demo.pending.keep_target": "Vide · conserver l’objectif actuel",
         "manual_demo.pending.estimates": (
             "Au stop {loss} EUR · À l’objectif {gain} EUR · Montants bruts indicatifs"
         ),
         "manual_demo.pending.read_only": "Ordre consultable · Hors du périmètre du pilote manuel.",
-        "manual_demo.pending.confirmed": "Opération confirmée par IG DEMO. Ordres relus.",
-        "manual_demo.pending.confirmed_list_unavailable": (
-            "Opération confirmée par IG DEMO. La liste est temporairement indisponible."
+        "manual_demo.pending.confirmed": (
+            "Opération confirmée par IG {ig_environment}. Ordres relus."
         ),
-        "manual_demo.error.working_orders_unavailable": "Lecture des ordres IG DEMO indisponible.",
+        "manual_demo.pending.confirmed_list_unavailable": (
+            "Opération confirmée par IG {ig_environment}. La liste est temporairement indisponible."
+        ),
+        "manual_demo.error.working_orders_unavailable": (
+            "Lecture des ordres IG {ig_environment} indisponible."
+        ),
         "manual_demo.error.working_order_changed": (
             "L’ordre en attente a changé ou n’est plus disponible. Relisez la liste IG."
         ),
@@ -732,9 +787,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.working_order_expiry": "Choisissez une échéance UTC encore à venir.",
         "manual_demo.error.working_order_risk": "La modification doit respecter le risque initial.",
-        "manual_demo.confirm.account": "Compte IG DEMO {account}",
+        "manual_demo.confirm.account": "Compte IG {ig_environment} {account}",
         "manual_demo.confirm.pilot_account": (
-            "Les ouvertures de ce pilote seront liées à ce compte DEMO."
+            "Les ouvertures de ce pilote seront liées à ce compte {ig_environment}."
         ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantité {value}",
@@ -747,17 +802,21 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.gain": "Gain brut indicatif à la limite {value} EUR",
         "manual_demo.confirm.budget": "Plafond de risque disponible {value} EUR",
         "manual_demo.confirm.slippage": "Le cours et la perte effective peuvent différer.",
-        "manual_demo.working": "Vérification IG DEMO en cours…",
+        "manual_demo.working": "Vérification IG {ig_environment} en cours…",
         "manual_demo.prepared": "Opération préparée. Vérifiez le récapitulatif.",
         "manual_demo.cancelled": "Opération annulée.",
-        "manual_demo.submitted": "Opération confirmée par IG DEMO. Positions actualisées.",
-        "manual_demo.refreshed": "Positions du compte IG DEMO actualisées.",
-        "manual_demo.reconciled": "Vérification terminée. Positions du compte IG DEMO actualisées.",
+        "manual_demo.submitted": (
+            "Opération confirmée par IG {ig_environment}. Positions actualisées."
+        ),
+        "manual_demo.refreshed": "Positions du compte IG {ig_environment} actualisées.",
+        "manual_demo.reconciled": (
+            "Vérification terminée. Positions du compte IG {ig_environment} actualisées."
+        ),
         "manual_demo.submission.not_sent": "Ordre non envoyé. {reason}",
         "manual_demo.error.context_changed": (
-            "Le contexte IG DEMO a changé. Vérifiez le compte actif."
+            "Le contexte IG {ig_environment} a changé. Vérifiez le compte actif."
         ),
-        "manual_demo.error.busy": "Une opération IG DEMO est en cours.",
+        "manual_demo.error.busy": "Une opération IG {ig_environment} est en cours.",
         "manual_demo.error.pending": (
             "Opération en attente de vérification. Relisez l’état chez IG."
         ),
@@ -765,26 +824,30 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Résultat IG incertain. Utilisez « Relire l’état chez IG » "
             "avant toute nouvelle tentative."
         ),
-        "manual_demo.error.rejected": "Ordre refusé par IG DEMO.",
+        "manual_demo.error.rejected": "Ordre refusé par IG {ig_environment}.",
         "manual_demo.error.invalid_input": (
             "Les paramètres saisis ne respectent pas les règles du pilote."
         ),
-        "manual_demo.error.account": "IG n’a pas confirmé un compte CFD DEMO actif en euros.",
+        "manual_demo.error.account": (
+            "IG n’a pas confirmé un compte CFD {ig_environment} actif en euros."
+        ),
         "manual_demo.error.market": (
             "Les conditions du marché IG ne permettent pas cette opération."
         ),
         "manual_demo.error.quote": "Un cours IG en temps réel suffisamment récent est requis.",
         "manual_demo.error.open_position": (
-            "IG signale une position ouverte sur le compte DEMO sélectionné."
+            "IG signale une position ouverte sur le compte {ig_environment} sélectionné."
         ),
         "manual_demo.error.working_order": (
-            "IG signale un ordre en attente sur le compte DEMO sélectionné."
+            "IG signale un ordre en attente sur le compte {ig_environment} sélectionné."
         ),
         "manual_demo.error.account_scope": (
-            "Le compte sélectionné est hors du périmètre d’ouverture de ce pilote CFD DEMO."
+            "Le compte sélectionné est hors du périmètre d’ouverture de ce pilote CFD "
+            "{ig_environment}."
         ),
         "manual_demo.error.exposure_unavailable": (
-            "Impossible de vérifier les positions et ordres en attente du compte IG DEMO."
+            "Impossible de vérifier les positions et ordres en attente du compte IG "
+            "{ig_environment}."
         ),
         "manual_demo.error.ledger": (
             "L’historique IG ne permet pas de vérifier la limite de perte du jour."
@@ -798,15 +861,18 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Le stop ou la limite ne respecte plus les règles de distance d’IG. Vérifiez le ticket."
         ),
         "manual_demo.error.session_attestation": (
-            "IG n’a pas confirmé le compte actif juste avant l’envoi. Vérifiez la connexion DEMO."
+            "IG n’a pas confirmé le compte actif juste avant l’envoi. Vérifiez la "
+            "connexion {ig_environment}."
         ),
-        "manual_demo.error.blocked": "Les ouvertures sont bloquées pour cette session DEMO.",
+        "manual_demo.error.blocked": (
+            "Les ouvertures sont bloquées pour cette session {ig_environment}."
+        ),
         "manual_demo.error.expired": "Le récapitulatif a expiré. Préparez à nouveau l’opération.",
         "manual_demo.error.position": (
             "IG n’a pas confirmé une position compatible avec cette opération."
         ),
         "manual_demo.error.unavailable": (
-            "La vérification IG DEMO a échoué. Vérifiez l’état du compte."
+            "La vérification IG {ig_environment} a échoué. Vérifiez l’état du compte."
         ),
         "positions.pending_unavailable": (
             "Aucun ordre broker en attente n’est chargé dans la V2. Aucune donnée n’est simulée."
@@ -816,11 +882,11 @@ CATALOGS: dict[str, dict[str, str]] = {
             "disponible "
             "dans Historique / Analyses."
         ),
-        "positions.history.title": "Ordres du courtier · IG DEMO",
+        "positions.history.title": "Ordres du courtier · IG {ig_environment}",
         "positions.history.unchecked": (
             "Rafraîchissez pour consulter les 30 derniers jours chez IG."
         ),
-        "positions.history.unavailable": "Impossible de charger l’historique IG DEMO.",
+        "positions.history.unavailable": "Impossible de charger l’historique IG {ig_environment}.",
         "positions.history.checked": "30 derniers jours · dernière lecture chez IG le {timestamp}.",
         "positions.history.empty": "Aucune opération de position sur les 30 derniers jours.",
         "positions.history.truncated": "Affichage limité aux activités les plus récentes.",
@@ -1004,8 +1070,8 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Seuls les événements réellement observés sont présentés."
         ),
         "settings.connections_summary": (
-            "Environnement configuré : {environment}\nMode lecture seule : activé\n"
-            "Trading LIVE/AUTO : désactivé et non activable depuis la GUI V2."
+            "{environment} · Connexion de base en lecture seule\n"
+            "Les ordres LIVE manuels exigent l’option de lancement. AUTO reste désactivé."
         ),
         "settings.markets_summary": "{bindings} binding(s) produit/marché exact(s) configuré(s).",
         "settings.strategies_summary": (
@@ -1372,7 +1438,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "tab.overview": "Vue d’ensemble",
         "tab.performance": "Performance",
         "tab.simulation_monitoring": "Suivi simulation",
-        "tab.dashboard_ig_demo": "IG DEMO",
+        "tab.dashboard_ig_demo": "IG {ig_environment}",
         "monitor.proposals": "Propositions journalisées",
         "monitor.positions": "Positions simulées liées",
         "monitor.transitions": "Historique de la proposition (UTC)",
@@ -1653,6 +1719,47 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.mode.ex_post": "Exploration sur la période",
         "lab.source.fixture": "Exemple fictif Or Spot",
         "lab.source.archive": "Historique local M1",
+        "lab.source.archive_windows": "Historique M1 · Fenêtres séparées",
+        "lab.status.windowed_period": (
+            "Choisis une période UTC de {days} jours au plus et {limit} bougies maximum."
+        ),
+        "lab.status.archive_windows": (
+            "Fenêtres indépendantes · Capital réinitialisé pour chaque test."
+        ),
+        "lab.run_windows": (
+            "{tested}/{total} fenêtres testées · {closures} fermetures attestées "
+            "· {other} autres interruptions"
+        ),
+        "lab.window.archive": "Archive {number} · {fold}",
+        "lab.archive.coverage": "Couverture des archives",
+        "lab.archive.details": "Détails de l’analyse",
+        "lab.audit.heading": "Propositions écartées dans le journal du Scanner",
+        "lab.audit.summary": "Propositions écartées retrouvées · {count}",
+        "lab.audit.unmeasurable": "Résultat financier non mesurable · Termes du ticket incomplets.",
+        "lab.audit.limited": "Lecture limitée aux 400 propositions les plus récentes du compte.",
+        "lab.audit.row": "{at} · {state} · {reasons}",
+        "lab.archive.window_detail": "Fenêtre {number} · {start} à {end} · {candles} M1 · {state}",
+        "lab.archive.tested": "Testée",
+        "lab.archive.too_short": "Échantillon insuffisant",
+        "lab.archive.break_detail": "{kind} · {start} à {end}",
+        "lab.archive.break.expected_closure": "Fermeture de marché attestée",
+        "lab.archive.break.unknown_gap": "Interruption non qualifiée",
+        "lab.archive.break.provider_interruption": "Interruption du fournisseur",
+        "lab.archive.break.missing_candle": "Données manquantes",
+        "lab.archive.break.rights_unavailable": "Droits indisponibles",
+        "lab.archive.forced_closes": "Sorties simulées forcées à la fin de la fenêtre · {count}",
+        "lab.status.dataset.WINDOW_LIMIT_EXCEEDED": "Trop de fenêtres. Réduis la période.",
+        "lab.regime.summary": "{market} · Contexte d’actualité à la décision · {detail}",
+        "lab.regime.group": "{context} {decisions} déc. / {closed} clôt. / {pnl}",
+        "lab.regime.event_hold": "Temporisation",
+        "lab.regime.contradictory": "Contradictoire",
+        "lab.regime.bullish": "Haussier",
+        "lab.regime.bearish": "Baissier",
+        "lab.regime.neutral": "Neutre",
+        "lab.regime.unknown": "Inconnu",
+        "lab.regime.references": (
+            "Signaux écartés avec résultat mesurable en technique seule · {measurable}/{total}"
+        ),
         "lab.source.capacity_fixture": "Plafond de positions · exemple fictif",
         "lab.source.capacity_archive": "Plafond de positions · archives locales",
         "lab.strategy.trend_follow": "Suivi de tendance",
@@ -1906,6 +2013,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.news.reason.national_release_without_consensus": (
             "Published statistic, consensus unavailable"
         ),
+        "sentiment.news.reason.national_release_with_survey": (
+            "Statistic compared with the SPF survey"
+        ),
         "sentiment.no_direction": "Insufficient directional evidence",
         "sentiment.discordant": "Conflicting evidence",
         "sentiment.risk": "Event risk · {level}",
@@ -1949,6 +2059,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.reason.national_release_without_consensus": (
             "Published statistic, consensus unavailable"
         ),
+        "sentiment.reason.national_release_with_survey": "Statistic compared with the SPF survey",
+        "sentiment.consensus.survey_gap": "SPF survey median {estimate}% · gap {gap} pp",
+        "sentiment.consensus.survey_evidence": (
+            "Philadelphia Fed · survey published {day} · received {received}\n{source}"
+        ),
         "sentiment.value.us_real_gdp_annualized_qoq_pct": (
             "US real GDP, annualized quarterly change {value}%"
         ),
@@ -1962,6 +2077,11 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watch.auto_start_save_failed": "Startup preference could not be saved",
         "watch.discovery": "Include Tavily searches",
+        "watch.discovery_with_x": "Include Tavily and X searches",
+        "watch.discovery_with_x_tooltip": (
+            "Searches use the Tavily quota. X is limited to 12 requests per launch "
+            "and may bill for usage."
+        ),
         "watch.discovery_tooltip": (
             "Topic discovery and targeted Trump and Musk monitoring within the Tavily quota."
         ),
@@ -1994,10 +2114,24 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watch.column.gap": "Gap",
         "watch.credits_tooltip": "Credits used on the latest attempt.",
         "watch.gap_tooltip": "Observed gap beyond the expected check interval.",
+        "watch.column.useful": "Useful / read",
+        "watch.column.median_delay": "Median delay",
+        "watch.useful_tooltip": (
+            "Official facts relevant to tracked markets / unique facts in the last poll. "
+            "Publications and revisions from the last 7 days, events in the next 30 days, "
+            "recent SPF surveys."
+        ),
+        "watch.median_delay_tooltip": (
+            "Median time from official publication to first receipt, "
+            "using the latest poll that found newly published items with exact timestamps."
+        ),
+        "watch.delay_sample": "Sample: {count} · {time}",
         "watch.time.scheduled": "Scheduled · {time}",
         "watch.time.scheduled_date": "Scheduled · {day}",
         "watch.time.scheduled_date_tooltip": "Publication time has not been announced.",
         "watch.time.published": "Published · {time}",
+        "watch.time.published_date": "Published · {day}",
+        "watch.time.published_date_tooltip": "Publisher’s date. Time unknown.",
         "watch.time.updated": "Updated · {time}",
         "watch.time.unknown": "Unknown time",
         "watch.time.first_receipt": "First received · {time}",
@@ -2019,6 +2153,15 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watch.source_status.quota": "Quota reached",
         "watch.source_incomplete": "Full source coverage was unavailable.",
         "watch.source_detail.invalid_feed_entries": "Some publications could not be read.",
+        "watch.source_detail.x_access_denied": "X refused the token or project permissions.",
+        "watch.source_detail.x_budget_exhausted": "The 12-request X limit has been reached.",
+        "watch.source_detail.x_network_error": "X is temporarily unreachable.",
+        "watch.source_detail.x_page_incomplete": "Each poll reads one X results page.",
+        "watch.source_detail.x_poll_too_soon": "The next X poll has been deferred.",
+        "watch.source_detail.x_rate_limited": "X applied a rate limit.",
+        "watch.source_detail.x_request_failed": "X refused the search.",
+        "watch.source_detail.x_response_invalid": "The X response is unusable.",
+        "watch.source_detail.x_token_missing": "The X token is missing.",
         "watch.source_detail.fed_statement_unconfirmed": (
             "The rate decision could not be read in the statement."
         ),
@@ -2048,6 +2191,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "header.connected_help": "IG session connected. Click to disconnect.",
         "header.read_only_safety": "{environment} · SIMULATION · no IG order",
         "header.manual_demo_safety": "DEMO · confirm each manual order",
+        "header.manual_live_safety": "LIVE · confirm each real order",
         "header.account_family_cfd": "CFD",
         "header.account_family_options": "BARRIERS & OPTIONS",
         "header.account_family_spreadbet": "SPREAD BET",
@@ -2100,14 +2244,16 @@ CATALOGS: dict[str, dict[str, str]] = {
         "connection.closing": "Closing after the connection operation finishes…",
         "dashboard.scope.unavailable": "Simulation session unavailable — no data invented",
         "dashboard.scope.paper": "LOCAL SIMULATION · snapshot at {timestamp}",
-        "dashboard.scope.ig_demo": "IG DEMO · Read-only",
+        "dashboard.scope.ig_demo": "IG {ig_environment} · Read-only",
         "dashboard.tab.account": "Account and positions",
         "dashboard.monitoring.summary": (
             "Ready to confirm {ready}  ·  Waiting {waiting}  ·  Blocked {blocked}"
             "  ·  Open simulated positions {positions}"
         ),
         "dashboard.ig_demo.positions_unchecked": "Waiting for the IG position check.",
-        "dashboard.ig_demo.positions_unavailable": "IG DEMO positions could not be loaded.",
+        "dashboard.ig_demo.positions_unavailable": (
+            "IG {ig_environment} positions could not be loaded."
+        ),
         "dashboard.kpi.equity": "Equity",
         "dashboard.kpi.balance": "IG account balance",
         "dashboard.kpi.available": "Available funds",
@@ -2222,7 +2368,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "watchlist.no_market": "No reference market is selected.",
         "watchlist.no_product": "No followed product",
-        "barrier_demo.title": "Barrier and knock-out level · IG DEMO",
+        "barrier_demo.title": "Barrier and knock-out level · IG {ig_environment}",
         "barrier_demo.quantity": "Indicative quantity",
         "barrier_demo.target": "Target premium (points)",
         "barrier_demo.none": "None",
@@ -2425,10 +2571,20 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Manual IG DEMO for market entries. Pending for STOP and LIMIT orders. "
             "IG LIVE is read-only."
         ),
-        "manual_demo.tab": "Manual IG DEMO",
-        "manual_demo.unavailable": "Connect an eligible IG DEMO CFD account.",
-        "manual_demo.ready": "IG DEMO account connected. Refresh the broker positions.",
-        "manual_demo.entry_group": "Market entry · IG DEMO CFD",
+        "positions.safety_manual_live": (
+            "IG LIVE · Real account. Each order requires explicit confirmation."
+        ),
+        "manual_live.confirm_title": "IG LIVE · Confirm real-money operation",
+        "manual_live.confirm_text": "Confirming sends this operation to the real IG account.",
+        "manual_live.confirm_yes": "Send to IG LIVE",
+        "manual_demo.error.live_disabled": "IG LIVE is read-only in this launch.",
+        "manual_demo.error.live_openings_disarmed": (
+            "Enable opening orders for this LIVE account and prepare the operation again."
+        ),
+        "manual_demo.tab": "Manual IG {ig_environment}",
+        "manual_demo.unavailable": "Connect an eligible IG {ig_environment} CFD account.",
+        "manual_demo.ready": "IG {ig_environment} account connected. Refresh the broker positions.",
+        "manual_demo.entry_group": "Market entry · IG {ig_environment} CFD",
         "manual_demo.product": "IG contract",
         "manual_demo.product_prompt": "Select the pilot contract",
         "manual_demo.direction": "Side",
@@ -2443,9 +2599,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.stop_estimate": "Indicative loss at the stop {value}",
         "manual_demo.limit_estimate": "Indicative gross gain {value}",
         "manual_demo.estimate_tooltip": "Estimate excludes spread, slippage and fees.",
-        "manual_demo.arm_openings": "Allow opening orders for this DEMO session",
+        "manual_demo.arm_openings": "Allow opening orders for this {ig_environment} session",
         "manual_demo.prepare_open": "Prepare opening order",
-        "manual_demo.positions": "Broker positions · IG DEMO",
+        "manual_demo.positions": "Broker positions · IG {ig_environment}",
         "manual_demo.refresh": "Refresh",
         "manual_demo.reconcile": "Check status with IG",
         "manual_demo.epic": "EPIC",
@@ -2458,20 +2614,22 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.stop_level": "New stop level",
         "manual_demo.prepare_stop": "Prepare stop adjustment",
         "manual_demo.prepare_close": "Prepare close",
-        "manual_demo.confirm_title": "IG DEMO · Confirm the operation",
-        "manual_demo.confirm_text": "Check the details before sending this request to IG DEMO.",
-        "manual_demo.confirm_yes": "Send to IG DEMO",
+        "manual_demo.confirm_title": "IG {ig_environment} · Confirm the operation",
+        "manual_demo.confirm_text": (
+            "Check the details before sending this request to IG {ig_environment}."
+        ),
+        "manual_demo.confirm_yes": "Send to IG {ig_environment}",
         "manual_demo.confirm_no": "Cancel",
         "manual_demo.confirm.open": "Open a market position with a protective stop",
         "manual_demo.confirm.stop": "Tighten the position’s stop",
         "manual_demo.confirm.close": "Close the entire position at market",
-        "manual_demo.confirm.pending_create": "Place a working order with IG DEMO",
+        "manual_demo.confirm.pending_create": "Place a working order with IG {ig_environment}",
         "manual_demo.confirm.pending_edit": "Edit the selected working order",
         "manual_demo.confirm.pending_cancel": "Cancel the selected working order",
         "manual_demo.confirm.previous_entry": "Current trigger level {value}",
         "manual_demo.confirm.entry": "Trigger level {value}",
         "manual_demo.pending.confirm.expiry": "Time in force · {value}",
-        "manual_demo.pending.heading": "IG DEMO working orders",
+        "manual_demo.pending.heading": "IG {ig_environment} working orders",
         "manual_demo.pending.new": "New working order · France 40 cash (EUR CFD)",
         "manual_demo.pending.direction": "Direction",
         "manual_demo.pending.type": "Order type",
@@ -2495,19 +2653,21 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.pending.prepare": "Prepare the order",
         "manual_demo.pending.edit": "Edit selected order",
         "manual_demo.pending.cancel": "Cancel selected order",
-        "manual_demo.pending.unchecked": "Checking working orders with IG DEMO.",
-        "manual_demo.pending.empty": "No working order on this IG DEMO account.",
+        "manual_demo.pending.unchecked": "Checking working orders with IG {ig_environment}.",
+        "manual_demo.pending.empty": "No working order on this IG {ig_environment} account.",
         "manual_demo.pending.checked": "IG order list checked at {timestamp}.",
         "manual_demo.pending.keep_target": "Blank · keep the current take-profit",
         "manual_demo.pending.estimates": (
             "At stop {loss} EUR · At target {gain} EUR · Indicative gross amounts"
         ),
         "manual_demo.pending.read_only": "Read-only order · Outside the manual pilot scope.",
-        "manual_demo.pending.confirmed": "Confirmed by IG DEMO. Order list updated.",
+        "manual_demo.pending.confirmed": "Confirmed by IG {ig_environment}. Order list updated.",
         "manual_demo.pending.confirmed_list_unavailable": (
-            "Confirmed by IG DEMO. The order list is temporarily unavailable."
+            "Confirmed by IG {ig_environment}. The order list is temporarily unavailable."
         ),
-        "manual_demo.error.working_orders_unavailable": "Could not read the IG DEMO order list.",
+        "manual_demo.error.working_orders_unavailable": (
+            "Could not read the IG {ig_environment} order list."
+        ),
         "manual_demo.error.working_order_changed": (
             "The working order changed or is no longer available. Refresh the IG order list."
         ),
@@ -2516,9 +2676,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.working_order_expiry": "Choose a future expiry in UTC.",
         "manual_demo.error.working_order_risk": "The edit must respect the original order risk.",
-        "manual_demo.confirm.account": "IG DEMO account {account}",
+        "manual_demo.confirm.account": "IG {ig_environment} account {account}",
         "manual_demo.confirm.pilot_account": (
-            "Opening orders in this pilot will use this DEMO account."
+            "Opening orders in this pilot will use this {ig_environment} account."
         ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantity {value}",
@@ -2531,37 +2691,42 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.gain": "Indicative gross gain at the limit {value} EUR",
         "manual_demo.confirm.budget": "Available risk limit {value} EUR",
         "manual_demo.confirm.slippage": "The execution price and actual loss may differ.",
-        "manual_demo.working": "Checking with IG DEMO…",
+        "manual_demo.working": "Checking with IG {ig_environment}…",
         "manual_demo.prepared": "Operation prepared. Review the details.",
         "manual_demo.cancelled": "Operation cancelled.",
-        "manual_demo.submitted": "IG DEMO confirmed the operation. Positions updated.",
-        "manual_demo.refreshed": "IG DEMO account positions refreshed.",
-        "manual_demo.reconciled": "Verification complete. IG DEMO account positions refreshed.",
+        "manual_demo.submitted": "IG {ig_environment} confirmed the operation. Positions updated.",
+        "manual_demo.refreshed": "IG {ig_environment} account positions refreshed.",
+        "manual_demo.reconciled": (
+            "Verification complete. IG {ig_environment} account positions refreshed."
+        ),
         "manual_demo.submission.not_sent": "Order not sent. {reason}",
         "manual_demo.error.context_changed": (
-            "The IG DEMO context changed. Check the active account."
+            "The IG {ig_environment} context changed. Check the active account."
         ),
-        "manual_demo.error.busy": "An IG DEMO operation is in progress.",
+        "manual_demo.error.busy": "An IG {ig_environment} operation is in progress.",
         "manual_demo.error.pending": "Verification is pending. Check the status with IG.",
         "manual_demo.error.uncertain": (
             "The IG result is uncertain. Use ‘Check status with IG’ before trying again."
         ),
-        "manual_demo.error.rejected": "Order rejected by IG DEMO.",
+        "manual_demo.error.rejected": "Order rejected by IG {ig_environment}.",
         "manual_demo.error.invalid_input": "The submitted parameters do not meet the pilot rules.",
-        "manual_demo.error.account": "IG did not confirm an active EUR DEMO CFD account.",
+        "manual_demo.error.account": (
+            "IG did not confirm an active EUR {ig_environment} CFD account."
+        ),
         "manual_demo.error.market": "IG market conditions do not allow this operation.",
         "manual_demo.error.quote": "A sufficiently recent live IG quote is required.",
         "manual_demo.error.open_position": (
-            "IG reports an open position on the selected DEMO account."
+            "IG reports an open position on the selected {ig_environment} account."
         ),
         "manual_demo.error.working_order": (
-            "IG reports a working order on the selected DEMO account."
+            "IG reports a working order on the selected {ig_environment} account."
         ),
         "manual_demo.error.account_scope": (
-            "The selected account is outside the scope for opening orders in this DEMO CFD pilot."
+            "The selected account is outside the scope for opening orders in this "
+            "{ig_environment} CFD pilot."
         ),
         "manual_demo.error.exposure_unavailable": (
-            "Could not verify the positions and working orders on the IG DEMO account."
+            "Could not verify the positions and working orders on the IG {ig_environment} account."
         ),
         "manual_demo.error.ledger": (
             "IG history did not allow verification of the daily loss limit."
@@ -2576,14 +2741,18 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.session_attestation": (
             "IG did not confirm the active account just before submission. "
-            "Check the DEMO connection."
+            "Check the {ig_environment} connection."
         ),
-        "manual_demo.error.blocked": "Opening orders are blocked for this DEMO session.",
+        "manual_demo.error.blocked": (
+            "Opening orders are blocked for this {ig_environment} session."
+        ),
         "manual_demo.error.expired": "The confirmation expired. Prepare the operation again.",
         "manual_demo.error.position": (
             "IG did not confirm a position compatible with this operation."
         ),
-        "manual_demo.error.unavailable": "The IG DEMO check failed. Verify the account status.",
+        "manual_demo.error.unavailable": (
+            "The IG {ig_environment} check failed. Verify the account status."
+        ),
         "positions.pending_unavailable": (
             "No pending broker order is loaded in V2. No data is simulated."
         ),
@@ -2591,9 +2760,9 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Broker order history is not loaded. The local simulation journal remains available "
             "under History / Analytics."
         ),
-        "positions.history.title": "Broker orders · IG DEMO",
+        "positions.history.title": "Broker orders · IG {ig_environment}",
         "positions.history.unchecked": "Refresh to see the last 30 days of IG activity.",
-        "positions.history.unavailable": "Could not load the IG DEMO order history.",
+        "positions.history.unavailable": "Could not load the IG {ig_environment} order history.",
         "positions.history.checked": "Last 30 days · last checked with IG on {timestamp}.",
         "positions.history.empty": "No position activity in the last 30 days.",
         "positions.history.truncated": "Showing the most recent activity only.",
@@ -2771,7 +2940,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "settings.connections_summary": (
             "Configured environment: {environment}\nRead-only mode: enabled\n"
-            "LIVE/AUTO trading: disabled and cannot be enabled from GUI V2."
+            "Manual LIVE requires the launch option. AUTO cannot be enabled here."
         ),
         "settings.markets_summary": "{bindings} exact product/market binding(s) configured.",
         "settings.strategies_summary": (
@@ -3121,7 +3290,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "tab.overview": "Overview",
         "tab.performance": "Performance",
         "tab.simulation_monitoring": "Simulation monitoring",
-        "tab.dashboard_ig_demo": "IG DEMO",
+        "tab.dashboard_ig_demo": "IG {ig_environment}",
         "monitor.proposals": "Logged proposals",
         "monitor.positions": "Linked simulated positions",
         "monitor.transitions": "Proposal history (UTC)",
@@ -3398,6 +3567,43 @@ CATALOGS: dict[str, dict[str, str]] = {
         "lab.mode.ex_post": "Full-period exploration",
         "lab.source.fixture": "Synthetic Spot Gold example",
         "lab.source.archive": "Local M1 archives",
+        "lab.source.archive_windows": "M1 archives · Independent windows",
+        "lab.status.windowed_period": "Select at most {days} UTC days and {limit} candles.",
+        "lab.status.archive_windows": "Independent windows · Capital resets for each test.",
+        "lab.run_windows": (
+            "{tested}/{total} windows tested · {closures} attested closures "
+            "· {other} other interruptions"
+        ),
+        "lab.window.archive": "Archive {number} · {fold}",
+        "lab.archive.coverage": "Archive coverage",
+        "lab.archive.details": "Analysis details",
+        "lab.audit.heading": "Declined proposals in the Scanner journal",
+        "lab.audit.summary": "Declined proposals found · {count}",
+        "lab.audit.unmeasurable": "Financial outcome unavailable · Incomplete ticket terms.",
+        "lab.audit.limited": "Review limited to the account’s 400 most recent proposals.",
+        "lab.audit.row": "{at} · {state} · {reasons}",
+        "lab.archive.window_detail": "Window {number} · {start} to {end} · {candles} M1 · {state}",
+        "lab.archive.tested": "Tested",
+        "lab.archive.too_short": "Insufficient sample",
+        "lab.archive.break_detail": "{kind} · {start} to {end}",
+        "lab.archive.break.expected_closure": "Attested market closure",
+        "lab.archive.break.unknown_gap": "Unclassified interruption",
+        "lab.archive.break.provider_interruption": "Provider interruption",
+        "lab.archive.break.missing_candle": "Missing data",
+        "lab.archive.break.rights_unavailable": "Data rights unavailable",
+        "lab.archive.forced_closes": "Simulated exits at the end of the window · {count}",
+        "lab.status.dataset.WINDOW_LIMIT_EXCEEDED": "Too many windows. Shorten the interval.",
+        "lab.regime.summary": "{market} · News context at decision time · {detail}",
+        "lab.regime.group": "{context} {decisions} dec. / {closed} closed / {pnl}",
+        "lab.regime.event_hold": "Event hold",
+        "lab.regime.contradictory": "Contradictory",
+        "lab.regime.bullish": "Bullish",
+        "lab.regime.bearish": "Bearish",
+        "lab.regime.neutral": "Neutral",
+        "lab.regime.unknown": "Unknown",
+        "lab.regime.references": (
+            "Filtered signals with a measurable technical-only result · {measurable}/{total}"
+        ),
         "lab.source.capacity_fixture": "Position caps · synthetic example",
         "lab.source.capacity_archive": "Position caps · local archives",
         "lab.strategy.trend_follow": "Trend following",

@@ -17,6 +17,16 @@ qualification Barrière reste en lecture seule. La sélection du KO à
 l’envoi demande son propre contrat auprès d’IG.
 [Vérification groupée](../../../codex/tasks/2026-12-10_demo-ko-ordres/verification.md)
 
+**Extension du 12 décembre 2026.** La GUI V2 propose un pilote manuel
+LIVE dédié au CFD France 40 EUR. Le démarrage standard conserve l’accès
+LIVE en lecture seule. Le démarrage dédié permet l’achat, la vente, le
+resserrement du stop, la clôture et la gestion des ordres en attente.
+Les ouvertures exigent un armement par session et chaque opération
+exige une confirmation individuelle identifiant le compte réel. Le
+parcours et la réconciliation sont vérifiés avec un courtier fictif.
+La qualification sur un compte LIVE est une recette distincte.
+[Vérification de la dernière passe](../../../codex/tasks/2026-12-12_recette-finale/verification.md)
+
 **Prerequisite:** [R06](R06_paper_and_trade_manager.md) completed with actual evidence. [Canonical source sequence and SR boundaries](../../05_coding_agent/sr41_development_workflow.md).
 
 ## Goal

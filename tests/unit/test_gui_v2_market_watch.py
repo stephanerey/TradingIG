@@ -87,6 +87,9 @@ def _sources() -> tuple[WatchSourceState, ...]:
         WatchSourceState(
             "fed", "Federal Reserve", "official", 300, "available",
             NOW, NOW, NOW + timedelta(minutes=5),
+            observed_items=3, useful_items=1, useful_markets=(CanonicalUnderlyingId.SPOT_GOLD,),
+            publication_delay_seconds=45, publication_delay_samples=2,
+            publication_delay_measured_at_utc=NOW,
         ),
         WatchSourceState(
             "fomc", "Calendrier FOMC", "calendar", 3600, "partial",
@@ -163,6 +166,11 @@ def test_world_watch_shows_coverage_and_can_pause_during_collection() -> None:
     assert panel.sources_table.item(2, 1).text() == "Quota atteint"
     assert panel.sources_table.item(2, 5).text() == "2"
     assert "INTERNAL_PROVIDER_DETAIL" not in panel.sources_table.item(2, 1).toolTip()
+    assert panel.sources_table.item(0, 7).text() == "1/3"
+    assert "Or Spot" in panel.sources_table.item(0, 7).toolTip()
+    assert panel.sources_table.item(0, 8).text() == "45 s"
+    assert "2 · 2026-12-08 16:00:00 UTC" in panel.sources_table.item(0, 8).toolTip()
+    assert panel.sources_table.item(2, 8).text() == "—"
 
     assert not panel.discovery_checkbox.isChecked()
     assert not panel.auto_start_checkbox.isChecked()

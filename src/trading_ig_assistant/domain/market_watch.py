@@ -50,6 +50,9 @@ class WatchValue:
 
     metric: str
     change_pct: Decimal
+    year: int | None = None
+    quarter: int | None = None
+    advance_estimate: bool = False
 
     def __post_init__(self) -> None:
         if self.metric != "us_real_gdp_annualized_qoq_pct" or (
@@ -59,6 +62,38 @@ class WatchValue:
             or self.change_pct.copy_abs() >= 100
         ):
             raise ValueError("watch value requires a known metric and a bounded decimal percentage")
+        valid_quarter = (
+            self.year is not None and 1900 <= self.year <= 9999 and self.quarter in range(1, 5)
+        )
+        without_quarter = self.year is None and self.quarter is None and not self.advance_estimate
+        if not (valid_quarter or without_quarter):
+            raise ValueError("watch value requires an exact quarter for an advance estimate")
+
+
+@dataclass(frozen=True)
+class WatchConsensus:
+    value: WatchValue
+    source_url: str
+    published_date: date
+    received_at_utc: datetime
+
+    def __post_init__(self) -> None:
+        expected_url = (
+            "https://www.philadelphiafed.org/surveys-and-data/real-time-data-research/"
+            f"spf-q{self.value.quarter}-{self.value.year}"
+        )
+        if (
+            self.value.year is None or self.value.advance_estimate
+            or self.source_url != expected_url
+            or self.received_at_utc.utcoffset() != UTC.utcoffset(self.received_at_utc)
+            or self.published_date > self.received_at_utc.date()
+        ):
+            raise ValueError("consensus requires dated, attributed professional survey evidence")
+
+    def matches(self, actual: WatchValue) -> bool:
+        return actual.advance_estimate and (
+            actual.metric, actual.year, actual.quarter
+        ) == (self.value.metric, self.value.year, self.value.quarter)
 
 
 @dataclass(frozen=True)
@@ -80,6 +115,8 @@ class WatchItem:
     gdp_release: QuarterlyGdpRelease | None = None
     evidence_received_at_utc: datetime | None = None
     published_value: WatchValue | None = None
+    published_date: date | None = None
+    consensus: WatchConsensus | None = None
 
     def __post_init__(self) -> None:
         if not self.item_id.strip() or not self.title.strip() or not self.source.strip():
@@ -97,6 +134,23 @@ class WatchItem:
             or self.gdp_release is not None
         ):
             raise ValueError("a public figure requires an official, dated release")
+        if self.published_date is not None and (
+            self.published_at_utc is not None or self.published_date > self.observed_at_utc.date()
+            or self.scheduled_at_utc is not None or self.scheduled_date is not None
+        ):
+            raise ValueError("a date-only release must be observed and distinct from an exact time")
+        if self.consensus is not None and (
+            self.verification != "official"
+            or (self.published_value is None and self.source_url != self.consensus.source_url)
+            or (
+                self.published_value is not None
+                and (
+                    not self.consensus.matches(self.published_value)
+                    or not self.consensus.received_at_utc < self.published_at_utc
+                )
+            )
+        ):
+            raise ValueError("consensus must precede the matching official advance estimate")
         if self.scheduled_at_utc is not None and self.scheduled_date is not None:
             raise ValueError("a watch item has one schedule precision")
         if (self.scheduled_at_utc is not None or self.scheduled_date is not None) and (
@@ -183,6 +237,12 @@ class WatchSourceState:
     credits: int = 0
     gap_seconds: int = 0
     detail: str | None = None
+    observed_items: int | None = None
+    useful_items: int | None = None
+    useful_markets: tuple[CanonicalUnderlyingId, ...] = ()
+    publication_delay_seconds: int | None = None
+    publication_delay_samples: int = 0
+    publication_delay_measured_at_utc: datetime | None = None
 
 
 @dataclass(frozen=True)

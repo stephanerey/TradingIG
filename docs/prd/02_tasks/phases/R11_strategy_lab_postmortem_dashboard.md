@@ -177,4 +177,18 @@ Depuis la GUI V2, en restant hors ligne et en Simulation, je peux sélectionner 
 
 NE PAS DÉCLARER « STRATÉGIE RENTABLE » NI « PRÊT POUR LIVE » : ces conclusions exigent ensuite les validations marché ouvert et des données suffisantes hors échantillon.
 
-Commence l'audit R11-00 maintenant, puis implémente le premier lot utile R11-01 dans la session actuelle.
+## Passe finale de recette du 12 décembre 2026
+
+Le parcours **Historique M1 · Fenêtres séparées** emploie des segments
+indépendants, réinitialise leur préchauffage et leur capital et expose
+fermetures attestées et interruptions inconnues. Les comparaisons
+technique, calendrier et actualité détaillent leurs résultats par
+fenêtre et par contexte disponible à la date. Le post-mortem relit
+les refus Scanner journalisés. Il indique l’absence de mesure si les
+paramètres historiques de la proposition sont incomplets.
+
+La recette groupée distingue les preuves hors ligne, l’interface
+Windows, le marché ouvert et la validation financière. Le parcours
+R11 demeure en simulation. Le pilote LIVE manuel relève de la
+[phase R07](R07_ig_demo_and_supervised_gate.md).
+[Recette de la dernière passe](../../../codex/tasks/2026-12-12_recette-finale/verification.md)

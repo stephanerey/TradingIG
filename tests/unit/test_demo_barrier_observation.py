@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.barrier_demo import build_demo_barrier_observation
 from trading_ig_assistant.app.projections.catalogue import (
     build_catalogue_projection,
@@ -173,7 +175,20 @@ def test_demo_barrier_panel_is_bound_to_the_selected_demo_account_and_contract()
         assert "non attestés" in page.demo_barrier.status.text()
         assert not page.demo_barrier.quantity.isEnabled()
         page.set_market_context("LIVE", "fixture-demo")
-        assert not page.demo_barrier.isVisible()
+        assert page.demo_barrier.isVisible()
+        assert "IG LIVE" in page.demo_barrier.title()
+        assert "non attestés" in page.demo_barrier.status.text()
+        assert not page.demo_barrier.quantity.isEnabled()
+        observation = _observation(_raw())
+        assert observation is not None
+        live = merge_catalogue_product_details(
+            snapshot, product=classified,
+            demo_barrier=replace(observation, environment=IGEnvironment.LIVE),
+        )
+        assert live is not None
+        page.set_catalogue_snapshot(live)
+        assert page.demo_barrier.quantity.isEnabled()
+        assert page.demo_barrier.quantity.value() == 1
     finally:
         page.close()
         lang.close()

@@ -1,5 +1,29 @@
 # CURRENT_STATE.md — TradingIG
 
+## Passe finale et pilote manuel IG LIVE — 2026-12-12
+
+- **Positions et ordres** permet l’achat, la vente, le resserrement du
+  stop, la clôture et la gestion des ordres en attente STOP/LIMIT sur le
+  pilote CFD France 40 EUR. Le lancement standard conserve LIVE en
+  lecture seule. L’option `gui --ui v2 --enable-live-manual` met en
+  service le panneau LIVE, avec armement des ouvertures par session
+  et confirmation individuelle sur le compte réel. La séparation de
+  DEMO et LIVE couvre le transport, le journal et les cotations.
+- **Strategy Lab** teste des fenêtres M1 séparées. Il distingue les
+  fermetures attestées des interruptions inconnues et détaille les
+  résultats par fenêtre et contexte d’actualité reçu. Le post-mortem
+  retrouve le motif des propositions écartées dans le journal.
+- **Veille mondiale** affiche la couverture et le délai médian par
+  source officielle. Elle intègre le NBS Chine et une comparaison du
+  PIB américain à une enquête de prévision déjà reçue. Le suivi X de
+  Donald Trump et Elon Musk est facultatif, borné et nécessite un
+  jeton autorisé.
+- La fiche Barrière affiche le KO lorsque les métadonnées IG
+  l’attestent. L’envoi d’une Barrière dépend encore de la preuve du
+  contrat IG de sélection du KO. Les parcours techniques utilisent
+  un courtier fictif et la recette sur les comptes IG reste à effectuer.
+  [Recette groupée](codex/tasks/2026-12-12_recette-finale/verification.md)
+
 ## Barrières et ordres en attente IG DEMO — 2026-12-10
 
 - **Positions et ordres → En attente** lit les ordres chez IG DEMO.

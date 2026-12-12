@@ -22,8 +22,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
 
 ## Modules critiques
 - `ui/main_window.py` : coordonne encore les workers Qt, le streaming et Paper; la session REST read-only est désormais déléguée au runtime, qui reçoit aussi les projections legacy.
-- `app/runtime/trading_runtime.py` : propriétaire unique de la session IG REST read-only et des snapshots GUI immuables; abonnements et rejet des anciennes générations, aucune commande broker.
-- `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour un seul adaptateur `read_only=True`, avec confirmation stricte des changements de compte et réservation de session pendant une opération manuelle DEMO.
+- `app/runtime/trading_runtime.py` : session IG REST en lecture seule et snapshots GUI immuables. Les cotations du ticket LIVE sont liées au propriétaire de connexion et à la génération active.
+- `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour l’adaptateur `read_only=True`. Les opérations manuelles DEMO et LIVE réservent chacune leur portée de compte et de session.
 - `app/qt_connection_controller.py` : intentions V2 explicites connexion DEMO ou LIVE read-only,
   déconnexion et changement de compte, exécutées par workers Qt; profils/coffres isolés par
   environnement et aucune commande d’ordre.
@@ -40,12 +40,12 @@ docs/prd/                              # PRD produit et addendum GUI V2
   des préparations Scanner réutilise le worker et le journal existants.
 - `services/replay_indicator_service.py` : indicateurs réutilisés par
   les préfixes immuables des replays chronologiques du Strategy Lab.
-- `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, arrêt des ouvertures et réconciliation du pilote France 40 CFD en DEMO.
+- `app/qt_manual_demo_controller.py`, `ui/pages/manual_demo_panel.py` : ticket manuel de la GUI V2, confirmation par action, armement des ouvertures et réconciliation du pilote France 40 CFD. Le parcours LIVE exige l’option de lancement dédiée.
 - `adapters/ig_manual_demo.py`, `services/manual_demo_execution.py` et
   `ui/pages/manual_demo_working_orders_panel.py` : ordres natifs STOP/LIMIT
   du pilote, vérification de risque, réservation, confirmation et relecture.
 - `app/projections/barrier_demo.py`, `ui/pages/demo_barrier_panel.py` :
-  qualification du KO et de la prime d’un contrat Barrière IG DEMO.
+  qualification du KO et de la prime d’un contrat Barrière IG par compte et environnement.
 - `app/projections/account*.py`, `app/projections/dashboard*.py` : snapshot REST compte IG typé fusionné aux métriques ACCOUNT temps réel attestées et au dashboard PAPER; positions et PnL réalisé restent locaux.
 - `app/projections/scanner*.py` : cinq marchés configurés toujours visibles, prix/fraîcheur, progression OHLC, scores déterministes et raisons d'indisponibilité sans donnée inventée.
 - `app/projections/scanner_observation.py` : état avant soumission pour le
@@ -76,9 +76,15 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `adapters/official_market_watch.py`, `adapters/market_watch_discovery.py` :
   flux publics RSS et calendriers, découverte GDELT et recherche Tavily ciblée
   à quota partagé avec le runtime d’intelligence.
+- `adapters/x_market_watch.py` : option X Recent Search pour deux comptes
+  suivis, conditionnée par un jeton et le consentement à la découverte.
 - `services/market_watch_service.py`, `domain/market_watch.py` :
   observation horodatée, déduplication et reprise du journal SQLite existant,
-  dans un périmètre indépendant des comptes et des calculs de trading.
+  couverture, retard des sources officielles et comparaison au consensus
+  disponible à la date.
+- `services/strategy_lab_dataset_service.py`, `services/strategy_lab_runner.py`,
+  `services/strategy_lab_proposal_review.py` : jeu M1 segmenté,
+  expériences par fenêtre et relecture des décisions Scanner archivées.
 - `domain/market_sentiment.py`, `services/market_sentiment_service.py` et
   `ui/pages/market_sentiment_panel.py` : analyse expérimentale par marché et
   horizon, contributions explicites, risque calendrier et note technique lue

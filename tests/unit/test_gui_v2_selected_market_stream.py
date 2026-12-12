@@ -208,6 +208,55 @@ def test_manual_demo_price_scope_is_independent_of_catalogue(environment: IGEnvi
     assert runtime.read_manual_demo_quote(generation) is None
 
 
+def test_live_pilot_price_is_bound_to_the_owning_connection_and_stream() -> None:
+    app = _application()
+    now = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    runtime = TradingRuntime(now_provider=lambda: now, manual_live_enabled=True)
+    generation = runtime.generation_id
+    connection = ActiveIGConnection(
+        IGEnvironment.LIVE, "DEMO-A", [Account("DEMO-A", "Fixture live", "CFD", "EUR")],
+        FakeRestAdapter(),
+    )
+    runtime.replace_ig_connection_for_legacy_migration(connection)
+    adapters: list[FakeStreamAdapter] = []
+
+    def factory(_session: IGSession, _account: str, sink: object) -> FakeStreamAdapter:
+        adapter = FakeStreamAdapter(sink)
+        adapters.append(adapter)
+        return adapter
+
+    controller = CatalogueMarketStreamController(
+        runtime, adapter_factory=factory, now_provider=lambda: now, manual_live_enabled=True,
+    )
+    controller.sync_scope((), 0)
+    price = Quote(
+        PILOT_EPIC, bid=8000.0, offer=8001.0, timestamp_ms=int(now.timestamp() * 1000),
+        raw={"DELAY": "0"},
+    )
+    assert adapters[0].subscriptions == [[PILOT_EPIC]]
+    adapters[0].sink.on_quote(price)
+    app.processEvents()
+    assert runtime.read_manual_live_quote(generation).bid == Decimal("8000")
+    assert runtime.read_manual_demo_quote(generation) is None
+
+    runtime.replace_ig_connection_for_legacy_migration(
+        replace(connection, adapter=FakeRestAdapter())
+    )
+    adapters[0].sink.on_quote(price)
+    app.processEvents()
+    assert runtime.read_manual_live_quote(generation) is None
+    controller.sync_scope((), 0)
+    assert adapters[0].stopped == 1
+    adapters[0].sink.on_quote(price)
+    app.processEvents()
+    assert runtime.read_manual_live_quote(generation) is None
+    adapters[1].sink.on_quote(replace(price, bid=7998.0))
+    app.processEvents()
+    assert runtime.read_manual_live_quote(generation).bid == Decimal("7998")
+    controller.stop()
+    assert runtime.read_manual_live_quote(generation) is None
+
+
 def test_catalogue_stream_subscribes_visible_scope_and_merges_quote() -> None:
     app = _application()
     runtime = _runtime_with_catalogue()

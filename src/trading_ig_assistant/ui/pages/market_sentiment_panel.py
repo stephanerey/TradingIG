@@ -543,6 +543,7 @@ class MarketSentimentPanel(QtWidgets.QWidget):
     def _render_selection(self) -> None:
         text = self._language.text
         proof = self._selected_evidence()
+        self.detail.setToolTip("")
         if proof is None:
             self.detail.setText(text("sentiment.no_evidence") if not self._evidence else "")
         else:
@@ -554,6 +555,20 @@ class MarketSentimentPanel(QtWidgets.QWidget):
                 decimal_separator = QtCore.QLocale(self._language.locale).decimalPoint()
                 value = format(figure.change_pct, "+f").replace(".", decimal_separator)
                 description += " · " + text(f"sentiment.value.{figure.metric}").format(value=value)
+                if item.consensus is not None:
+                    survey = item.consensus
+                    estimate = format(survey.value.change_pct, "+f").replace(".", decimal_separator)
+                    surprise = format(figure.change_pct - survey.value.change_pct, "+f").replace(
+                        ".", decimal_separator
+                    )
+                    description += " · " + text("sentiment.consensus.survey_gap").format(
+                        estimate=estimate, gap=surprise,
+                    )
+                    self.detail.setToolTip(text("sentiment.consensus.survey_evidence").format(
+                        day=survey.published_date.isoformat(),
+                        received=_stamp(survey.received_at_utc),
+                        source=survey.source_url,
+                    ))
             if self._evidence_from_news:
                 if proof.fact_excerpt:
                     description += " · " + text("sentiment.news.fact").format(

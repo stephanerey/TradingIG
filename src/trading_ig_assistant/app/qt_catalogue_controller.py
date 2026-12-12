@@ -99,8 +99,9 @@ class _CatalogueDetailsWorker(QtCore.QObject):
                     details, expected_epic=self._row.epic, direction=product.direction,
                     received_at=received_at,
                     account_ref=opaque_ig_account_ref(connection.current_account_id),
+                    environment=connection.environment,
                 )
-                if connection.environment is IGEnvironment.DEMO and connection.current_account_id
+                if connection.current_account_id
                 else None
             )
             snapshot = merge_catalogue_product_details(

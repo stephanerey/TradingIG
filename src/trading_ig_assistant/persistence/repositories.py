@@ -1180,28 +1180,48 @@ class JournalEventRepository:
         return frozenset(str(row["event_id"]) for row in rows)
 
     def pending_manual_demo_event(self, account_ref: str) -> JournalEvent | None:
+        return self.pending_manual_ig_event(account_ref, environment="demo")
+
+    def pending_manual_ig_event(
+        self, account_ref: str, *, environment: str
+    ) -> JournalEvent | None:
+        prefix, id_prefix = _manual_ig_journal_scope(environment)
         with self._store.connection() as connection:
-            row = self._pending_manual_demo_row(connection, account_ref)
+            row = self._pending_manual_ig_row(connection, account_ref, prefix, id_prefix)
         return _event_from_row(row) if row is not None else None
 
     def manual_demo_opening_account_allowed(self, account_ref: str) -> bool:
-        """Bind exposure-increasing operations to the first confirmed or unresolved account."""
+        return self.manual_ig_opening_account_allowed(account_ref, environment="demo")
 
+    def manual_ig_opening_account_allowed(self, account_ref: str, *, environment: str) -> bool:
+        """Bind exposure-increasing operations to the pilot account within one environment."""
+
+        prefix, id_prefix = _manual_ig_journal_scope(environment)
         with self._store.connection() as connection:
-            return self._manual_demo_opening_account_allowed(connection, account_ref)
+            return self._manual_ig_opening_account_allowed(
+                connection, account_ref, prefix, id_prefix
+            )
 
     def reserve_manual_demo_event(self, event: JournalEvent) -> bool:
+        return self.reserve_manual_ig_event(event, environment="demo")
+
+    def reserve_manual_ig_event(self, event: JournalEvent, *, environment: str) -> bool:
         """Record one in-flight mutation before contacting IG, even across processes."""
 
-        if event.event_type != "ig_demo_started":
-            raise ValueError("a DEMO reservation requires a start event")
+        prefix, id_prefix = _manual_ig_journal_scope(environment)
+        if event.event_type != f"{prefix}_started" or (
+            id_prefix and event.event_id != f"{id_prefix}{event.correlation_id}:started"
+        ):
+            raise ValueError("a manual IG reservation requires a start event in its environment")
         with self._store.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if self._pending_manual_demo_row(connection, event.account_ref) is not None:
+            if self._pending_manual_ig_row(connection, event.account_ref, prefix, id_prefix):
                 return False
             if (
                 event.payload.get("action") in ("open", "pending_create", "pending_edit")
-                and not self._manual_demo_opening_account_allowed(connection, event.account_ref)
+                and not self._manual_ig_opening_account_allowed(
+                    connection, event.account_ref, prefix, id_prefix
+                )
             ):
                 return False
             cursor = connection.execute(
@@ -1217,43 +1237,46 @@ class JournalEventRepository:
             return cursor.rowcount == 1
 
     @staticmethod
-    def _manual_demo_opening_account_allowed(
-        connection: sqlite3.Connection, account_ref: str
+    def _manual_ig_opening_account_allowed(
+        connection: sqlite3.Connection, account_ref: str, prefix: str, id_prefix: str
     ) -> bool:
         return connection.execute(
             """
             SELECT 1 FROM journal_events AS started
-            WHERE started.event_type = 'ig_demo_started' AND started.account_ref <> ?
+            WHERE started.event_type = ? || '_started' AND started.account_ref <> ?
               AND json_extract(started.payload_json, '$.action')
                   IN ('open', 'pending_create', 'pending_edit')
               AND NOT EXISTS (
                 SELECT 1 FROM journal_events AS terminal
-                WHERE terminal.event_id = started.correlation_id || ':terminal'
+                WHERE terminal.event_id = ? || started.correlation_id || ':terminal'
                   AND terminal.account_ref = started.account_ref
-                  AND terminal.event_type IN ('ig_demo_cancelled', 'ig_demo_rejected')
+                  AND terminal.event_type IN (? || '_cancelled', ? || '_rejected')
               )
             LIMIT 1
             """,
-            (account_ref,),
+            (prefix, account_ref, id_prefix, prefix, prefix),
         ).fetchone() is None
 
     @staticmethod
-    def _pending_manual_demo_row(
-        connection: sqlite3.Connection, account_ref: str
+    def _pending_manual_ig_row(
+        connection: sqlite3.Connection, account_ref: str, prefix: str, id_prefix: str
     ) -> sqlite3.Row | None:
         return connection.execute(
             """
             SELECT started.* FROM journal_events AS started
-            WHERE started.account_ref = ? AND started.event_type = 'ig_demo_started'
+            WHERE started.account_ref = ? AND started.event_type = ? || '_started'
               AND NOT EXISTS (
                 SELECT 1 FROM journal_events AS terminal
-                WHERE terminal.event_id = started.correlation_id || ':terminal'
+                WHERE terminal.event_id = ? || started.correlation_id || ':terminal'
                   AND terminal.account_ref = started.account_ref
+                  AND terminal.event_type IN (
+                    ? || '_cancelled', ? || '_rejected', ? || '_confirmed'
+                  )
               )
             ORDER BY started.sequence
             LIMIT 1
             """,
-            (account_ref,),
+            (account_ref, prefix, id_prefix, prefix, prefix, prefix),
         ).fetchone()
 
     def list_events(self) -> tuple[JournalEvent, ...]:
@@ -1379,6 +1402,14 @@ class JournalEventRepository:
                 (account_ref, *instrument_ids, event_type, start, end, limit),
             ).fetchall()
         return tuple(_event_from_row(row) for row in rows)
+
+
+def _manual_ig_journal_scope(environment: str) -> tuple[str, str]:
+    if environment == "demo":
+        return "ig_demo", ""
+    if environment == "live":
+        return "ig_live", "live:"
+    raise ValueError("unsupported manual IG journal environment")
 
 
 def _event_from_row(row: sqlite3.Row) -> JournalEvent:

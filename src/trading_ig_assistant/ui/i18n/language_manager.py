@@ -44,14 +44,14 @@ class LanguageManager(QtCore.QObject):
     def available_locales(self) -> tuple[str, ...]:
         return SUPPORTED_LOCALES
 
-    def text(self, message_id: str) -> str:
+    def text(self, message_id: str, *, ig_environment: str = "DEMO") -> str:
         translated = CATALOGS[self._locale].get(message_id)
         if translated is not None:
-            return translated
+            return translated.replace("{ig_environment}", ig_environment)
         fallback = CATALOGS["en_US"].get(message_id)
         if fallback is not None:
             LOGGER.warning("Missing translation locale=%s message_id=%s", self._locale, message_id)
-            return fallback
+            return fallback.replace("{ig_environment}", ig_environment)
         LOGGER.warning("Unknown translation message_id=%s", message_id)
         return message_id.replace(".", " ").replace("_", " ").strip().title()
 

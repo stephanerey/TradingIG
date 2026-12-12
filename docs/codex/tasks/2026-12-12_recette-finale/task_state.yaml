@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-12_recette-finale"
+status: verified
+objective: "Livrer la dernière passe PRD testable et un pilote LIVE manuel explicite."
+scope:
+  allowed: ["Strategy Lab", "veille", "courtier manuel CFD DEMO et LIVE", "tests fictifs"]
+  excluded: ["ordre authentifié par Codex", "AUTO", "API privée", "modification des clés"]
+requirements: ["SR Method 4.1", "confirmation par action", "isolement DEMO et LIVE"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md", "live-final-preflight.md", "market-watch-verification.md"]
+verification:
+  status: pass
+  checks: ["1352 tests", "Qt Windows 100 % et 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Recette groupée sur les comptes IG et validation des données en séance."
+stop_reason: null

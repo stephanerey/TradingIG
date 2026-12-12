@@ -29,7 +29,7 @@ from trading_ig_assistant.services.market_news_relevance import market_news_rele
 
 DEFAULT_MARKET_NEWS_MODEL = "gpt-6-luna"
 MARKET_NEWS_MAX_OUTPUT_TOKENS = 600
-MARKET_NEWS_POLICY_VERSION = "market-news-advisory-v1"
+MARKET_NEWS_POLICY_VERSION = "market-news-advisory-v2"
 _MAX_ITEMS = 6
 _MAX_PER_SOURCE = 2
 MARKET_NEWS_PREVIEW_TTL = timedelta(minutes=5)
@@ -101,6 +101,8 @@ _INSTRUCTIONS = (
     "omits the country's name. Use only a specific change stated in the headline. "
     "A national_release_without_consensus describes a published statistic without a "
     "contemporary estimate. Classify that row unknown, reason insufficient. "
+    "A national_release_with_survey compares an official actual with the earlier SPF survey. "
+    "Keep that comparison as context, with unknown direction and reason insufficient. "
     "A shared ECB decision is a possible transmission mechanism for member markets, "
     "while a prospective or already expected decision is not evidence of a surprise. "
     "For a meaningful, specific and attributable event with a plausible direct transmission "
@@ -331,7 +333,10 @@ def _string_enum(values: Iterable[str]) -> dict[str, object]:
 
 def _evidence_scope(market: CanonicalUnderlyingId, item: WatchItem) -> str:
     if "national-macro-release" in item.tags:
-        return "national_release_without_consensus"
+        return (
+            "national_release_with_survey" if item.consensus is not None
+            else "national_release_without_consensus"
+        )
     country = _COUNTRY_REFERENCES.get(market)
     if country is None or item.source_url is None:
         return "market_context"
@@ -501,16 +506,17 @@ def _classify_evidence(
         or excerpt not in item.title
     ):
         raise _invalid_assessment()
+    scope = _evidence_scope(request.market, item)
+    context_only = scope in {"national_release_with_survey", "national_release_without_consensus"}
     if bias is DirectionalBias.UNKNOWN:
         if impact != "unknown" or reason not in _UNKNOWN_REASONS:
             raise _invalid_assessment()
-        if _evidence_scope(request.market, item) == "national_release_without_consensus":
-            reason = "national_release_without_consensus"
+        if context_only:
+            reason = scope
         return MarketNewsEvidence(item, None, reason, excerpt, bias), impact
     if impact not in _IMPACT_WEIGHTS or reason not in _MECHANISMS or excerpt is None:
         raise _invalid_assessment()
-    scope = _evidence_scope(request.market, item)
-    if scope == "national_release_without_consensus":
+    if context_only:
         return MarketNewsEvidence(item, None, scope, excerpt, DirectionalBias.UNKNOWN), "unknown"
     if scope == "regional_context" or (
         scope == "country_reference"

@@ -36,6 +36,20 @@ def test_gui_parser_keeps_legacy_default_and_accepts_v2() -> None:
 
     assert parser.parse_args(["gui"]).ui == "legacy"
     assert parser.parse_args(["gui", "--ui", "v2"]).ui == "v2"
+    assert not parser.parse_args(["gui", "--ui", "v2"]).enable_live_manual
+    assert parser.parse_args(["gui", "--ui", "v2", "--enable-live-manual"]).enable_live_manual
+    assert not parser.parse_args(["gui", "--ui", "v2"]).enable_x_watch
+
+
+def test_live_manual_flag_requires_v2(capsys) -> None:
+    assert main_module.main(["gui", "--enable-live-manual"]) == 2
+    assert "requires --ui v2" in capsys.readouterr().err
+
+
+def test_direct_x_watch_requires_explicit_token(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("TRADINGIG_X_BEARER_TOKEN", raising=False)
+    assert main_module.main(["gui", "--ui", "v2", "--enable-x-watch"]) == 2
+    assert "requires TRADINGIG_X_BEARER_TOKEN" in capsys.readouterr().err
 
 
 def test_technical_validation_export_parser_requires_new_output_directory(tmp_path) -> None:

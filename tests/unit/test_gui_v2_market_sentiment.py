@@ -12,6 +12,7 @@ from trading_ig_assistant.domain.market_sentiment import MarketNewsAnalysisState
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
+    WatchConsensus,
     WatchItem,
     WatchValue,
 )
@@ -301,9 +302,38 @@ def test_us_annualized_gdp_is_displayed_independently_of_the_market_score():
         assert panel.evidence_table.item(0, 3).text() == "—"
         assert "consensus indisponible" in panel.detail.text()
         assert "variation trimestrielle annualisée +4,3 %" in panel.detail.text()
+
+        captured = NOW - timedelta(days=31)
+        survey_url = (
+            "https://www.philadelphiafed.org/surveys-and-data/real-time-data-research/spf-q3-2026"
+        )
+        survey = WatchConsensus(
+            WatchValue("us_real_gdp_annualized_qoq_pct", Decimal("2.5"), 2026, 3),
+            survey_url, (captured - timedelta(days=60)).date(), captured,
+        )
+        advance = replace(
+            release,
+            title="GDP (Advance Estimate), 3rd Quarter 2026",
+            published_value=WatchValue(
+                "us_real_gdp_annualized_qoq_pct", Decimal("4.3"), 2026, 3, advance_estimate=True,
+            ),
+            consensus=survey,
+        )
+        comparison = tuple(
+            score_market_sentiment(market, (advance,), as_of_utc=NOW, horizon=horizon)
+            for horizon in SentimentHorizon
+        )
+        panel.set_watch_snapshot(MarketWatchSnapshot(
+            True, False, False, (advance,), (), sentiments=comparison,
+        ))
+        assert panel.evidence_table.item(0, 3).text() == "—"
+        assert "Médiane enquête SPF +2,5 % · écart +1,8 pts" in panel.detail.text()
+        assert "2026-11-07 18:40 UTC" in panel.detail.toolTip()
+        assert survey_url in panel.detail.toolTip()
         language.set_locale("en_US")
         panel.retranslate_ui()
         assert "annualized quarterly change +4.3%" in panel.detail.text()
+        assert "SPF survey median +2.5% · gap +1.8 pp" in panel.detail.text()
     finally:
         panel.close()
         language.close()

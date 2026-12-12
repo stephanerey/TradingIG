@@ -406,8 +406,12 @@ class AccountHeader(QtWidgets.QFrame):
             else self.environment_combo.currentData()
         )
         key = "header.read_only_safety"
-        if self._manual_demo_available and str(environment).lower() == IGEnvironment.DEMO.value:
-            key = "header.manual_demo_safety"
+        if self._manual_demo_available:
+            key = (
+                "header.manual_live_safety"
+                if str(environment).lower() == IGEnvironment.LIVE.value
+                else "header.manual_demo_safety"
+            )
         self.safety_label.setText(self._language.text(key).format(
             environment=str(environment or "—").upper()
         ))

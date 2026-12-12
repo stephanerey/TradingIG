@@ -1,0 +1,7 @@
+# Contrôle final des interventions LIVE
+
+Le resserrement du stop et la clôture relisent la position exacte après l’attestation de session IG, dans le verrou de la requête manuelle. La position et la taille doivent correspondre à la confirmation humaine. Un stop, une limite ou une taille modifiés entre-temps, une position disparue ou une relecture indisponible annulent le ticket avant l’écriture. Une nouvelle confirmation repart de la position réellement relue. [Contrat de lecture IG](https://labs.ig.com/reference/positions.html) · [Contrat de modification IG](https://labs.ig.com/reference/positions-otc-deal-id.html)
+
+Pour une ouverture au marché LIVE, les motifs IG `DUPLICATE_ORDER_ERROR` et `CONFLICTING_ORDER` conservent l’état **incertain** et la réservation de l’opération. La réconciliation exige l’effet et la confirmation de la référence d’origine. Un nouveau clic est bloqué pendant cette attente. [Contrat de confirmation IG](https://labs.ig.com/reference/confirms-deal-reference.html)
+
+229 tests ciblés passent avec Qt Windows natif. Le test transport fait exécuter au service et à l’adaptateur IG la séquence de lecture de session puis de position via des réponses HTTP fictives. Il vérifie qu’un stop déjà resserré côté courtier annule le ticket sans `PUT`. Les scénarios de service vérifient également une limite ou une quantité modifiée, une position disparue, la perte de la lecture finale et la réconciliation sans réémission d’une réponse ambiguë. La branche DEMO conserve son traitement historique.

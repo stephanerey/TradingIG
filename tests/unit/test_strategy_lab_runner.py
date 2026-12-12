@@ -7,22 +7,33 @@ from itertools import pairwise
 import pytest
 
 from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis
+from trading_ig_assistant.domain.market_history import MarketDataEvent, MarketDataIssueKind
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_watch import WatchResult, WatchSource
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.proposal_lifecycle import (
+    SCANNER_PROPOSAL_ORIGIN,
+    ProposalCorrelationType,
+    ProposalState,
+    TradeProposalRecord,
+    proposal_scope_ref,
+)
 from trading_ig_assistant.domain.replay import ReplayMode
 from trading_ig_assistant.domain.research_experiment import ResearchCandidateStatus
 from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
     MarketCandleRepository,
     MarketCandleScope,
+    MarketDataEventRepository,
     ResearchExperimentRepository,
+    TradeProposalRepository,
 )
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.market_sentiment_replay_service import (
     MAX_SENTIMENT_REPLAY_CANDLES,
 )
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
+from trading_ig_assistant.services.proposal_lifecycle_service import ProposalLifecycleService
 from trading_ig_assistant.services.replay_economics_example import FICTIONAL_REPLAY_ASSUMPTIONS
 from trading_ig_assistant.services.research_experiment_service import ResearchExperimentService
 from trading_ig_assistant.services.strategy_lab_dataset_service import StrategyLabDatasetService
@@ -254,3 +265,109 @@ def test_extended_archive_counts_only_qualified_receipts_and_freezes_test_window
     )
     with pytest.raises(ValueError, match="8,000 minutes"):
         runner.run(replace(request, archive=too_long))
+
+
+def test_archive_windows_keep_attested_closures_and_unknown_outages_separate(tmp_path):
+    minute = timedelta(minutes=1)
+    span = replace(_selection(FRANCE), ends_at_utc=START + 310 * minute)
+    periods = ((0, 80), (150, 230), (300, 310))
+    store = _repository(tmp_path / "windows.sqlite")
+    candles = MarketCandleRepository(store)
+    events = MarketDataEventRepository(store)
+    now = span.ends_at_utc + minute
+    for first, last in periods:
+        for index in range(first, last):
+            at = START + index * minute
+            price = Decimal(100) + Decimal("0.1") * index
+            candles.append_closed(
+                span.scope, Candle(at, price, price + 1, price - 1, price),
+                ingested_at_utc=at + minute,
+            )
+    closure = MarketDataEvent(
+        "known-closure", now, span.scope.environment, span.scope.account_ref,
+        span.scope.source_epic, span.scope.price_basis, 60, MarketDataIssueKind.EXPECTED_CLOSURE,
+        START + 80 * minute, START + 149 * minute, "ATTESTED_EXCHANGE_CLOSURE",
+        ("synthetic-exchange-calendar",),
+    )
+    events.append(closure)
+    events.append(replace(
+        closure, event_id="other-account", account_ref="ig-account:another",
+        starts_at_utc=START + 230 * minute, ends_at_utc=START + 299 * minute,
+    ))
+    runner = StrategyLabRunner(StrategyLabDatasetService(
+        candles, event_repository=events, now_provider=lambda: now,
+    ))
+    request = StrategyLabRunRequest(
+        "trend_follow", assumptions=FICTIONAL_REPLAY_ASSUMPTIONS, archive=span,
+        separate_windows=True,
+    )
+    result = runner.run(request)
+    assert result.dataset.candle_count == 170
+    assert [(window.number, window.candle_count, window.tested) for window in result.windows] == [
+        (1, 80, True), (2, 80, True), (3, 10, False),
+    ]
+    assert [gap.issue_kind for gap in result.breaks] == [
+        MarketDataIssueKind.EXPECTED_CLOSURE, MarketDataIssueKind.UNKNOWN_GAP,
+    ]
+    assert result.breaks[0].evidence_ref == closure.event_id
+    assert result.breaks[0].ends_at_utc == START + 150 * minute
+    assert [experiment.window_number for experiment in result.experiments] == [1, 2]
+    for experiment in result.experiments:
+        window = result.windows[experiment.window_number - 1]
+        assert experiment.postmortem.coverage.price_gap_count == 0
+        assert window.starts_at_utc <= experiment.postmortem.starts_at_utc
+        assert experiment.postmortem.ends_at_utc == window.ends_at_utc
+        assert all(
+            variant.metrics.config.currency == request.currency
+            for variant in experiment.postmortem.variants
+        )
+    destination = tmp_path / "second-window.csv"
+    export_strategy_lab_postmortem(destination, result.experiments[1], synthetic=False)
+    with destination.open(encoding="utf-8-sig", newline="") as stream:
+        row = next(csv.DictReader(stream, delimiter=";"))
+    assert row["archive_window"] == "2"
+    assert row["received_news_context"] == "unknown"
+
+
+def test_archived_declined_proposals_use_exact_scope_and_do_not_impute_pnl(tmp_path):
+    selection = _selection(FRANCE)
+    store = _repository(tmp_path / "declined.sqlite")
+    dataset_service = _archive(store, [selection])
+    repository = TradeProposalRepository(store)
+    lifecycle = ProposalLifecycleService(repository)
+    account_ref = proposal_scope_ref(selection.scope.environment, selection.scope.account_ref)
+    proposal = TradeProposalRecord(
+        "included", START, "simulation", account_ref, selection.scope.source_epic, "trend_follow",
+        "signal-id", START + timedelta(minutes=5), (SCANNER_PROPOSAL_ORIGIN,),
+    )
+    at = START + timedelta(minutes=3)
+    for candidate, decision_at in (
+        (proposal, at),
+        (replace(proposal, proposal_id="another-strategy", strategy_id="breakout"), at),
+        (replace(proposal, proposal_id="another-market", instrument_id=EPICS[GOLD]), at),
+        (replace(proposal, proposal_id="another-account", account_ref="different"), at),
+        (replace(proposal, proposal_id="not-scanner", provenance=("manual-draft",)), at),
+        (replace(proposal, proposal_id="outside-period"), selection.ends_at_utc),
+        (replace(proposal, proposal_id="fill-attested"), at),
+    ):
+        lifecycle.archive_unsubmitted(
+            candidate, occurred_at_utc=decision_at, state=ProposalState.CANCELLED,
+            reason_code="SCANNER_TICKET_CANCELLED",
+        )
+    lifecycle.correlate(
+        "fill-attested", occurred_at_utc=at, entity_type=ProposalCorrelationType.FILL,
+        entity_id="linked-fill", provenance=("synthetic-fixture",),
+    )
+    result = StrategyLabRunner(dataset_service, proposal_repository=repository).run(
+        StrategyLabRunRequest(
+            "trend_follow", assumptions=FICTIONAL_REPLAY_ASSUMPTIONS, archive=selection,
+        )
+    )
+    assert result.declined is not None
+    assert not result.declined.limited
+    assert [row.proposal_id for row in result.declined.rows] == [proposal.proposal_id]
+    audit = result.declined.rows[0]
+    assert audit.decided_at_utc == at
+    assert audit.state is ProposalState.CANCELLED
+    assert audit.reason_codes == ("SCANNER_TICKET_CANCELLED",)
+    assert not hasattr(audit, "net_pnl")

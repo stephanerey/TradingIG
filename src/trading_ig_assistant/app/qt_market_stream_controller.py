@@ -12,6 +12,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_E
 from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.adapters.ig_streaming import IGStreamingAdapter, StreamingEventSink
 from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.streaming_bridge import StreamingEventBridge
 from trading_ig_assistant.domain.market_data import (
@@ -92,6 +93,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
         priority_epics: tuple[str, ...] = DEFAULT_PRIORITY_REFERENCE_EPICS,
         chart_epics: tuple[str, ...] = (),
         manual_demo_enabled: bool = False,
+        manual_live_enabled: bool = False,
     ) -> None:
         super().__init__()
         self._runtime = runtime
@@ -99,6 +101,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._adapter: MarketStreamAdapter | None = None
         self._bridge: StreamingEventBridge | None = None
+        self._stream_connection: ActiveIGConnection | None = None
         self._generation_id: int | None = None
         self._epics: tuple[str, ...] = ()
         self._catalogue_total = 0
@@ -112,7 +115,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
         self._requested_epics: tuple[str, ...] = ()
         self._requested_total = 0
         self._manual_demo_enabled = manual_demo_enabled
-        self._manual_demo_in_scope = False
+        self._manual_live_enabled = manual_live_enabled
+        self._manual_price_environment: IGEnvironment | None = None
         self._protected_epics: tuple[str, ...] = ()
         self._tracked_epics: tuple[str, ...] = ()
         self._active_priority_count = 0
@@ -194,10 +198,13 @@ class CatalogueMarketStreamController(QtCore.QObject):
     def _apply_scope(self) -> None:
         requested = self._requested_epics
         connection = self._runtime.active_ig_connection
+        manual_enabled = connection is not None and (
+            (connection.environment is IGEnvironment.DEMO and self._manual_demo_enabled)
+            or (connection.environment is IGEnvironment.LIVE and self._manual_live_enabled)
+        )
         pilot = ()
         if (
-            self._manual_demo_enabled and connection is not None
-            and connection.environment == IGEnvironment.DEMO
+            manual_enabled and connection is not None
             and PILOT_EPIC not in self._unavailable_price_epics
             and any(
                 account.account_id == connection.current_account_id
@@ -242,7 +249,10 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 )
             )
         )[: self._item_budget]
-        self._manual_demo_in_scope = bool(pilot and PILOT_EPIC in normalized)
+        self._manual_price_environment = (
+            connection.environment
+            if connection is not None and pilot and PILOT_EPIC in normalized else None
+        )
         priority_scope = frozenset((*price_priorities, *protected, *pilot, *tracked))
         self._active_priority_count = (
             len(self._chart_epics) - len(self._unavailable_chart_epics)
@@ -277,7 +287,12 @@ class CatalogueMarketStreamController(QtCore.QObject):
             self.error.emit("stream.unavailable")
             self.coverage_changed.emit("failed", 0, self._catalogue_total, 0)
             return
-        if self._adapter is not None and normalized == self._epics:
+        generation_id = self._runtime.generation_id
+        same_stream = (
+            self._adapter is not None and self._generation_id == generation_id
+            and self._stream_connection is connection
+        )
+        if same_stream and normalized == self._epics:
             self.coverage_changed.emit(
                 self._state,
                 self._coverage_count,
@@ -285,8 +300,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 self._active_priority_count,
             )
             return
-        generation_id = self._runtime.generation_id
-        if self._adapter is None or self._generation_id != generation_id:
+        if not same_stream:
             self.stop()
             bridge = StreamingEventBridge(generation_id)
             bridge.quote_received.connect(self._on_quote)
@@ -301,6 +315,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
             )
             self._generation_id = generation_id
             self._bridge = bridge
+            self._stream_connection = connection
             try:
                 self._adapter.start()
             except Exception as exc:
@@ -348,6 +363,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
         stale_epics = frozenset((*self._epics, *self._chart_epics))
         self._adapter = None
         self._bridge = None
+        self._stream_connection = None
         self._generation_id = None
         self._epics = ()
         self._state = "disconnected"
@@ -381,15 +397,22 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     @QtCore.pyqtSlot(int, object)
     def _on_quote(self, generation_id: int, value: object) -> None:
+        sender = self.sender()
         if (
             not isinstance(value, Quote)
             or generation_id != self._generation_id
             or value.epic not in self._epics
+            or (sender is not None and sender is not self._bridge)
         ):
             return
         now = self._now_provider()
-        pilot = self._manual_demo_in_scope and value.epic == PILOT_EPIC
-        if pilot:
+        pilot = self._manual_price_environment is not None and value.epic == PILOT_EPIC
+        if pilot and self._manual_price_environment is IGEnvironment.LIVE:
+            connection = self._stream_connection
+            if connection is None or connection is not self._runtime.active_ig_connection:
+                return
+            self._runtime.publish_manual_live_price(generation_id, value, now, expected=connection)
+        elif pilot:
             self._runtime.publish_manual_demo_price(generation_id, value, now)
         published = self._runtime.publish_live_catalogue_quote(
             generation_id=generation_id,

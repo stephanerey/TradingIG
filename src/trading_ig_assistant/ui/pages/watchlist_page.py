@@ -713,14 +713,19 @@ class WatchlistPage(QtWidgets.QWidget):
     def _refresh_paper_ticket(self) -> None:
         product = self._selected_product
         if (
-            self._environment == "DEMO"
+            self._environment in {"DEMO", "LIVE"}
             and product is not None
             and product.product_type == "barrier"
         ):
             observation = product.demo_barrier
-            if observation is not None and observation.account_ref != self._account_ref:
+            if observation is not None and (
+                observation.account_ref != self._account_ref
+                or observation.environment.value.upper() != self._environment
+            ):
                 observation = None
-            self.demo_barrier.set_contract((self._account_ref, product.epic), observation)
+            self.demo_barrier.set_contract(
+                (self._environment, self._account_ref, product.epic), observation,
+            )
         else:
             self.demo_barrier.set_contract(None, None)
         if product is None:

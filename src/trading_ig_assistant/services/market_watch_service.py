@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from statistics import median
 from threading import RLock
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
@@ -25,6 +26,7 @@ from trading_ig_assistant.domain.market_sentiment import (
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
+    WatchConsensus,
     WatchItem,
     WatchResult,
     WatchSource,
@@ -36,7 +38,10 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
-from trading_ig_assistant.services.market_news_relevance import official_policy_markets
+from trading_ig_assistant.services.market_news_relevance import (
+    market_news_relevance_rank,
+    official_policy_markets,
+)
 from trading_ig_assistant.services.market_sentiment_service import (
     GDP_BACKGROUND_LIFETIME,
     score_market_sentiment,
@@ -46,7 +51,8 @@ _SCOPE = "market-watch:public"
 _NEWS_RECEIPTS = "market-watch:metadata"
 _CALENDAR_RECEIPTS = "market-watch:calendar"
 _GDP_RECEIPTS = "market-watch:gdp"
-_RECEIPTS = (_NEWS_RECEIPTS, _CALENDAR_RECEIPTS, _GDP_RECEIPTS)
+_CONSENSUS_RECEIPTS = "market-watch:consensus"
+_RECEIPTS = (_NEWS_RECEIPTS, _CALENDAR_RECEIPTS, _GDP_RECEIPTS, _CONSENSUS_RECEIPTS)
 _CALENDAR_ZONE = ZoneInfo("Europe/Luxembourg")
 _FED_CALENDAR_ZONE = ZoneInfo("America/New_York")
 _RECORD = "market_watch_metadata"
@@ -290,6 +296,10 @@ class MarketWatchService:
     def _record(self, source: WatchSource, result: WatchResult, received_at: datetime) -> None:
         with self._lock:
             previous = self._last_attempts.get(source.source_id)
+            forecasts = (
+                tuple(self._history[_CONSENSUS_RECEIPTS])
+                if source.source_id == "bea-national-releases-rss" else ()
+            )
             revisions: dict[str, JournalEvent] = {}
             if source.kind in {"calendar", "official"}:
                 streams = (
@@ -308,11 +318,18 @@ class MarketWatchService:
         if result.status == "available":
             last_success = received_at
 
-        rows = {
-            event.event_id: event
-            for item in result.items
+        items = (_with_prepublication_consensus(item, forecasts) for item in result.items)
+        observations = tuple(
+            (item, event)
+            for item in items
             if (event := _metadata_event(item, source.source_id, received_at)) is not None
-        }
+        )
+        rows = {event.event_id: event for _, event in observations}
+        useful: dict[str, set[CanonicalUnderlyingId]] = {}
+        for item, event in observations:
+            if markets := _useful_markets(item, source.source_id, received_at):
+                useful.setdefault(event.correlation_id, set()).update(markets)
+        read_feed = result.status in {"available", "partial"}
         for identity, event in tuple(rows.items()):
             previous_version = revisions.get(_watch_group(event))
             if previous_version is None:
@@ -336,12 +353,20 @@ class MarketWatchService:
                 "detail": _detail_code(result.detail),
                 "last_success": _date_text(last_success),
                 _COVERAGE_GAP: gap,
+                "observed_items": len({event.correlation_id for _, event in observations})
+                if read_feed else None,
+                "useful_items": len(useful) if read_feed else None,
+                "useful_markets": sorted({
+                    market.value for markets in useful.values() for market in markets
+                }),
+                "publication_delay": previous.payload.get("publication_delay")
+                if previous else None,
             },
         )
         try:
-            retained = self._append_observations(rows, poll)
+            retained, poll = self._append_observations(rows, poll)
         except DuplicateJournalEventError:
-            retained = self._append_observations(rows, poll)
+            retained, poll = self._append_observations(rows, poll)
         with self._lock:
             for event in retained:
                 self._history[event.instrument_id].append(event)
@@ -349,11 +374,25 @@ class MarketWatchService:
 
     def _append_observations(
         self, rows: dict[str, JournalEvent], poll: JournalEvent
-    ) -> tuple[JournalEvent, ...]:
+    ) -> tuple[tuple[JournalEvent, ...], JournalEvent]:
         existing = self._journal.existing_event_ids(tuple(rows))
         fresh = tuple(event for identity, event in rows.items() if identity not in existing)
+        delays: dict[str, int] = {}
+        for event in fresh:
+            if (delay := _publication_delay(event)) is not None:
+                group = event.correlation_id
+                delays[group] = max(delays.get(group, delay), delay)
+        if delays:
+            poll = replace(poll, payload={
+                **poll.payload,
+                "publication_delay": {
+                    "median_seconds": round(median(delays.values())),
+                    "sample_count": len(delays),
+                    "measured_at": _date_text(poll.timestamp_utc),
+                },
+            })
         self._journal.append_many((*fresh, poll))
-        return fresh
+        return fresh, poll
 
     def _source_state(self, source: WatchSource, now: datetime, enabled: bool) -> WatchSourceState:
         last = self._last_attempts.get(source.source_id)
@@ -366,6 +405,7 @@ class MarketWatchService:
                 status="disabled" if source.uses_credits and not enabled else "idle",
             )
         last_success = _read_datetime(last.payload.get("last_success"))
+        delay = last.payload.get("publication_delay") or {}
         status = "disabled" if source.uses_credits and not enabled else last.payload["status"]
         if (
             status == "available"
@@ -387,11 +427,67 @@ class MarketWatchService:
                 last.payload[_COVERAGE_GAP], _gap(now, last_success, source.interval_seconds)
             ),
             detail=last.payload.get("detail"),
+            observed_items=last.payload.get("observed_items"),
+            useful_items=last.payload.get("useful_items"),
+            useful_markets=tuple(
+                CanonicalUnderlyingId(value) for value in last.payload.get("useful_markets", ())
+            ),
+            publication_delay_seconds=delay.get("median_seconds"),
+            publication_delay_samples=delay.get("sample_count", 0),
+            publication_delay_measured_at_utc=_read_datetime(delay.get("measured_at")),
         )
 
 
 def _received_at(event: JournalEvent) -> datetime:
     return event.timestamp_utc
+
+
+def _publication_delay(event: JournalEvent) -> int | None:
+    if event.event_id.count(":") != 2 or event.payload["verification"] != "official":
+        return None
+    published = _read_datetime(event.payload["published_at"])
+    if published is None:
+        return None
+    return int((event.timestamp_utc - published).total_seconds())
+
+
+def _useful_markets(
+    item: WatchItem, source_id: str, now: datetime
+) -> tuple[CanonicalUnderlyingId, ...]:
+    if item.source_url is None or item.verification != "official":
+        return ()
+    markets = item.markets or _related_markets(item, source_id)
+    if item.consensus is not None and item.published_value is None:
+        return markets if now.date() - item.consensus.published_date <= timedelta(days=120) else ()
+    if item.scheduled_at_utc is not None:
+        return markets if now <= item.scheduled_at_utc <= now + timedelta(days=30) else ()
+    if item.scheduled_date is not None:
+        today = now.astimezone(_CALENDAR_ZONE).date()
+        return markets if today <= item.scheduled_date <= today + timedelta(days=30) else ()
+    source_time = item.published_at_utc or item.updated_at_utc
+    source_day = source_time.date() if source_time is not None else item.published_date
+    if source_day is None or now.date() - source_day > timedelta(days=7):
+        return ()
+    if item.gdp_release is not None:
+        return markets
+    linked_item = item if item.markets else replace(item, markets=markets)
+    return tuple(market for market in markets if market_news_relevance_rank(market, linked_item))
+
+
+def _with_prepublication_consensus(
+    item: WatchItem, forecasts: tuple[JournalEvent, ...]
+) -> WatchItem:
+    actual, published = item.published_value, item.published_at_utc
+    if actual is None or not actual.advance_estimate or published is None:
+        return item
+    for event in reversed(forecasts):
+        if event.timestamp_utc < published:
+            forecast = _decode_consensus(
+                event.payload["consensus"], received_at=event.timestamp_utc
+            )
+            if forecast.matches(actual):
+                return replace(item, consensus=forecast)
+    return item
 
 
 def _keep_verified_release(
@@ -424,7 +520,10 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
         return None
     url = _public_article_url(item.source_url)
     is_calendar = item.scheduled_at_utc is not None or item.scheduled_date is not None
-    if item.gdp_release is not None:
+    if item.consensus is not None and item.published_value is None:
+        group = f"consensus:{source_id}:{item.item_id}"
+        instrument = _CONSENSUS_RECEIPTS
+    elif item.gdp_release is not None:
         release = item.gdp_release
         group = f"gdp:{source_id}:{release.year}:Q{release.quarter}"
         instrument = _GDP_RECEIPTS
@@ -459,10 +558,18 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
             "change_pct": str(item.gdp_release.change_pct),
         }
     if item.published_value is not None:
-        payload["published_value"] = {
-            "metric": item.published_value.metric,
-            "change_pct": str(item.published_value.change_pct),
+        payload["published_value"] = _encode_value(item.published_value)
+    if item.published_date is not None:
+        payload["published_date"] = item.published_date.isoformat()
+    if item.consensus is not None:
+        consensus = item.consensus
+        payload["consensus"] = {
+            "value": _encode_value(consensus.value),
+            "source_url": consensus.source_url,
+            "published_date": consensus.published_date.isoformat(),
         }
+        if item.published_value is not None:
+            payload["consensus"]["received_at"] = _date_text(consensus.received_at_utc)
     correlation_id = sha256(group.encode()).hexdigest()
     version = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return JournalEvent(
@@ -473,6 +580,29 @@ def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> J
         account_ref=_SCOPE,
         instrument_id=instrument,
         payload=payload,
+    )
+
+
+def _encode_value(value: WatchValue) -> dict:
+    fields = {"metric": value.metric, "change_pct": str(value.change_pct)}
+    if value.year is not None:
+        fields.update(
+            year=value.year, quarter=value.quarter, advance_estimate=value.advance_estimate
+        )
+    return fields
+
+
+def _decode_value(fields: dict) -> WatchValue:
+    return WatchValue(
+        fields["metric"], Decimal(fields["change_pct"]), fields.get("year"), fields.get("quarter"),
+        fields.get("advance_estimate", False),
+    )
+
+
+def _decode_consensus(fields: dict, *, received_at: datetime) -> WatchConsensus:
+    return WatchConsensus(
+        _decode_value(fields["value"]), fields["source_url"],
+        date.fromisoformat(fields["published_date"]), received_at,
     )
 
 
@@ -493,7 +623,7 @@ def _recent_items(
     first_receipts: dict[str, datetime] = {}
     authority = {"unconfirmed": 0, "original_link": 1, "official": 2}
     for event in history:
-        if event.timestamp_utc > now:
+        if event.timestamp_utc > now or event.instrument_id == _CONSENSUS_RECEIPTS:
             continue
         key = _watch_group(event)
         previous = selected.get(key)
@@ -518,6 +648,9 @@ def _recent_items(
         is_calendar = scheduled is not None or day is not None
         published = _read_datetime(fields["published_at"])
         updated = _read_datetime(fields["updated_at"])
+        published_day = (
+            date.fromisoformat(value) if (value := fields.get("published_date")) else None
+        )
         if (scheduled is not None and scheduled < min_scheduled) or (
             day is not None and day < today
         ):
@@ -531,9 +664,13 @@ def _recent_items(
             )
         else:
             gdp_release = None
+            cutoff = now - max_news_age
             if (
                 not is_calendar
-                and (published or updated or event.timestamp_utc) < now - max_news_age
+                and (
+                    published_day < cutoff.date() if published_day is not None
+                    else (published or updated or event.timestamp_utc) < cutoff
+                )
             ):
                 continue
         observed = event.timestamp_utc if is_calendar or for_scoring else first_receipts[key]
@@ -542,6 +679,8 @@ def _recent_items(
         ):
             observed = event.timestamp_utc
         figure = fields.get("published_value")
+        forecast = fields.get("consensus")
+        consensus_received = _read_datetime(forecast.get("received_at")) if forecast else None
         item = WatchItem(
             key,
             fields["title"],
@@ -561,9 +700,10 @@ def _recent_items(
             evidence_received_at_utc=event.timestamp_utc
             if observed != event.timestamp_utc
             else None,
-            published_value=(
-                WatchValue(figure["metric"], Decimal(figure["change_pct"])) if figure else None
-            ),
+            published_value=_decode_value(figure) if figure else None,
+            published_date=published_day,
+            consensus=_decode_consensus(forecast, received_at=consensus_received)
+            if forecast and consensus_received else None,
         )
         (calendar if is_calendar else news).append(item)
     calendar.sort(key=_calendar_order)

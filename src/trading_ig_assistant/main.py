@@ -179,6 +179,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="legacy",
         help="Select the GUI shell. V2 remains opt-in during incremental migration.",
     )
+    gui.add_argument(
+        "--enable-live-manual",
+        action="store_true",
+        help="Allow manually confirmed orders on the scoped IG LIVE CFD pilot in GUI V2.",
+    )
+    gui.add_argument(
+        "--enable-x-watch",
+        action="store_true",
+        help="Enable bounded direct X monitoring in GUI V2 with an authorized bearer token.",
+    )
     gui.set_defaults(func=launch_gui)
 
     validation_export = subparsers.add_parser(
@@ -562,6 +572,14 @@ def history_smoke(args: argparse.Namespace) -> int:
 
 def launch_gui(args: argparse.Namespace) -> int:
     ui_variant = str(getattr(args, "ui", "legacy"))
+    manual_live = bool(getattr(args, "enable_live_manual", False))
+    x_watch = bool(getattr(args, "enable_x_watch", False))
+    if manual_live and ui_variant != "v2":
+        print("--enable-live-manual requires --ui v2.", file=sys.stderr)
+        return 2
+    if x_watch and ui_variant != "v2":
+        print("--enable-x-watch requires --ui v2.", file=sys.stderr)
+        return 2
     LOGGER.debug("CLI launch GUI variant=%s", ui_variant)
     try:
         if ui_variant == "v2":
@@ -580,7 +598,12 @@ def launch_gui(args: argparse.Namespace) -> int:
         )
         print(str(exc), file=sys.stderr)
         return 2
-    return runner()
+    options = {}
+    if manual_live:
+        options["manual_live_enabled"] = True
+    if x_watch:
+        options["x_watch_enabled"] = True
+    return runner(**options)
 
 
 def load_read_only_runtime(args: argparse.Namespace) -> tuple[IGEnvironment, IGCredentials] | None:

@@ -1,4 +1,4 @@
-"""Prepare and reconcile human-confirmed, single-product IG DEMO mutations."""
+"""Prepare and reconcile human-confirmed, single-product IG mutations."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     IGManualDemoAdapter,
 )
 from trading_ig_assistant.adapters.ig_rest import IGAPIError
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import AccountRef, OrderDirection
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.journal import JournalEvent
@@ -107,6 +108,7 @@ class ManualDemoTicket:
     entry_level: Decimal | None = None
     good_till_date_utc: datetime | None = None
     working_order: DemoWorkingOrder | None = field(default=None, repr=False)
+    environment: IGEnvironment = IGEnvironment.DEMO
 
 
 class ManualDemoExecution:
@@ -121,10 +123,21 @@ class ManualDemoExecution:
         sleep: Callable[[float], None] = default_sleep,
         references: dict[str, str] | None = None,
         risk_timezone: str = "Europe/Paris",
+        environment: IGEnvironment = IGEnvironment.DEMO,
+        live_opening_armed: Callable[[], bool] | None = None,
     ) -> None:
+        if (
+            not isinstance(environment, IGEnvironment)
+            or getattr(broker, "environment", IGEnvironment.DEMO) is not environment
+        ):
+            raise ManualDemoError("context_changed")
         self._broker = broker
         self._account_id = account_id
-        self._account_ref = opaque_ig_account_ref(account_id)
+        self._environment = environment
+        self._live_opening_armed = live_opening_armed
+        self._live = environment is IGEnvironment.LIVE
+        scoped_account = f"live:{account_id}" if self._live else account_id
+        self._account_ref = opaque_ig_account_ref(scoped_account)
         self._journal = journal
         self._quote = quote
         self._now = now
@@ -165,7 +178,7 @@ class ManualDemoExecution:
         self._require_clear()
         self._require_opening_account()
         return self._opening_ticket(
-            f"TIGD{uuid4().hex[:24]}",
+            self._new_ticket_id(),
             OrderDirection(direction),
             _parse_input(size),
             _parse_input(stop_distance),
@@ -192,7 +205,7 @@ class ManualDemoExecution:
         self._require_clear()
         self._require_opening_account()
         return self._opening_ticket(
-            f"TIGD{uuid4().hex[:24]}",
+            self._new_ticket_id(),
             OrderDirection(direction),
             _parse_input(size),
             _parse_input(stop_distance),
@@ -209,7 +222,7 @@ class ManualDemoExecution:
         self._require_opening_account()
         order = self._find_working_order(self.working_orders(), deal_id)
         return self._opening_ticket(
-            f"TIGD{uuid4().hex[:24]}",
+            self._new_ticket_id(),
             order.direction,
             order.size,
             _parse_input(stop_distance),
@@ -226,7 +239,7 @@ class ManualDemoExecution:
         self._require_clear()
         order = self._find_working_order(self.working_orders(), deal_id)
         return ManualDemoTicket(
-            f"TIGD{uuid4().hex[:24]}",
+            self._new_ticket_id(),
             DemoAction.PENDING_CANCEL,
             self._account_ref,
             PILOT_EPIC,
@@ -239,6 +252,7 @@ class ManualDemoExecution:
             entry_level=order.level,
             good_till_date_utc=order.good_till_date_utc,
             working_order=order,
+            environment=self._environment,
         )
 
     def submit(
@@ -246,21 +260,28 @@ class ManualDemoExecution:
     ) -> tuple[DemoPosition, ...]:
         if not isinstance(ticket.action, DemoAction):
             raise ManualDemoNotSentError("invalid_input")
-        if ticket.account_ref != self._account_ref or ticket.epic != PILOT_EPIC:
+        if (
+            ticket.environment is not self._environment
+            or ticket.account_ref != self._account_ref
+            or ticket.epic != PILOT_EPIC
+        ):
             raise ManualDemoNotSentError("context_changed")
         if ticket.action in _EXPOSURE_ACTIONS and openings_blocked:
             raise ManualDemoNotSentError("blocked")
         try:
+            if ticket.action in _EXPOSURE_ACTIONS:
+                self._require_live_opening_arm()
             self._require_valid_age(ticket)
             self._require_clear()
         except ManualDemoError as exc:
             raise ManualDemoNotSentError(exc.code) from exc
         started = self._start_event(ticket)
-        if not self._journal.reserve_manual_demo_event(started):
-            if (
-                ticket.action in _EXPOSURE_ACTIONS
-                and not self._journal.manual_demo_opening_account_allowed(self._account_ref)
-            ):
+        reserved = (
+            self._journal.reserve_manual_ig_event(started, environment="live") if self._live
+            else self._journal.reserve_manual_demo_event(started)
+        )
+        if not reserved:
+            if ticket.action in _EXPOSURE_ACTIONS and not self._opening_account_allowed():
                 raise ManualDemoNotSentError("account_scope")
             raise ManualDemoNotSentError("pending")
         try:
@@ -278,7 +299,7 @@ class ManualDemoExecution:
             acknowledged != ticket.ticket_id
         ):
             raise ManualDemoError("uncertain")
-        self._references[ticket.ticket_id] = acknowledged
+        self._references[self._scoped_id(ticket.ticket_id)] = acknowledged
         outcome, positions = self._resolve(started, acknowledged)
         if outcome != "confirmed":
             raise ManualDemoError(outcome)
@@ -286,10 +307,10 @@ class ManualDemoExecution:
 
     def reconcile(self) -> bool:
         self._account()
-        event = self._journal.pending_manual_demo_event(self._account_ref)
+        event = self._pending_event()
         if event is None:
             return True
-        reference = self._references.get(event.correlation_id)
+        reference = self._references.get(self._scoped_id(event.correlation_id))
         if event.payload.get("action") in (DemoAction.OPEN, DemoAction.PENDING_CREATE):
             reference = event.correlation_id
         elif reference is None:
@@ -300,15 +321,39 @@ class ManualDemoExecution:
         return outcome != "uncertain"
 
     def reconciliation_required(self) -> bool:
-        return self._journal.pending_manual_demo_event(self._account_ref) is not None
+        return self._pending_event() is not None
+
+    def _pending_event(self) -> JournalEvent | None:
+        return self._journal.pending_manual_ig_event(
+            self._account_ref, environment=self._environment.value
+        )
+
+    def _new_ticket_id(self) -> str:
+        prefix = "TIGL" if self._live else "TIGD"
+        return f"{prefix}{uuid4().hex[:24]}"
+
+    def _scoped_id(self, ticket_id: str) -> str:
+        return f"live:{ticket_id}" if self._live else ticket_id
 
     def _require_clear(self) -> None:
         if self.reconciliation_required():
             raise ManualDemoError("pending")
 
     def _require_opening_account(self) -> None:
-        if not self._journal.manual_demo_opening_account_allowed(self._account_ref):
+        self._require_live_opening_arm()
+        if not self._opening_account_allowed():
             raise ManualDemoError("account_scope")
+
+    def _opening_account_allowed(self) -> bool:
+        return self._journal.manual_ig_opening_account_allowed(
+            self._account_ref, environment=self._environment.value
+        )
+
+    def _require_live_opening_arm(self) -> None:
+        if self._live and (
+            self._live_opening_armed is None or self._live_opening_armed() is not True
+        ):
+            raise ManualDemoError("live_openings_disarmed")
 
     def _require_valid_age(self, ticket: ManualDemoTicket) -> None:
         if not timedelta() <= self._now() - ticket.created_at_utc <= CONFIRMATION_LIFETIME:
@@ -448,7 +493,7 @@ class ManualDemoExecution:
             or not _valid_limit_distance(limit_distance, direction, market, quote)
         ):
             raise ManualDemoError("invalid_input")
-        reference = AccountRef("ig", "demo", self._account_ref)
+        reference = AccountRef("ig", self._environment.value, self._account_ref)
         snapshot = PortfolioRiskSnapshot(
             PILOT_CURRENCY,
             (
@@ -496,6 +541,7 @@ class ManualDemoExecution:
             entry_level=entry_level,
             good_till_date_utc=good_till_date_utc,
             working_order=working_order,
+            environment=self._environment,
         )
 
     def _require_single_exposure(self, working_order: DemoWorkingOrder | None) -> None:
@@ -561,7 +607,7 @@ class ManualDemoExecution:
                 OrderDirection.SELL if direction == OrderDirection.BUY else OrderDirection.BUY
             )
         return ManualDemoTicket(
-            f"TIGD{uuid4().hex[:24]}",
+            self._new_ticket_id(),
             action,
             self._account_ref,
             PILOT_EPIC,
@@ -571,6 +617,7 @@ class ManualDemoExecution:
             stop_level=stop_level,
             quote_price=quote_price,
             position=position,
+            environment=self._environment,
         )
 
     def _revalidate(self, ticket: ManualDemoTicket) -> DemoMarket | None:
@@ -614,9 +661,10 @@ class ManualDemoExecution:
         if ticket.action in _EXPOSURE_ACTIONS:
             assert ticket.stop_distance is not None
             assert ticket.estimated_loss is not None
-            if ticket.action in _PENDING_ACTIONS:
+            if self._live or ticket.action in _PENDING_ACTIONS:
                 self._require_single_exposure(ticket.working_order)
                 self._require_valid_age(ticket)
+            if ticket.action in _PENDING_ACTIONS:
                 self._require_working_order_expiry(ticket.good_till_date_utc)
             if self._day_start(ticket.created_at_utc) != self._day_start(self._now()):
                 raise ManualDemoError("ledger")
@@ -637,9 +685,26 @@ class ManualDemoExecution:
                 ticket.stop_distance, market, quote
             ) or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote):
                 raise ManualDemoError("dealing_rules_changed")
-        elif ticket.action == DemoAction.STOP:
+            self._require_live_opening_arm()
+            return
+
+        position = ticket.position
+        if self._live and ticket.action in (DemoAction.STOP, DemoAction.CLOSE):
             assert ticket.position is not None
-            _validate_stop_geometry(ticket.position, ticket.stop_level, market, self._live_quote())
+            try:
+                matches = tuple(
+                    current for current in self._broker.positions()
+                    if current.deal_id == ticket.position.deal_id
+                )
+            except _READ_ERRORS as exc:
+                raise ManualDemoError("exposure_unavailable") from exc
+            if matches != (ticket.position,):
+                raise ManualDemoError("changed")
+            (position,) = matches
+            self._require_valid_age(ticket)
+        if ticket.action == DemoAction.STOP:
+            assert position is not None
+            _validate_stop_geometry(position, ticket.stop_level, market, self._live_quote())
 
     def _require_same_working_order(
         self, ticket: ManualDemoTicket, orders: tuple[DemoWorkingOrder, ...],
@@ -677,9 +742,9 @@ class ManualDemoExecution:
                 "working_order_fingerprint": _fingerprint(pending.deal_id) if pending else None,
             })
         return JournalEvent(
-            f"{ticket.ticket_id}:started",
+            f"{self._scoped_id(ticket.ticket_id)}:started",
             self._now(),
-            "ig_demo_started",
+            f"ig_{self._environment.value}_started",
             ticket.ticket_id,
             self._account_ref,
             PILOT_EPIC,
@@ -811,10 +876,11 @@ class ManualDemoExecution:
         return next(iter(references)) if len(references) == 1 else None
 
     def _resolve(self, event: JournalEvent, reference: str) -> tuple[str, tuple[DemoPosition, ...]]:
-        pending = event.payload["action"] in _PENDING_ACTIONS
-        inconclusive_reasons = (
-            {"UNKNOWN", "DUPLICATE_ORDER_ERROR", "CONFLICTING_ORDER"} if pending else {"UNKNOWN"}
-        )
+        action = event.payload["action"]
+        pending = action in _PENDING_ACTIONS
+        inconclusive_reasons = {"UNKNOWN"}
+        if pending or (self._live and action == DemoAction.OPEN):
+            inconclusive_reasons.update(("DUPLICATE_ORDER_ERROR", "CONFLICTING_ORDER"))
         for delay in (0, 0.25, 0.75):
             if delay:
                 self._sleep(delay)
@@ -857,9 +923,9 @@ class ManualDemoExecution:
         try:
             self._journal.append(
                 JournalEvent(
-                    f"{event.correlation_id}:terminal",
+                    f"{self._scoped_id(event.correlation_id)}:terminal",
                     self._now(),
-                    f"ig_demo_{outcome}",
+                    f"ig_{self._environment.value}_{outcome}",
                     event.correlation_id,
                     self._account_ref,
                     PILOT_EPIC,
@@ -868,7 +934,7 @@ class ManualDemoExecution:
             )
         except DuplicateJournalEventError:
             pass
-        self._references.pop(event.correlation_id, None)
+        self._references.pop(self._scoped_id(event.correlation_id), None)
 
 
 def is_pilot_position(position: DemoPosition) -> bool:

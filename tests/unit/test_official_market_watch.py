@@ -16,6 +16,8 @@ from trading_ig_assistant.adapters.official_market_watch import (
     EUROSTAT_CALENDAR_URL,
     EUROSTAT_EURO_INDICATORS_URL,
     INSEE_CONJONCTURE_URL,
+    NBS_RELEASES_URL,
+    SPF_SURVEYS_URL,
     WHITE_HOUSE_ACTIONS_URL,
     _SameSourceRedirect,
     official_market_watch_sources,
@@ -89,8 +91,8 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
         "census-economic-indicators-rss",
     }
 
-    assert len({source.source_id for source in sources}) == len(sources) == 16
-    assert sum(source.kind == "official" for source in sources) == 12
+    assert len({source.source_id for source in sources}) == len(sources) == 18
+    assert sum(source.kind == "official" for source in sources) == 14
     assert sum(source.kind == "calendar" for source in sources) == 4
     assert all(not source.uses_credits for source in sources)
     assert {source.source_id for source in sources if source.interval_seconds == 180} == priority
@@ -98,6 +100,99 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
     assert official["eurostat-fr-gdp"] == 3600
     assert set(official.values()) == {180, 300, 3600}
     assert all(source.interval_seconds == 3600 for source in sources if source.kind == "calendar")
+
+
+def test_nbs_china_uses_the_listed_date_without_assigning_an_hour() -> None:
+    body = """
+        <li><a href="./202612/t20261207_20000.html">1.Consumer Price Index in November</a>
+        <span>2026-12-07</span></li>
+        <li><a href="./202612/t20261208_20001.html">2.Industrial Production</a>
+        <span>2026-12-06</span></li>
+        <li><a href="https://example.net/english/PressRelease/202612/t20261208_20002.html">
+        Retail Sales</a><span>2026-12-08</span></li>
+    """
+    source = _source("nbs-china-releases", _document(NBS_RELEASES_URL, "text/html", body))
+
+    (item,) = source.poll(NOW).items
+    assert item.title == "Consumer Price Index in November"
+    assert item.published_date == datetime(2026, 12, 7).date()
+    assert item.published_at_utc is None
+    assert item.verification == "official"
+    assert item.markets == (CanonicalUnderlyingId.FRANCE_40, CanonicalUnderlyingId.GERMANY_40)
+
+
+@pytest.mark.parametrize("capture_before_release", (True, False))
+def test_spf_comparison_requires_local_receipt_before_quarter_advance_estimate(
+    tmp_path, capture_before_release,
+) -> None:
+    early = datetime(2026, 12, 8, 15, tzinfo=UTC)
+    released = datetime(2027, 1, 29, 13, 30, tzinfo=UTC)
+    survey_url = SPF_SURVEYS_URL.replace("survey-of-professional-forecasters", "spf-q4-2026")
+    gdp_url = "https://www.bea.gov/news/2027/gdp-advance-estimate-4th-quarter-2026/"
+    gdp_second_url = "https://www.bea.gov/news/2027/gdp-second-estimate-4th-quarter-2026"
+    survey = """
+    <h1>Fourth Quarter 2026 Survey of Professional Forecasters</h1>
+    <p>16 <span>Nov ’26</span></p>
+    <table><tr><th></th><th colspan="2">Real GDP (%)</th></tr>
+    <tr><th></th><th>Previous</th><th>New</th></tr>
+    <tr><td>2026:Q4</td><td>1.3</td><td>2.3</td><td>4.0</td><td>4.0</td><td>12</td><td>10</td></tr>
+    <tr><td>2027:Q1</td><td>2.3</td><td>2.1</td><td>4.0</td><td>4.0</td><td>12</td><td>10</td></tr>
+    </table>
+    """
+    clock = [early if capture_before_release else released + timedelta(minutes=5)]
+
+    def fetch(url, _timeout, _max_bytes, _agent):
+        if url == SPF_SURVEYS_URL:
+            mime, body = "text/html", f'<a href="{survey_url}">Latest survey</a>'
+        elif url == survey_url:
+            mime, body = "text/html", survey
+        else:
+            assert url == BEA_NEWS_URL
+            mime = "application/rss+xml"
+            item = "" if clock[0] < released else (
+                "<item><title>GDP (Advance Estimate), 4th Quarter 2026</title>"
+                f"<link>{gdp_url}</link>"
+                "<pubDate>Fri, 29 Jan 2027 13:30:00 GMT</pubDate>"
+                "<description>Real gross domestic product (GDP) increased at an annual rate of "
+                "2.8 percent in the fourth quarter of 2026.</description></item>"
+                f"<item><title>GDP (Second Estimate), 4th Quarter 2026</title>"
+                f"<link>{gdp_second_url}</link><pubDate>Fri, 29 Jan 2027 13:30:00 GMT</pubDate>"
+                "<description>Real gross domestic product (GDP) increased at an annual rate of "
+                "2.9 percent in the fourth quarter of 2026.</description></item>"
+            )
+            body = _rss(item)
+        return FetchedDocument(body.encode("utf-8"), url, mime)
+
+    store = SQLiteStore(tmp_path / "survey.sqlite")
+    store.initialize()
+    sources = (
+        _source("philadelphia-fed-spf", fetch), _source("bea-national-releases-rss", fetch),
+    )
+    journal = JournalEventRepository(store)
+    service = MarketWatchService(sources, journal, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    if capture_before_release:
+        assert service.snapshot(running=True, busy=False, discovery_enabled=False).events == ()
+        service = MarketWatchService(sources, journal, now=lambda: clock[0])
+    clock[0] = released + timedelta(minutes=10)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+
+    snapshot = service.snapshot(running=True, busy=False, discovery_enabled=False)
+    by_url = {item.source_url: item for item in snapshot.events}
+    advance = by_url[gdp_url]
+    assert by_url[gdp_second_url].consensus is None
+    assert advance.published_value.advance_estimate
+    assert (advance.consensus is not None) is capture_before_release
+    if capture_before_release:
+        assert advance.consensus.received_at_utc == early
+        assert advance.consensus.source_url == survey_url
+        assert str(advance.published_value.change_pct - advance.consensus.value.change_pct) == "0.5"
+    replay = service.prepare_replay_history(starts_at_utc=released, ends_at_utc=clock[0])
+    assert replay.score(CanonicalUnderlyingId.US_TECH_100, released).evidence == ()
+    assessment = replay.score(CanonicalUnderlyingId.US_TECH_100, clock[0])
+    proof = next(row for row in assessment.evidence if row.item.source_url == gdp_url)
+    assert (proof.item.consensus is not None) is capture_before_release
+    assert assessment.score is None
 
 
 def test_us_economic_releases_preserve_official_figures_and_receipt_time_during_failure(

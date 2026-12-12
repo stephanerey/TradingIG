@@ -84,7 +84,7 @@ class MarketWatchPanel(QtWidgets.QWidget):
         sources_layout.setContentsMargins(0, 0, 0, 0)
         self.sources_label = QtWidgets.QLabel()
         sources_layout.addWidget(self.sources_label)
-        self.sources_table = _read_only_table(7, stretch_column=0)
+        self.sources_table = _read_only_table(9, stretch_column=0)
         sources_layout.addWidget(self.sources_table, 1)
 
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
@@ -108,8 +108,6 @@ class MarketWatchPanel(QtWidgets.QWidget):
         self.refresh_button.setText(text("watch.refresh"))
         self.auto_start_checkbox.setText(text("watch.auto_start"))
         self.auto_start_checkbox.setToolTip(text("watch.auto_start_tooltip"))
-        self.discovery_checkbox.setText(text("watch.discovery"))
-        self.discovery_checkbox.setToolTip(text("watch.discovery_tooltip"))
         self.events_label.setText(text("watch.events"))
         self.sources_label.setText(text("watch.sources"))
         self.open_link_button.setText(text("watch.open_link"))
@@ -129,11 +127,14 @@ class MarketWatchPanel(QtWidgets.QWidget):
         self.sources_table.setHorizontalHeaderLabels([
             text(f"watch.column.{name}")
             for name in (
-                "source", "status", "cadence", "last_success", "next_due", "credits", "gap"
+                "source", "status", "cadence", "last_success", "next_due", "credits", "gap",
+                "useful", "median_delay",
             )
         ])
         self.sources_table.horizontalHeaderItem(5).setToolTip(text("watch.credits_tooltip"))
         self.sources_table.horizontalHeaderItem(6).setToolTip(text("watch.gap_tooltip"))
+        self.sources_table.horizontalHeaderItem(7).setToolTip(text("watch.useful_tooltip"))
+        self.sources_table.horizontalHeaderItem(8).setToolTip(text("watch.median_delay_tooltip"))
         self._render()
 
     def _render(self) -> None:
@@ -152,6 +153,10 @@ class MarketWatchPanel(QtWidgets.QWidget):
             self.discovery_checkbox.setChecked(bool(snapshot and snapshot.discovery_enabled))
 
         sources = snapshot.sources if snapshot else ()
+        with_x = any(source.source_id == "x-recent-posts" for source in sources)
+        discovery = "watch.discovery_with_x" if with_x else "watch.discovery"
+        self.discovery_checkbox.setText(text(discovery))
+        self.discovery_checkbox.setToolTip(text(f"{discovery}_tooltip"))
         available = sum(source.status == "available" for source in sources)
         partial = sum(source.status == "partial" for source in sources)
         state = "busy" if busy else "running" if running else "paused"
@@ -195,6 +200,10 @@ class MarketWatchPanel(QtWidgets.QWidget):
             original_time = text("watch.time.scheduled_date").format(
                 day=item.scheduled_date.isoformat()
             )
+        elif item.published_date is not None:
+            original_time = text("watch.time.published_date").format(
+                day=item.published_date.isoformat()
+            )
         else:
             for kind, stamp in (
                 ("scheduled", item.scheduled_at_utc),
@@ -234,6 +243,8 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 cell.setToolTip("\n".join(markets))
             elif col == 3 and item.scheduled_date is not None:
                 cell.setToolTip(text("watch.time.scheduled_date_tooltip"))
+            elif col == 3 and item.published_date is not None:
+                cell.setToolTip(text("watch.time.published_date_tooltip"))
             elif col == 4:
                 tooltip = text("watch.time.evidence_receipt").format(time=_precise_time(received))
                 if received != item.observed_at_utc:
@@ -249,11 +260,18 @@ class MarketWatchPanel(QtWidgets.QWidget):
             "idle", "available", "partial", "stale", "unavailable", "disabled", "quota",
         }
         known_details = {
+            "x_access_denied", "x_budget_exhausted", "x_network_error", "x_page_incomplete",
+            "x_poll_too_soon", "x_rate_limited", "x_request_failed", "x_response_invalid",
+            "x_token_missing",
             "invalid_feed_entries", "fed_statement_unconfirmed", "fed_statement_unreachable",
         }
         self.sources_table.setRowCount(len(sources))
         for row, source in enumerate(sources):
             state = source.status if source.status in known_statuses else "unavailable"
+            coverage = (
+                f"{source.useful_items}/{source.observed_items}" if source.useful_items is not None
+                and source.observed_items is not None else "—"
+            )
             values = (
                 source.name,
                 text(f"watch.source_status.{state}"),
@@ -262,6 +280,8 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 _time(source.next_due_at_utc),
                 str(source.credits) if source.kind == "tavily" else "—",
                 self._duration(source.gap_seconds),
+                coverage,
+                self._duration(source.publication_delay_seconds),
             )
             for col, value in enumerate(values):
                 cell = QtWidgets.QTableWidgetItem(value)
@@ -276,6 +296,20 @@ class MarketWatchPanel(QtWidgets.QWidget):
                             if source.detail in known_details else "watch.source_incomplete"
                         )
                         tooltip += "\n" + text(key)
+                elif col == 7:
+                    tooltip = text("watch.useful_tooltip")
+                    if source.useful_markets:
+                        tooltip += "\n" + ", ".join(
+                            text(f"watch.market.{market.value.lower()}")
+                            for market in source.useful_markets
+                        )
+                elif col == 8:
+                    tooltip = text("watch.median_delay_tooltip")
+                    if source.publication_delay_measured_at_utc:
+                        tooltip += "\n" + text("watch.delay_sample").format(
+                            count=source.publication_delay_samples,
+                            time=_precise_time(source.publication_delay_measured_at_utc),
+                        )
                 cell.setToolTip(tooltip)
                 self.sources_table.setItem(row, col, cell)
 

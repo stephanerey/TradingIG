@@ -23,6 +23,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoWorkingOrder,
     IGManualDemoAdapter,
 )
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.journal import JournalEvent
@@ -58,6 +59,8 @@ class Clock:
 
 
 class FakeDemoBroker:
+    environment = IGEnvironment.DEMO
+
     def __init__(self, journal_entries: Callable[[], tuple[JournalEvent, ...]]) -> None:
         self.journal_entries = journal_entries
         self.writes: list[tuple[object, ...]] = []
@@ -316,7 +319,7 @@ class FakeDemoBroker:
     def _record_write(self, *write: object) -> None:
         entries = self.journal_entries()
         assert entries, "mutation attempted before its journal entry"
-        assert entries[-1].event_type == "ig_demo_started"
+        assert entries[-1].event_type == f"ig_{self.environment.value}_started"
         assert entries[-1].payload["action"] == write[0]
         self.writes.append(write)
 
@@ -371,7 +374,8 @@ class ExecutionHarness:
 
 
 def bind_execution(
-    broker: FakeDemoBroker, journal: JournalEventRepository, clock: Clock
+    broker: FakeDemoBroker, journal: JournalEventRepository, clock: Clock, *,
+    references: dict[str, str] | None = None,
 ) -> ManualDemoExecution:
     return ManualDemoExecution(
         cast(IGManualDemoAdapter, broker),
@@ -380,7 +384,23 @@ def bind_execution(
         clock.quote,
         now=lambda: clock.now,
         sleep=lambda _delay: None,
+        references=references,
     )
+
+
+def bind_live_execution(
+    state: ExecutionHarness, armed: Callable[[], bool], *,
+    broker: FakeDemoBroker | None = None, references: dict[str, str] | None = None,
+) -> tuple[FakeDemoBroker, ManualDemoExecution]:
+    if broker is None:
+        broker = FakeDemoBroker(state.journal.list_events)
+        broker.environment = IGEnvironment.LIVE
+    execution = ManualDemoExecution(
+        cast(IGManualDemoAdapter, broker), broker.account.account_id, state.journal,
+        state.clock.quote, now=lambda: state.clock.now, sleep=lambda _delay: None,
+        environment=IGEnvironment.LIVE, live_opening_armed=armed, references=references,
+    )
+    return broker, execution
 
 
 @pytest.fixture
@@ -444,6 +464,175 @@ def test_demo_open_stop_and_close_lifecycle(
         ("close", position.deal_id, closing_side, SIZE),
     ]
     assert len(state.journal.list_events()) >= 6
+
+
+def test_live_requires_arming_at_preparation_and_immediately_before_write(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    armed = False
+    broker, live = bind_live_execution(state, lambda: armed)
+    with pytest.raises(ManualDemoError, match="live_openings_disarmed"):
+        live.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    with pytest.raises(ManualDemoError, match="live_openings_disarmed"):
+        live.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6")
+
+    armed = True
+    ticket = live.prepare_open(EPIC, "BUY", str(SIZE), "6")
+
+    def disarm():
+        nonlocal armed
+        armed = False
+
+    broker.after_session_attestation = disarm
+    with pytest.raises(ManualDemoNotSentError, match="live_openings_disarmed"):
+        live.submit(ticket, openings_blocked=False)
+    assert broker.writes == []
+    assert not live.reconciliation_required()
+    assert [entry.event_type for entry in state.journal.list_events()] == [
+        "ig_live_started", "ig_live_cancelled",
+    ]
+
+    armed = True
+    broker.after_session_attestation = None
+    ticket = live.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    (position,) = live.submit(ticket, openings_blocked=False)
+    armed = False
+    amendment = live.prepare_stop(position.deal_id, "7995.5")
+    assert live.submit(amendment, openings_blocked=True)[0].stop_level == Decimal("7995.5")
+    close = live.prepare_close(position.deal_id)
+    assert live.submit(close, openings_blocked=True) == ()
+    assert [write[0] for write in broker.writes] == ["open", "stop", "close"]
+
+
+@pytest.mark.parametrize("change", ("stop_tightened", "limit_changed", "quantity", "position_gone"))
+def test_live_late_position_change_cancels_the_confirmed_mutation_without_a_write(
+    setup_execution: ExecutionHarness, change: str,
+) -> None:
+    state = setup_execution
+    broker, live = bind_live_execution(state, lambda: True)
+    ticket = live.prepare_open(EPIC, "BUY", str(SIZE), "12", "20")
+    (position,) = live.submit(ticket, openings_blocked=False)
+    closing = change in {"quantity", "position_gone"}
+    if closing:
+        confirmed = live.prepare_close(position.deal_id)
+    else:
+        confirmed = live.prepare_stop(position.deal_id, "7994")
+
+    def update_after_attestation():
+        if change == "position_gone":
+            del broker.open_positions[position.deal_id]
+        elif change == "quantity":
+            broker.open_positions[position.deal_id] = replace(position, size=Decimal("0.25"))
+        elif change == "limit_changed":
+            broker.open_positions[position.deal_id] = replace(position, limit_level=Decimal("8030"))
+        else:
+            broker.open_positions[position.deal_id] = replace(position, stop_level=Decimal("7996"))
+
+    broker.after_session_attestation = update_after_attestation
+    with pytest.raises(ManualDemoNotSentError, match="changed"):
+        live.submit(confirmed, openings_blocked=True)
+    assert [write[0] for write in broker.writes] == ["open"]
+    assert not live.reconciliation_required()
+    terminal = state.journal.list_events()[-1]
+    assert terminal.event_type == "ig_live_cancelled"
+    assert terminal.payload["reason"] == "changed"
+
+
+def test_live_close_position_read_error_during_final_attestation_is_not_sent(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = setup_execution
+    broker, live = bind_live_execution(state, lambda: True)
+    ticket = live.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    (position,) = live.submit(ticket, openings_blocked=False)
+    close = live.prepare_close(position.deal_id)
+
+    def unavailable():
+        raise DemoProtocolError("simulated positions read failure before submission")
+
+    broker.after_session_attestation = lambda: monkeypatch.setattr(broker, "positions", unavailable)
+    with pytest.raises(ManualDemoNotSentError, match="exposure_unavailable"):
+        live.submit(close, openings_blocked=True)
+    assert [write[0] for write in broker.writes] == ["open"]
+    assert not live.reconciliation_required()
+
+
+@pytest.mark.parametrize("reason", ("DUPLICATE_ORDER_ERROR", "CONFLICTING_ORDER"))
+def test_live_open_retains_reservation_until_the_original_reference_can_be_attested(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch, reason: str,
+) -> None:
+    state = setup_execution
+    broker, live = bind_live_execution(state, lambda: True)
+    ticket = live.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    confirmation = broker.confirmation
+
+    def ambiguous(reference):
+        return replace(confirmation(reference), deal_status="REJECTED", reason=reason)
+
+    monkeypatch.setattr(broker, "confirmation", ambiguous)
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        live.submit(ticket, openings_blocked=False)
+    assert [entry.event_type for entry in state.journal.list_events()] == ["ig_live_started"]
+    assert live.reconciliation_required()
+    assert not live.reconcile()
+    with pytest.raises(ManualDemoNotSentError, match="pending"):
+        live.submit(ticket, openings_blocked=False)
+    assert [write[0] for write in broker.writes] == ["open"]
+
+    monkeypatch.setattr(broker, "confirmation", confirmation)
+    assert live.reconcile()
+    assert not live.reconciliation_required()
+    assert [write[0] for write in broker.writes] == ["open"]
+    assert state.journal.list_events()[-1].event_type == "ig_live_confirmed"
+
+
+def test_live_and_legacy_demo_reservations_reconcile_independently_for_same_account_and_reference(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    references: dict[str, str] = {}
+    demo = bind_execution(state.broker, state.journal, state.clock, references=references)
+    live_broker, live = bind_live_execution(state, lambda: True, references=references)
+    assert live_broker.account.account_id == state.broker.account.account_id
+    demo_ticket = demo.prepare_open(EPIC, "BUY", str(SIZE), "6")
+    live_ticket = live.prepare_open(EPIC, "SELL", str(SIZE), "6")
+    assert demo_ticket.environment is IGEnvironment.DEMO
+    assert live_ticket.environment is IGEnvironment.LIVE
+    assert demo_ticket.ticket_id.startswith("TIGD") and live_ticket.ticket_id.startswith("TIGL")
+    live_ticket = replace(live_ticket, ticket_id=demo_ticket.ticket_id)
+
+    with pytest.raises(ManualDemoNotSentError, match="context_changed"):
+        live.submit(demo_ticket, openings_blocked=False)
+    with pytest.raises(ManualDemoNotSentError, match="context_changed"):
+        demo.submit(live_ticket, openings_blocked=False)
+    assert not state.journal.list_events()
+
+    state.broker.confirmation_available = live_broker.confirmation_available = False
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        demo.submit(demo_ticket, openings_blocked=False)
+    assert not live.reconciliation_required()
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        live.submit(live_ticket, openings_blocked=False)
+    assert state.reopen().reconciliation_required()
+    assert live.reconciliation_required()
+    assert set(references) == {demo_ticket.ticket_id, f"live:{demo_ticket.ticket_id}"}
+
+    live_broker.confirmation_available = True
+    assert live.reconcile()
+    assert state.reopen().reconciliation_required()
+    assert set(references) == {demo_ticket.ticket_id}
+    state.broker.confirmation_available = True
+    assert state.reopen().reconcile()
+    entries = state.journal.list_events()
+    assert [entry.event_type for entry in entries] == [
+        "ig_demo_started", "ig_live_started", "ig_live_confirmed", "ig_demo_confirmed",
+    ]
+    assert len({entry.event_id for entry in entries}) == 4
+    assert {entry.correlation_id for entry in entries} == {demo_ticket.ticket_id}
+    assert entries[0].account_ref != entries[1].account_ref
+    assert [write[0] for write in live_broker.writes] == ["open"]
+    assert [write[0] for write in state.broker.writes] == ["open"]
 
 
 @pytest.mark.parametrize(
@@ -1264,11 +1453,16 @@ def test_restart_recovers_ambiguous_mutation_from_exact_activity_and_position_st
         ("SELL", "STOP", "7980"),
     ],
 )
+@pytest.mark.parametrize("environment", list(IGEnvironment))
 def test_native_working_order_lifecycle_uses_protection_and_broker_state(
     setup_execution: ExecutionHarness, side: str, order_type: str, level: str,
+    environment: IGEnvironment,
 ) -> None:
     state = setup_execution
+    armed = True
     execution, broker = state.execution, state.broker
+    if environment is IGEnvironment.LIVE:
+        broker, execution = bind_live_execution(state, lambda: armed)
     expiry = NOW + timedelta(hours=5)
     ticket = execution.prepare_pending(EPIC, side, str(SIZE), order_type, level, "8", "16", expiry)
     assert ticket.action == DemoAction.PENDING_CREATE
@@ -1294,6 +1488,7 @@ def test_native_working_order_lifecycle_uses_protection_and_broker_state(
     assert changed.good_till_date_utc == expiry
     assert changed.order_type == order_type and changed.limit_distance == 16
 
+    armed = False
     broker.instrument = replace(broker.instrument, status="CLOSED")
     delete = execution.prepare_pending_cancel(changed.deal_id)
     assert execution.submit(delete, openings_blocked=True) == ()

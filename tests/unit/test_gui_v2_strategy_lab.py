@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 
@@ -11,13 +12,15 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
     DataQualityStatus,
     MarketSeriesHealthVM,
 )
-from trading_ig_assistant.domain.market_data import ChartPriceBasis
+from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.persistence.repositories import MarketCandleScope
+from trading_ig_assistant.persistence.repositories import MarketCandleRepository, MarketCandleScope
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.market_sentiment_replay_service import (
     MAX_SENTIMENT_REPLAY_CANDLES,
 )
+from trading_ig_assistant.services.strategy_lab_dataset_service import StrategyLabDatasetService
 from trading_ig_assistant.services.strategy_lab_runner import StrategyLabRunner
 from trading_ig_assistant.ui.pages.history_page import HistoryPage
 from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
@@ -119,6 +122,51 @@ def test_lab_prefills_exact_scoped_archive_with_a_bounded_window_without_running
         assert lab.result_table.rowCount() == 0
         assert lab.run_button.isEnabled()
         assert "Période préremplie" in lab.status.text()
+    finally:
+        window.close()
+        application.processEvents()
+
+
+def test_gui_strategy_lab_replays_separate_archives_and_opens_coverage(tmp_path):
+    application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    first = datetime(2026, 11, 23, 8, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    last = first + 239 * minute
+    epic = dict(INITIAL_IG_REFERENCE_EPICS)[CanonicalUnderlyingId.FRANCE_40]
+    scope = MarketCandleScope("demo", "ig-account:archive", epic, ChartPriceBasis.MID)
+    store = SQLiteStore(tmp_path / "strategy-lab-windows.sqlite")
+    store.initialize()
+    repository = MarketCandleRepository(store)
+    for offset in (*range(80), *range(160, 240)):
+        at = first + offset * minute
+        price = Decimal(100 + offset)
+        repository.append_closed(
+            scope, Candle(at, price, price + 1, price - 1, price), ingested_at_utc=at + minute,
+        )
+    runner = StrategyLabRunner(StrategyLabDatasetService(
+        repository, now_provider=lambda: last + 2 * minute,
+    ))
+    window = MainWindowV2(strategy_lab_runner=runner)
+    try:
+        window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+        window.show()
+        window.router.open_page("history")
+        history = window.findChild(HistoryPage)
+        lab = history.strategy_lab
+        history.tabs.setCurrentIndex(history.tabs.count() - 1)
+        lab.set_account_refs({"demo": scope.account_ref}, "demo")
+        assert lab.prefill_archive(scope, first, last)
+        lab.mode.setCurrentIndex(lab.mode.findData("archive_windows"))
+        lab.run_button.click()
+        _wait_for(lambda: lab.run_button.isEnabled() and lab.result_table.rowCount() == 6)
+        assert lab.result_table.item(3, 2).text().startswith("Archive 2")
+        lab.coverage_button.click()
+        dialog = lab.findChild(QtWidgets.QDialog)
+        assert dialog.windowTitle() == "Détails de l’analyse"
+        detail = dialog.findChild(QtWidgets.QPlainTextEdit)
+        assert "Interruption non qualifiée" in detail.toPlainText()
+        assert "Fenêtre 2" in detail.toPlainText()
+        dialog.close()
     finally:
         window.close()
         application.processEvents()

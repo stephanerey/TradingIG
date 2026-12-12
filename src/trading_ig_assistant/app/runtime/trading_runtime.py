@@ -1,7 +1,7 @@
 """Thread-safe owner of immutable GUI read models.
 
-This runtime intentionally owns no broker order command. It composes the single
-read-only IG session owner used by the legacy path during incremental migration.
+It composes the read-only IG session owner and delegates the explicitly scoped
+manual pilot sessions.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     PILOT_CURRENCY,
     PILOT_EPIC,
     IGManualDemoAdapter,
+    IGManualLiveAdapter,
 )
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.account_projection import (
     build_runtime_health_projection,
@@ -91,6 +93,7 @@ class TradingRuntime:
         *,
         now_provider: Callable[[], datetime] | None = None,
         ig_adapter_factory: AdapterFactory | None = None,
+        manual_live_enabled: bool = False,
     ) -> None:
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._generation_id = 0
@@ -108,6 +111,7 @@ class TradingRuntime:
         self._account_header = self._empty_account_header()
         self._catalogue = self._empty_catalogue()
         self._manual_demo_quote: DemoQuote | None = None
+        self._manual_live_quote: tuple[ActiveIGConnection, str, DemoQuote] | None = None
         self._dashboard = self._empty_dashboard()
         self._health: tuple[HealthServiceVM, ...] = ()
         self._macro = self._empty_macro()
@@ -115,7 +119,13 @@ class TradingRuntime:
         self._optimization = self._empty_optimization()
         self._paper_history = self._empty_paper_history()
         self._scanner = self._empty_scanner()
-        self._ig_session = ReadOnlyIGSessionRuntime(ig_adapter_factory)
+        self._ig_session = ReadOnlyIGSessionRuntime(
+            ig_adapter_factory, manual_live_enabled=manual_live_enabled
+        )
+
+    @property
+    def manual_live_enabled(self) -> bool:
+        return self._ig_session.manual_live_enabled
 
     @property
     def active_ig_connection(self) -> ActiveIGConnection | None:
@@ -135,6 +145,11 @@ class TradingRuntime:
     ) -> AbstractContextManager[IGManualDemoAdapter]:
         return self._ig_session.manual_demo_session(expected, account_id)
 
+    def manual_live_session(
+        self, expected: ActiveIGConnection, account_id: str
+    ) -> AbstractContextManager[IGManualLiveAdapter]:
+        return self._ig_session.manual_live_session(expected, account_id)
+
     def replace_ig_connection_for_legacy_migration(
         self,
         connection: ActiveIGConnection | None,
@@ -152,6 +167,7 @@ class TradingRuntime:
             self._account_header = self._empty_account_header()
             self._catalogue = self._empty_catalogue()
             self._manual_demo_quote = None
+            self._manual_live_quote = None
             self._dashboard = self._empty_dashboard()
             self._health = ()
             self._macro = self._empty_macro()
@@ -215,26 +231,41 @@ class TradingRuntime:
 
         if quote.epic != PILOT_EPIC:
             return
-        evidence = None
-        # IG can omit DELAY on exact PRICE ticks. The execution preflight separately
-        # requires a zero-delay market snapshot and a fresh broker timestamp.
-        delay_is_acceptable = all(
-            value is None or str(value).strip().lower() in {"", "0", "false"}
-            for value in (quote.raw.get("DELAY"), quote.raw.get("MARKET_DELAY"))
-        )
-        if (
-            not quote.snapshot and delay_is_acceptable
-            and quote.raw.get("CURRENCY0") in (None, "", PILOT_CURRENCY)
-            and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
-            and quote.bid is not None and quote.offer is not None
-            and (observed_at := _timestamp_from_epoch_ms(quote.timestamp_ms)) is not None
-        ):
-            evidence = DemoQuote(
-                Decimal(str(quote.bid)), Decimal(str(quote.offer)), observed_at, received_at_utc
-            )
         with self._lock:
             if generation_id == self._generation_id:
-                self._manual_demo_quote = evidence
+                self._manual_demo_quote = _manual_price_evidence(quote, received_at_utc)
+
+    def read_manual_live_quote(self, generation_id: int) -> DemoQuote | None:
+        connection = self.active_ig_connection
+        with self._lock:
+            if generation_id != self._generation_id or self._manual_live_quote is None:
+                return None
+            owner, account_id, evidence = self._manual_live_quote
+            if (
+                connection is owner
+                and connection.environment is IGEnvironment.LIVE
+                and connection.current_account_id == account_id
+            ):
+                return evidence
+            return None
+
+    def publish_manual_live_price(
+        self, generation_id: int, quote: Quote, received_at_utc: datetime, *,
+        expected: ActiveIGConnection | None = None,
+    ) -> None:
+        connection = self.active_ig_connection
+        if (
+            not self.manual_live_enabled or quote.epic != PILOT_EPIC or connection is None
+            or (expected is not None and connection is not expected)
+            or connection.environment is not IGEnvironment.LIVE
+            or not connection.current_account_id
+        ):
+            return
+        account_id = connection.current_account_id
+        evidence = _manual_price_evidence(quote, received_at_utc)
+        with self._lock:
+            if generation_id == self._generation_id:
+                self._manual_live_quote = (connection, account_id, evidence) if evidence else None
 
     def read_scanner(self) -> ScannerVM:
         with self._lock:
@@ -503,6 +534,7 @@ class TradingRuntime:
                 return False
             if status != "live":
                 self._manual_demo_quote = None
+                self._manual_live_quote = None
             header = replace(
                 self._account_header,
                 ig_stream_status=status,
@@ -620,6 +652,26 @@ def _merge_health(
         update_by_id.pop(snapshot.service_id, snapshot) for snapshot in existing
     )
     return (*merged, *update_by_id.values())
+
+
+def _manual_price_evidence(quote: Quote, received_at_utc: datetime) -> DemoQuote | None:
+    # Exact PRICE ticks can omit DELAY. The execution preflight separately checks
+    # the zero-delay market snapshot and the age of the server timestamp.
+    delay_is_acceptable = all(
+        value is None or str(value).strip().lower() in {"", "0", "false"}
+        for value in (quote.raw.get("DELAY"), quote.raw.get("MARKET_DELAY"))
+    )
+    if (
+        not quote.snapshot and delay_is_acceptable
+        and quote.raw.get("CURRENCY0") in (None, "", PILOT_CURRENCY)
+        and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
+        and quote.bid is not None and quote.offer is not None
+        and (observed_at := _timestamp_from_epoch_ms(quote.timestamp_ms)) is not None
+    ):
+        return DemoQuote(
+            Decimal(str(quote.bid)), Decimal(str(quote.offer)), observed_at, received_at_utc
+        )
+    return None
 
 
 def _timestamp_from_epoch_ms(value: int) -> datetime | None:

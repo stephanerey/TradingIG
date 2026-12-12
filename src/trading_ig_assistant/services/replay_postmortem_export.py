@@ -9,11 +9,16 @@ from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 
-from trading_ig_assistant.services.replay_postmortem_service import ReplayPostmortem
+from trading_ig_assistant.services.replay_postmortem_service import (
+    ReplayPostmortem,
+    replay_context_kind,
+    technical_reference_for_filtered_signal,
+)
 
 
 def export_replay_postmortem(
-    destination: Path, report: ReplayPostmortem, *, synthetic: bool
+    destination: Path, report: ReplayPostmortem, *, synthetic: bool,
+    archive_window: int | None = None,
 ) -> None:
     columns = (
         "dataset_sha256",
@@ -55,6 +60,11 @@ def export_replay_postmortem(
         "exit_reason",
         "uncertainty",
         "currency",
+        "archive_window",
+        "received_news_context",
+        "technical_reference_status",
+        "technical_reference_net_pnl",
+        "technical_reference_exit_reason",
     )
     common = (
         report.dataset_sha256,
@@ -97,6 +107,7 @@ def export_replay_postmortem(
                     opening.bias.value if opening is not None else None,
                 )
                 trade = outcome.trade
+                reference_status, reference = technical_reference_for_filtered_signal(row, outcome)
                 result = (
                     (
                         trade.opened_at_utc.isoformat(),
@@ -115,7 +126,12 @@ def export_replay_postmortem(
                 )
                 writer.writerow(
                     _safe_csv_cell(value)
-                    for value in (*common, *signal, *outcome_values, *result, report.currency)
+                    for value in (
+                        *common, *signal, *outcome_values, *result, report.currency, archive_window,
+                        replay_context_kind(row.context), reference_status,
+                        reference.net_pnl if reference is not None else None,
+                        reference.exit_reason.value if reference is not None else None,
+                    )
                 )
 
 

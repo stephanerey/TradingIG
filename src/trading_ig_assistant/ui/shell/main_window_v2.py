@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -70,6 +71,7 @@ from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
     MarketDataEventRepository,
     ResearchExperimentRepository,
+    TradeProposalRepository,
 )
 from trading_ig_assistant.persistence.research_quota_store import (
     JsonResearchQuotaStore,
@@ -810,7 +812,20 @@ class MainWindowV2(QtWidgets.QMainWindow):
         super().closeEvent(event)
 
 
-def run_gui_v2() -> int:
+def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = False) -> int:
+    social_sources = ()
+    if x_watch_enabled:
+        bearer = os.environ.get("TRADINGIG_X_BEARER_TOKEN", "").strip()
+        if not bearer:
+            print("--enable-x-watch requires TRADINGIG_X_BEARER_TOKEN.", file=sys.stderr)
+            return 2
+        from trading_ig_assistant.adapters.x_market_watch import x_market_watch_source
+
+        try:
+            social_sources = (x_market_watch_source(bearer),)
+        except ValueError:
+            print("The X bearer token has an invalid format.", file=sys.stderr)
+            return 2
     configure_logging()
     session_id = emit_session_banner()
     if session_id:
@@ -850,7 +865,7 @@ def run_gui_v2() -> int:
         config,
         config_path,
     )
-    runtime = TradingRuntime()
+    runtime = TradingRuntime(manual_live_enabled=manual_live_enabled)
     facade = RuntimeUIFacade(runtime)
     ig_store = KeyringCredentialStore()
     ig_profiles_controller = IGProfilesController(
@@ -883,6 +898,7 @@ def run_gui_v2() -> int:
         priority_epics=priority_epics,
         chart_epics=initial_ig_reference_epics(),
         manual_demo_enabled=True,
+        manual_live_enabled=manual_live_enabled,
     )
     candle_store = SQLiteStore(default_paper_database_path())
     candle_store.initialize()
@@ -934,6 +950,7 @@ def run_gui_v2() -> int:
         MarketWatchService(
             (
                 *official_market_watch_sources(),
+                *social_sources,
                 *market_watch_discovery_sources(
                     tavily_provider_reader=watch_tavily_provider,
                     quota_manager=quota_manager,
@@ -1003,11 +1020,16 @@ def run_gui_v2() -> int:
         ig_profiles_controller=ig_profiles_controller,
         research_read_model_service=ResearchReadModelService(candle_store),
         strategy_lab_runner=StrategyLabRunner(
-            StrategyLabDatasetService(MarketCandleRepository(candle_store)),
+            StrategyLabDatasetService(
+                MarketCandleRepository(candle_store),
+                event_repository=MarketDataEventRepository(candle_store),
+            ),
             ResearchExperimentService(ResearchExperimentRepository(candle_store)),
             market_watch_service=MarketWatchService(
-                official_market_watch_sources(), JournalEventRepository(candle_store),
+                (*official_market_watch_sources(), *social_sources),
+                JournalEventRepository(candle_store),
             ),
+            proposal_repository=TradeProposalRepository(candle_store),
         ),
         strategy_lab_ai_key_reader=lambda: enabled_api_key("openai"),
         workspace_persistence=True,

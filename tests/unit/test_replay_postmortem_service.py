@@ -35,7 +35,11 @@ from trading_ig_assistant.services.market_sentiment_economics_service import (
 from trading_ig_assistant.services.market_sentiment_replay_service import (
     run_market_sentiment_replay,
 )
-from trading_ig_assistant.services.replay_postmortem_service import build_replay_postmortem
+from trading_ig_assistant.services.replay_postmortem_service import (
+    build_replay_postmortem,
+    summarize_replay_context,
+    technical_reference_for_filtered_signal,
+)
 
 START = datetime(2026, 12, 9, 10, tzinfo=UTC)
 MINUTE = timedelta(minutes=1)
@@ -193,6 +197,26 @@ def test_position_identifiers_alone_do_not_mark_a_variant_difference():
 
     assert not report.rows[0].changed
     assert all(outcome.trade is not None for outcome in report.rows[0].outcomes)
+
+
+def test_context_summary_and_filtered_reference_preserve_same_signal_and_price_uncertainty():
+    report = build_replay_postmortem(*_make_replay())
+    bullish, event_hold = summarize_replay_context(report, ReplayEconomicsVariant.TECHNICAL_ONLY)
+    assert (bullish.context, bullish.decisions, bullish.closed) == ("bullish", 3, 1)
+    assert bullish.net_pnl == Decimal("-10.2")
+    assert (event_hold.context, event_hold.decisions, event_hold.net_pnl) == ("event_hold", 1, None)
+
+    candidate, *_ = report.rows
+    technical, calendar, news = candidate.outcomes
+    assert technical.trade is not None
+    assert technical_reference_for_filtered_signal(candidate, calendar) == ("not_measurable", None)
+    assert technical_reference_for_filtered_signal(candidate, technical) == (None, None)
+    measurable = replace(technical.trade, uncertainty_codes=())
+    exact = replace(candidate, outcomes=(replace(technical, trade=measurable), calendar, news))
+    assert technical_reference_for_filtered_signal(exact, calendar) == (
+        "technical_comparison", measurable,
+    )
+    assert calendar.trade is None
 
 
 def test_reports_gap_without_inventing_a_trade_or_publication_in_it():

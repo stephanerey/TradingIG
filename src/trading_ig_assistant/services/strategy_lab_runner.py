@@ -28,7 +28,7 @@ from trading_ig_assistant.domain.replay_validation import (
     ReplayValidationPlan,
 )
 from trading_ig_assistant.domain.research_experiment import ResearchCandidateStatus
-from trading_ig_assistant.persistence.repositories import MarketCandleScope
+from trading_ig_assistant.persistence.repositories import MarketCandleScope, TradeProposalRepository
 from trading_ig_assistant.services.market_sentiment_economics_service import (
     REPLAY_OHLC_FILL_MODEL_VERSION,
     MarketSentimentEconomicsComparison,
@@ -71,8 +71,14 @@ from trading_ig_assistant.services.scanner_preview_service import (
     required_closed_candles,
 )
 from trading_ig_assistant.services.strategy_lab_dataset_service import (
+    QualifiedStrategyLabDataset,
+    StrategyLabArchiveBreak,
     StrategyLabDatasetRequest,
     StrategyLabDatasetService,
+)
+from trading_ig_assistant.services.strategy_lab_proposal_review import (
+    DeclinedProposalReviews,
+    review_declined_proposals,
 )
 from trading_ig_assistant.services.technical_strategy_service import (
     BreakoutStrategy,
@@ -82,6 +88,8 @@ from trading_ig_assistant.services.technical_strategy_service import (
 
 _REFERENCE_EPICS = dict(INITIAL_IG_REFERENCE_EPICS)
 MAX_PORTFOLIO_REPLAY_CANDLES_PER_MARKET = 4_000
+MAX_STRATEGY_LAB_WINDOWED_CANDLES = 24_000
+MAX_STRATEGY_LAB_WINDOWED_DAYS = 30
 _PROFILE_NAMES = ("standard", "prudent", "reactif")
 _LAB_VERSION = "strategy-lab-v1"
 _REVISION = (
@@ -111,6 +119,7 @@ class StrategyLabRunRequest:
     walk_forward: bool = False
     currency: str = "EUR"
     mode: ReplayMode = ReplayMode.POINT_IN_TIME_REPLAY
+    separate_windows: bool = False
 
     def __post_init__(self) -> None:
         if self.strategy_id not in TECHNICAL_STRATEGY_IDS:
@@ -125,6 +134,8 @@ class StrategyLabRunRequest:
             raise ValueError("Strategy Lab requires a supported replay mode.")
         if self.mode is ReplayMode.EX_POST_DISCOVERY and self.walk_forward:
             raise ValueError("Ex-post discovery cannot use a walk-forward validation plan.")
+        if self.separate_windows and self.archive is None:
+            raise ValueError("Independent replay windows require a local archive selection.")
 
 
 @dataclass(frozen=True)
@@ -142,6 +153,7 @@ class StrategyLabExperimentResult:
     folds: tuple[StrategyLabFoldResult, ...]
     candidate_status: ResearchCandidateStatus = ResearchCandidateStatus.HYPOTHESIS
     mode: ReplayMode = ReplayMode.POINT_IN_TIME_REPLAY
+    window_number: int | None = None
 
     @property
     def economics(self) -> MarketSentimentEconomicsComparison:
@@ -153,12 +165,24 @@ class StrategyLabExperimentResult:
 
 
 @dataclass(frozen=True)
+class StrategyLabWindowSummary:
+    number: int
+    starts_at_utc: datetime
+    ends_at_utc: datetime
+    candle_count: int
+    tested: bool
+
+
+@dataclass(frozen=True)
 class StrategyLabRunResult:
     synthetic: bool
     dataset: ReplayDatasetFingerprint
     experiments: tuple[StrategyLabExperimentResult, ...]
     validation_plan: ReplayValidationPlan | None
     mode: ReplayMode = ReplayMode.POINT_IN_TIME_REPLAY
+    windows: tuple[StrategyLabWindowSummary, ...] = ()
+    breaks: tuple[StrategyLabArchiveBreak, ...] = ()
+    declined: DeclinedProposalReviews | None = None
 
     @property
     def dataset_sha256(self) -> str:
@@ -191,10 +215,12 @@ class StrategyLabRunner:
         experiment_service: ResearchExperimentService | None = None,
         *,
         market_watch_service: MarketWatchService | None = None,
+        proposal_repository: TradeProposalRepository | None = None,
     ) -> None:
         self._datasets = dataset_service
         self._experiments = experiment_service
         self._watch = market_watch_service
+        self._proposals = proposal_repository
 
     def run(
         self,
@@ -210,7 +236,32 @@ class StrategyLabRunner:
             for name in (_PROFILE_NAMES if request.profile == "comparison" else (request.profile,))
         )
         warmup = max(profile.warmup for profile in profiles)
-        inputs = self._prepare_inputs(request.archive, warmup, checkpoint)
+        if request.separate_windows:
+            result = self._run_windows(request, profiles, warmup, checkpoint, on_progress)
+        else:
+            inputs = self._prepare_inputs(request.archive, warmup, checkpoint)
+            result = self._run_selection(request, profiles, warmup, inputs, checkpoint, on_progress)
+        if self._proposals is None or request.archive is None:
+            return result
+        checkpoint()
+        return replace(result, declined=review_declined_proposals(
+            self._proposals, request.archive.scope, request.archive.starts_at_utc,
+            request.archive.ends_at_utc, request.strategy_id,
+        ))
+
+    def _run_selection(
+        self,
+        request: StrategyLabRunRequest,
+        profiles: tuple[_Profile, ...],
+        warmup: int,
+        inputs: _ReplayInputs,
+        checkpoint: Callable[[], None],
+        on_progress: Callable[[int, int], None] | None,
+        *,
+        window_number: int | None = None,
+        pending_archive: list[tuple[dict[str, Any], StrategyLabExperimentResult, tuple[str, ...]]]
+        | None = None,
+    ) -> StrategyLabRunResult:
         synthetic = request.archive is None
         dataset = inputs.dataset
         indicators = ReplayIndicatorService(dataset)
@@ -290,16 +341,79 @@ class StrategyLabRunner:
                 experiment_id,
                 tuple(folds),
                 mode=request.mode,
+                window_number=window_number,
             )
             results.append(result)
             pending_persistence.append((experiment, result))
 
         # Start archive writes only after the complete computation has succeeded.
         checkpoint()
-        if self._experiments is not None:
+        if pending_archive is not None:
+            pending_archive.extend(
+                (evidence, result, inputs.provenance) for evidence, result in pending_persistence
+            )
+        elif self._experiments is not None:
             for evidence, result in pending_persistence:
                 self._persist(result, evidence, inputs.provenance, synthetic)
         return StrategyLabRunResult(synthetic, fingerprint, tuple(results), plan, request.mode)
+
+    def _run_windows(
+        self,
+        request: StrategyLabRunRequest,
+        profiles: tuple[_Profile, ...],
+        warmup: int,
+        checkpoint: Callable[[], None],
+        on_progress: Callable[[int, int], None] | None,
+    ) -> StrategyLabRunResult:
+        assert request.archive is not None
+        archive = request.archive
+        self._validate_archive(archive, timedelta(days=MAX_STRATEGY_LAB_WINDOWED_DAYS))
+        assert self._datasets is not None
+        dataset_request = StrategyLabDatasetRequest(
+            archive.scope, archive.starts_at_utc, archive.ends_at_utc, warmup,
+            max_candles=MAX_STRATEGY_LAB_WINDOWED_CANDLES, batch_size=250,
+            point_in_time_stream=True,
+        )
+        qualified = self._datasets.qualify_windows(
+            dataset_request, max_window_candles=MAX_SENTIMENT_REPLAY_CANDLES,
+            checkpoint=checkpoint,
+        )
+        context = self._from_qualified(archive.market, qualified.selection, checkpoint)
+        results: list[StrategyLabExperimentResult] = []
+        summaries = []
+        pending_archive: list[
+            tuple[dict[str, Any], StrategyLabExperimentResult, tuple[str, ...]]
+        ] = []
+        if on_progress is not None:
+            on_progress(0, len(qualified.windows))
+        for number, window in enumerate(qualified.windows, start=1):
+            dataset = window.replay_dataset
+            count = len(dataset.candles)
+            checkpoint()
+            tested = _eligible_archive_window(count, warmup, request)
+            if tested:
+                details = replace(
+                    context, dataset=dataset,
+                    provenance=(*window.provenance, "independent-archive-window:v1"),
+                )
+                report = self._run_selection(
+                    request, profiles, warmup, details, checkpoint, None,
+                    window_number=number, pending_archive=pending_archive,
+                )
+                results.extend(report.experiments)
+            summaries.append(StrategyLabWindowSummary(
+                number, window.requested_starts_at_utc, window.requested_ends_at_utc, count, tested,
+            ))
+            if on_progress is not None:
+                on_progress(number, len(qualified.windows))
+        checkpoint()
+        if self._experiments is not None:
+            for evidence, result, provenance in pending_archive:
+                self._persist(result, evidence, provenance, synthetic=False)
+        return StrategyLabRunResult(
+            False, fingerprint_replay_dataset(qualified.selection.replay_dataset), tuple(results),
+            None, request.mode, tuple(summaries), qualified.breaks,
+        )
 
     def run_capacity(
         self,
@@ -325,7 +439,10 @@ class StrategyLabRunner:
             if on_progress is not None:
                 on_progress(1, 1)
             return results
-        if request.assumptions is None or request.profile == "comparison" or request.walk_forward:
+        if (
+            request.assumptions is None or request.profile == "comparison" or request.walk_forward
+            or request.separate_windows
+        ):
             raise ValueError(
                 "Portfolio replay requires one profile and explicit monetary assumptions."
             )
@@ -404,12 +521,8 @@ class StrategyLabRunner:
         if archive is None:
             dataset, market, context = build_market_replay_example()
             return _ReplayInputs(dataset, market, context, "fictional-fomc:v1", ("synthetic-data",))
-        if self._datasets is None:
-            raise ValueError("The local candle database is unavailable.")
-        if not isinstance(
-            archive.market, CanonicalUnderlyingId
-        ) or archive.scope.source_epic != _REFERENCE_EPICS.get(archive.market):
-            raise ValueError("The EPIC must match the approved reference for the selected market.")
+        self._validate_archive(archive, timedelta(minutes=max_candles))
+        assert self._datasets is not None
         dataset_request = StrategyLabDatasetRequest(
             archive.scope,
             archive.starts_at_utc,
@@ -419,25 +532,41 @@ class StrategyLabRunner:
             batch_size=250,
             point_in_time_stream=True,
         )
-        if dataset_request.scope.resolution_seconds != 60 or (
-            dataset_request.ends_at_utc - dataset_request.starts_at_utc
-            > timedelta(minutes=max_candles)
-        ):
-            raise ValueError(f"Strategy Lab requires M1 and at most {max_candles:,} minutes.")
         qualified = self._datasets.qualify(dataset_request, checkpoint=checkpoint)
+        return self._from_qualified(archive.market, qualified, checkpoint)
+
+    def _validate_archive(self, archive: StrategyLabArchiveSelection, span: timedelta) -> None:
+        if self._datasets is None:
+            raise ValueError("The local candle database is unavailable.")
+        if not isinstance(
+            archive.market, CanonicalUnderlyingId
+        ) or archive.scope.source_epic != _REFERENCE_EPICS.get(archive.market):
+            raise ValueError("The EPIC must match the approved reference for the selected market.")
+        if archive.scope.resolution_seconds != 60 or (
+            archive.ends_at_utc - archive.starts_at_utc > span
+        ):
+            limit = span // timedelta(minutes=1)
+            raise ValueError(f"Strategy Lab requires M1 and at most {limit:,} minutes.")
+
+    def _from_qualified(
+        self,
+        market: CanonicalUnderlyingId,
+        qualified: QualifiedStrategyLabDataset,
+        checkpoint: Callable[[], None],
+    ) -> _ReplayInputs:
         checkpoint()
         dataset = qualified.replay_dataset
         if self._watch is None:
             return _ReplayInputs(
-                dataset, archive.market, _unknown_context, "unavailable", qualified.provenance
+                dataset, market, _unknown_context, "unavailable", qualified.provenance
             )
         history = self._watch.prepare_replay_history(
-            starts_at_utc=archive.starts_at_utc,
+            starts_at_utc=qualified.requested_starts_at_utc,
             ends_at_utc=dataset.candle_available_at(len(dataset.candles) - 1),
         )
         checkpoint()
         return _ReplayInputs(
-            dataset, archive.market, history.score, history.fingerprint(), qualified.provenance
+            dataset, market, history.score, history.fingerprint(), qualified.provenance
         )
 
     def _persist(
@@ -457,6 +586,8 @@ class StrategyLabRunner:
             )
             for variant in fold.economics.variants:
                 reasons = ["UNVALIDATED_LAB_DESIGN"]
+                if result.window_number is not None:
+                    reasons.append("INDEPENDENT_ARCHIVE_WINDOW")
                 if synthetic:
                     reasons.append("SYNTHETIC_DATA")
                 if variant.metrics.trade_count == 0:
@@ -485,7 +616,9 @@ def export_strategy_lab_postmortem(
         raise ValueError("The requested Strategy Lab fold is unavailable.")
     if synthetic != (fold.postmortem.data_source == "SYNTHETIC"):
         raise ValueError("The selected fold does not match the requested export source.")
-    export_replay_postmortem(path, fold.postmortem, synthetic=synthetic)
+    export_replay_postmortem(
+        path, fold.postmortem, synthetic=synthetic, archive_window=experiment.window_number,
+    )
 
 
 def _strategy_profile(strategy_id: StrategyId, name: str) -> _Profile:
@@ -532,26 +665,40 @@ def _validation_plan(
     dataset: ReplayDataset, warmup: int, synthetic: bool, walk_forward: bool
 ) -> ReplayValidationPlan:
     count = len(dataset.candles)
+    train, validation, test = _partition_lengths(count, warmup, synthetic, walk_forward)
     if walk_forward:
-        validation = max(1, count // 8)
-        test = (count - max(warmup, count // 3) - validation) // 3
         if test < 2:
             raise ValueError("The dataset is too short for three non-overlapping test folds.")
         return build_rolling_walk_forward_plan(
             dataset,
-            train_points=count - validation - 3 * test,
+            train_points=train,
             validation_points=validation,
             test_points=test,
             step_points=test,
         )
-    train = max(warmup, 24 if synthetic else (count * 3) // 5)
-    validation = 10 if synthetic else max(1, count // 5)
-    test = count - train - validation
     if test < 2:
         raise ValueError("The dataset is too short for training, validation and a locked test.")
     return build_chronological_validation_plan(
         dataset, train_points=train, validation_points=validation, test_points=test
     )
+
+
+def _partition_lengths(
+    count: int, warmup: int, synthetic: bool, walk_forward: bool,
+) -> tuple[int, int, int]:
+    if walk_forward:
+        validation = max(1, count // 8)
+        test = (count - max(warmup, count // 3) - validation) // 3
+        return count - validation - 3 * test, validation, test
+    train = max(warmup, 24 if synthetic else (count * 3) // 5)
+    validation = 10 if synthetic else max(1, count // 5)
+    return train, validation, count - train - validation
+
+
+def _eligible_archive_window(count: int, warmup: int, request: StrategyLabRunRequest) -> bool:
+    if request.mode is ReplayMode.EX_POST_DISCOVERY:
+        return count > warmup
+    return _partition_lengths(count, warmup, False, request.walk_forward)[2] >= 2
 
 
 def _replay_config(
@@ -596,6 +743,7 @@ def _experiment_parameters(
             "configured_profiles": request.profile,
             "strategy": profile.parameters,
             "historical_context": inputs.context_identity,
+            **({"window_policy": "independent-v1"} if request.separate_windows else {}),
             "plan": [
                 plan.mode.value,
                 plan.train_points,

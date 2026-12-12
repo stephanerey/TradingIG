@@ -50,6 +50,7 @@
 - `src/trading_ig_assistant/adapters/tavily_extract.py`
 - `src/trading_ig_assistant/adapters/tavily_news.py`
 - `src/trading_ig_assistant/adapters/trading_economics_calendar.py`
+- `src/trading_ig_assistant/adapters/x_market_watch.py`
 - `src/trading_ig_assistant/app/__init__.py`
 - `src/trading_ig_assistant/app/application.py`
 - `src/trading_ig_assistant/app/config.py`
@@ -217,6 +218,7 @@
 - `src/trading_ig_assistant/services/strategy_clock_service.py`
 - `src/trading_ig_assistant/services/strategy_lab_ai_summary.py`
 - `src/trading_ig_assistant/services/strategy_lab_dataset_service.py`
+- `src/trading_ig_assistant/services/strategy_lab_proposal_review.py`
 - `src/trading_ig_assistant/services/strategy_lab_runner.py`
 - `src/trading_ig_assistant/services/supervised_demo_gate.py`
 - `src/trading_ig_assistant/services/technical_research_journal.py`

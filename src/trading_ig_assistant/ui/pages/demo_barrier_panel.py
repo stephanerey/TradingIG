@@ -1,4 +1,4 @@
-"""Observed Barrière contract and local estimates from the existing IG DEMO details path."""
+"""Observed Barrière contract and local estimates from the read-only IG details path."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         self.setObjectName("demoBarrierObservation")
         self._language = language
         self._now = now
-        self._scope: tuple[str, str] | None = None
+        self._scope: tuple[str, str, str] | None = None
         self._observation: DemoBarrierObservation | None = None
         self._expiry_timer = QtCore.QTimer(self)
         self._expiry_timer.setSingleShot(True)
@@ -59,7 +59,7 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         self.retranslate_ui()
 
     def set_contract(
-        self, scope: tuple[str, str] | None, observation: DemoBarrierObservation | None,
+        self, scope: tuple[str, str, str] | None, observation: DemoBarrierObservation | None,
     ) -> None:
         if scope == self._scope and observation == self._observation:
             return
@@ -70,11 +70,12 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
                 self.quantity.setValue(1)
                 self.target.setValue(0)
         self.setVisible(scope is not None)
+        self._set_title()
         self._refresh()
 
     def retranslate_ui(self) -> None:
         tr = self._language.text
-        self.setTitle(tr("barrier_demo.title"))
+        self._set_title()
         self.quantity.setLocale(QtCore.QLocale(self._language.locale))
         self.target.setLocale(self.quantity.locale())
         self.quantity_label.setText(tr("barrier_demo.quantity"))
@@ -82,6 +83,10 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         self.target.setSpecialValueText(tr("barrier_demo.none"))
         self.constraints.setText(tr("barrier_demo.constraints"))
         self._refresh()
+
+    def _set_title(self) -> None:
+        environment = self._scope[0] if self._scope else "DEMO"
+        self.setTitle(self._language.text("barrier_demo.title", ig_environment=environment))
 
     def showEvent(self, event: QtCore.QEvent) -> None:  # noqa: N802
         super().showEvent(event)

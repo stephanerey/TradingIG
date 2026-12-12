@@ -126,6 +126,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self.confirmation_cancelled.connect(controller.cancel_confirmation)
         controller.busy_changed.connect(self.set_busy)
         controller.context_changed.connect(self._set_scope)
+        controller.environment_changed.connect(self.set_environment)
         controller.openings_blocked_changed.connect(self.set_openings_blocked)
         controller.reconciliation_required_changed.connect(self.set_reconciliation_required)
         controller.working_orders_changed.connect(self._set_snapshot)
@@ -137,7 +138,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self._schedule_read()
 
     def retranslate_ui(self) -> None:
-        tr = self._language.text
+        tr = self._text
         self.heading.setText(tr("manual_demo.pending.heading"))
         self.new_order.setTitle(tr("manual_demo.pending.new"))
         self.refresh.setText(tr("manual_demo.refresh"))
@@ -214,7 +215,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         rows = self._snapshot.rows if self._snapshot is not None else ()
         selected = self.orders.currentItem()
         selected_id = selected.data(QtCore.Qt.UserRole) if selected is not None else None
-        tr = self._language.text
+        tr = self._text
         with QtCore.QSignalBlocker(self.orders):
             self.orders.clearSelection()
             self.orders.setRowCount(len(rows))
@@ -278,7 +279,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self._schedule_read()
 
     def _render_status(self) -> None:
-        tr = self._language.text
+        tr = self._text
         snapshot = self._snapshot
         if self._scope is None:
             status = tr("manual_demo.unavailable")

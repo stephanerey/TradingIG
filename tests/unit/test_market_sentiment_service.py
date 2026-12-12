@@ -278,7 +278,7 @@ def test_france_gdp_has_separate_bounded_background_points(change, expected):
     assert intraday.background.reason_code == "fr_gdp_background"
     assert intraday.background.item is item
     assert day.background == intraday.background
-    assert intraday.policy_version == "sentiment-watch-v4"
+    assert intraday.policy_version == "sentiment-watch-v5"
     assert intraday.bias is DirectionalBias.UNKNOWN
     assert intraday.score is None
     assert intraday.evidence == ()

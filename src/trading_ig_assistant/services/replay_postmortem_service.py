@@ -126,6 +126,64 @@ class ReplayPostmortem:
     rows: tuple[ReplayPostmortemRow, ...]
 
 
+@dataclass(frozen=True)
+class ReplayContextSummary:
+    context: str
+    decisions: int
+    closed: int
+    net_pnl: Decimal | None
+    forced_closes: int
+
+
+def replay_context_kind(context: MarketSentiment) -> str:
+    """Describe the received news context, with event holds taking precedence."""
+    if context.timing == "hold":
+        return "event_hold"
+    if context.contradictory:
+        return "contradictory"
+    return context.bias.value if context.score is not None else "unknown"
+
+
+def summarize_replay_context(
+    report: ReplayPostmortem, variant: ReplayEconomicsVariant,
+) -> tuple[ReplayContextSummary, ...]:
+    groups: dict[str, list[ReplayPostmortemOutcome]] = {}
+    for row in report.rows:
+        outcome = next(item for item in row.outcomes if item.variant is variant)
+        groups.setdefault(replay_context_kind(row.context), []).append(outcome)
+    summaries = []
+    for context, outcomes in sorted(groups.items()):
+        trades = tuple(outcome.trade for outcome in outcomes if outcome.trade is not None)
+        summaries.append(ReplayContextSummary(
+            context, len(outcomes), len(trades),
+            sum((trade.net_pnl for trade in trades), Decimal(0)) if trades else None,
+            sum("FORCED_CLOSE_AT_SAMPLE_END" in trade.uncertainty_codes for trade in trades),
+        ))
+    return tuple(summaries)
+
+
+def technical_reference_for_filtered_signal(
+    row: ReplayPostmortemRow, outcome: ReplayPostmortemOutcome,
+) -> tuple[str | None, ReplayPostmortemTrade | None]:
+    """Link an event or news veto to the technical run of that same replay signal."""
+    opening_veto = outcome.status is ReplayEconomicsStatus.NOT_FILLED and any(
+        reason.startswith(("OPEN_CALENDAR_", "OPEN_NEWS_")) for reason in outcome.reason_codes
+    )
+    if outcome.variant is ReplayEconomicsVariant.TECHNICAL_ONLY or (
+        not opening_veto and outcome.status is not ReplayEconomicsStatus.WAIT
+    ):
+        return None, None
+    baseline = next(
+        item for item in row.outcomes if item.variant is ReplayEconomicsVariant.TECHNICAL_ONLY
+    )
+    if baseline.direction is ConsultativeDirection.WAIT:
+        return None, None
+    trade = baseline.trade
+    if trade is None or trade.uncertainty_codes:
+        return "not_measurable", None
+    return "technical_comparison", trade
+
+
 def build_replay_postmortem(
     comparison: MarketSentimentReplayComparison,
     economics: MarketSentimentEconomicsComparison,
