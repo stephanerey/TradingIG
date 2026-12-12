@@ -120,6 +120,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self.arm_openings = QtWidgets.QCheckBox()
         self.arm_openings.toggled.connect(lambda armed: controller.set_openings_blocked(not armed))
         layout.addWidget(self.arm_openings)
+        self.arm_openings.setVisible(not controller.workspace_managed)
         self.expiry.dateTimeChanged.connect(self._sync_controls)
 
         self.confirmation_requested.connect(controller.confirm)

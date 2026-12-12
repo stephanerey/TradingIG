@@ -27,6 +27,11 @@ from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.domain.trading_preferences import (
+    AccountTradingPreferences,
+    ExposureLimitKind,
+    TradingMode,
+)
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.manual_demo_execution import (
@@ -35,6 +40,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoNotSentError,
+    ManualDemoTicket,
     preview_pilot_cfd_amount,
 )
 
@@ -413,6 +419,302 @@ def setup_execution(tmp_path: Path) -> ExecutionHarness:
     clock = Clock()
     execution = bind_execution(broker, journal, clock)
     return ExecutionHarness(broker, journal, clock, database, execution)
+
+
+def _managed_execution(
+    state: ExecutionHarness,
+    policy: AccountTradingPreferences,
+    *,
+    authorize: Callable[[ManualDemoTicket], bool] = lambda _ticket: True,
+) -> ManualDemoExecution:
+    return ManualDemoExecution(
+        cast(IGManualDemoAdapter, state.broker),
+        state.broker.account.account_id,
+        JournalEventRepository(SQLiteStore(state.database)),
+        state.clock.quote,
+        now=lambda: state.clock.now,
+        sleep=lambda _delay: None,
+        portfolio_preferences=policy,
+        opening_authorized=lambda: True,
+        scanner_authorized=authorize,
+    )
+
+
+def _scanner_ticket(
+    execution: ManualDemoExecution, reference: str = "TIGD" + "0" * 24,
+) -> ManualDemoTicket:
+    return execution.prepare_scanner_open(
+        reference, "BUY", signal_id="scanner:breakout:1",
+        entry_band=(Decimal("7998"), Decimal("8005")),
+        stop_level=Decimal("7995"), target_level=Decimal("8011"),
+    )
+
+
+def _seed_managed_position(state: ExecutionHarness) -> None:
+    position = DemoPosition(
+        "EXISTING", "EXISTING-REF", EPIC, OrderDirection.BUY,
+        SIZE, "EUR", OFFER, Decimal("7995"), Decimal("8011"),
+        False, False, "INDICES", Decimal(1), "TRADEABLE",
+    )
+    state.broker.open_positions[position.deal_id] = position
+    state.broker.account = replace(
+        state.broker.account, available=980.0, deposit=20.0, profit_loss=-4.0
+    )
+
+
+def _seed_managed_order(state: ExecutionHarness) -> None:
+    order = DemoWorkingOrder(
+        "EXISTING-ORDER", EPIC, OrderDirection.BUY, SIZE, "EUR", Decimal("7900"),
+        "LIMIT", Decimal("6"), Decimal("10"), "GOOD_TILL_CANCELLED", None,
+        False, False, "INDICES", "-",
+    )
+    state.broker.pending_orders[order.deal_id] = order
+
+
+def test_managed_position_limit_allows_second_opening_with_broker_equity(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    _seed_managed_position(state)
+    policy = AccountTradingPreferences(mode=TradingMode.MANUAL, max_positions=2)
+    execution = _managed_execution(state, policy)
+    ticket = _scanner_ticket(execution)
+
+    positions = execution.submit(ticket, openings_blocked=False)
+
+    assert len(positions) == 2
+    assert ticket.estimated_loss == Decimal("4")
+    assert ticket.risk_percent == Decimal("4") / Decimal("996") * 100
+    assert ticket.estimated_target_gain == Decimal("5")
+    assert state.broker.writes == [("open", "BUY", SIZE, Decimal("6"), Decimal("10"))]
+    with pytest.raises(ManualDemoError) as exceeded:
+        _scanner_ticket(execution, "TIGD" + "1" * 24)
+    assert exceeded.value.code == "position_cap"
+
+
+def test_managed_position_limit_rechecks_new_working_order_at_send(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    _seed_managed_position(state)
+    execution = _managed_execution(
+        state, AccountTradingPreferences(mode=TradingMode.MANUAL, max_positions=2)
+    )
+    ticket = _scanner_ticket(execution)
+    state.broker.after_session_attestation = lambda: _seed_managed_order(state)
+
+    with pytest.raises(ManualDemoNotSentError) as exceeded:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert exceeded.value.code == "position_cap"
+    assert state.broker.writes == []
+    assert not execution.reconciliation_required()
+    assert state.journal.list_events()[-1].payload["reason"] == "position_cap"
+
+
+def test_managed_eur_amount_limit_rechecks_higher_nominal_before_send(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    policy = AccountTradingPreferences(
+        mode=TradingMode.MANUAL, limit_kind=ExposureLimitKind.AMOUNT,
+        max_amount=Decimal("4000.50"),
+    )
+    execution = _managed_execution(state, policy)
+    ticket = _scanner_ticket(execution)
+
+    def raise_quote() -> None:
+        state.clock.bid = BID + 1
+        state.clock.offer = OFFER + 1
+
+    state.broker.after_session_attestation = raise_quote
+    with pytest.raises(ManualDemoNotSentError) as exceeded:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert exceeded.value.code == "amount_cap"
+    assert state.broker.writes == []
+
+
+def test_managed_pending_entry_price_does_not_revalue_existing_exposure(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    _seed_managed_position(state)
+    execution = _managed_execution(
+        state, AccountTradingPreferences(
+            mode=TradingMode.MANUAL, limit_kind=ExposureLimitKind.AMOUNT,
+            max_amount=Decimal("8100.50"),
+        ),
+    )
+    ticket = execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8200", "6", "12")
+
+    execution.submit(ticket, openings_blocked=False)
+
+    assert len(execution.working_orders()) == 1
+    assert state.journal.list_events()[-1].payload["effect"] == "working_order"
+
+
+def test_managed_exposure_read_crossing_quote_cancels_stale_notional(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = setup_execution
+    execution = _managed_execution(
+        state, AccountTradingPreferences(
+            mode=TradingMode.MANUAL, limit_kind=ExposureLimitKind.AMOUNT,
+            max_amount=Decimal("4000.50"),
+        ),
+    )
+    ticket = _scanner_ticket(execution)
+    positions = state.broker.positions
+
+    def move_during_positions_read() -> tuple[DemoPosition, ...]:
+        state.clock.bid = BID + 1
+        state.clock.offer = OFFER + 1
+        return positions()
+
+    state.broker.after_session_attestation = lambda: monkeypatch.setattr(
+        state.broker, "positions", move_during_positions_read
+    )
+    with pytest.raises(ManualDemoNotSentError) as refused:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert refused.value.code == "quote_changed"
+    assert state.broker.writes == []
+
+
+@pytest.mark.parametrize(
+    ("late_bid", "late_offer", "reason"),
+    [
+        (Decimal("8000"), Decimal("8003"), "spread_changed"),
+        (Decimal("8005"), Decimal("8006"), "outside_entry"),
+    ],
+)
+def test_managed_scanner_proposal_rechecks_entry_band_and_loss_at_send(
+    setup_execution: ExecutionHarness, late_bid: Decimal, late_offer: Decimal, reason: str,
+) -> None:
+    state = setup_execution
+    execution = _managed_execution(state, AccountTradingPreferences(mode=TradingMode.MANUAL))
+    ticket = _scanner_ticket(execution)
+
+    def change_prices() -> None:
+        state.clock.bid = late_bid
+        state.clock.offer = late_offer
+
+    state.broker.after_session_attestation = change_prices
+    with pytest.raises(ManualDemoNotSentError) as refused:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert refused.value.code == reason
+    assert state.broker.writes == []
+
+
+def test_managed_scanner_same_reference_cannot_send_twice_across_service_instances(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    policy = AccountTradingPreferences(mode=TradingMode.MANUAL, max_positions=2)
+    first = _managed_execution(state, policy)
+    ticket = _scanner_ticket(first)
+    first.submit(ticket, openings_blocked=False)
+
+    second = _managed_execution(state, policy)
+    same = _scanner_ticket(second)
+    assert same.ticket_id == ticket.ticket_id
+    with pytest.raises(ManualDemoNotSentError) as duplicate:
+        second.submit(same, openings_blocked=False)
+
+    assert duplicate.value.code == "pending"
+    assert len(state.broker.writes) == 1
+    assert [event.event_type for event in state.journal.list_events()] == [
+        "ig_demo_started", "ig_demo_confirmed",
+    ]
+
+
+def test_managed_scanner_authorization_revoked_during_broker_attestation(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    authorized = True
+    execution = _managed_execution(
+        state, AccountTradingPreferences(mode=TradingMode.MANUAL),
+        authorize=lambda _ticket: authorized,
+    )
+    ticket = _scanner_ticket(execution)
+
+    def revoke_scanner_proposal() -> None:
+        nonlocal authorized
+        authorized = False
+
+    state.broker.after_session_attestation = revoke_scanner_proposal
+    with pytest.raises(ManualDemoNotSentError) as no_longer_authorized:
+        execution.submit(ticket, openings_blocked=False)
+
+    assert no_longer_authorized.value.code == "proposal_changed"
+    assert state.broker.writes == []
+    assert not execution.reconciliation_required()
+
+
+def test_managed_scanner_preparation_uses_one_quote_for_entry_and_protections(
+    setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = setup_execution
+    before = state.clock.quote()
+    after = replace(before, bid=BID + 1, offer=OFFER + 1)
+    quotes = iter((before, after))
+    monkeypatch.setattr(state.clock, "quote", lambda: next(quotes))
+    execution = _managed_execution(state, AccountTradingPreferences(mode=TradingMode.MANUAL))
+
+    ticket = _scanner_ticket(execution)
+
+    assert ticket.stop_distance is not None and ticket.limit_distance is not None
+    assert ticket.quote_price is not None
+    assert ticket.quote_price - ticket.stop_distance == Decimal("7995")
+    assert ticket.quote_price + ticket.limit_distance == Decimal("8011")
+    assert next(quotes) is after
+
+
+@pytest.mark.parametrize(
+    ("reference", "signal_id"), [("TIGL" + "0" * 24, "valid"), ("TIGD" + "0" * 24, " ")]
+)
+def test_managed_scanner_rejects_mismatched_environment_or_empty_signal(
+    setup_execution: ExecutionHarness, reference: str, signal_id: str,
+) -> None:
+    state = setup_execution
+    execution = _managed_execution(state, AccountTradingPreferences(mode=TradingMode.MANUAL))
+
+    with pytest.raises(ManualDemoError) as refused:
+        execution.prepare_scanner_open(
+            reference, "BUY", signal_id=signal_id,
+            entry_band=(Decimal("7998"), Decimal("8005")),
+            stop_level=Decimal("7995"), target_level=Decimal("8011"),
+        )
+
+    assert refused.value.code == "invalid_input"
+    assert not state.journal.list_events()
+
+
+@pytest.mark.parametrize("with_other_order", [False, True])
+def test_managed_pending_fast_fill_matches_broker_identity_among_existing_exposure(
+    setup_execution: ExecutionHarness, with_other_order: bool,
+) -> None:
+    state = setup_execution
+    _seed_managed_position(state)
+    if with_other_order:
+        _seed_managed_order(state)
+    state.broker.fill_pending_immediately = True
+    execution = _managed_execution(
+        state, AccountTradingPreferences(mode=TradingMode.MANUAL, max_positions=3)
+    )
+    ticket = execution.prepare_pending(EPIC, "BUY", str(SIZE), "STOP", "8010", "6", "12")
+
+    positions = execution.submit(ticket, openings_blocked=False)
+
+    assert len(positions) == 2
+    opened = next(position for position in positions if position.deal_reference == ticket.ticket_id)
+    assert opened.deal_id == "FILLED-1"
+    assert state.journal.list_events()[-1].payload["effect"] == "position_opened"
+    assert not execution.reconciliation_required()
+    assert len(execution.working_orders()) == int(with_other_order)
 
 
 @pytest.mark.parametrize(

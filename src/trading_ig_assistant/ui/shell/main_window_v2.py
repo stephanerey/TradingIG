@@ -58,6 +58,7 @@ from trading_ig_assistant.app.qt_research_read_model_controller import ResearchR
 from trading_ig_assistant.app.qt_runtime_bridge import RuntimeQtBridge
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
 from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
+from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import (
     RuntimeUIFacade,
@@ -65,6 +66,7 @@ from trading_ig_assistant.app.ui_facade import (
     build_empty_ui_facade,
 )
 from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
+from trading_ig_assistant.domain.trading_preferences import TradingMode, TradingPreferences
 from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
     MarketAIAnalysisRepository,
@@ -103,11 +105,13 @@ from trading_ig_assistant.services.technical_research_journal import (
     TechnicalResearchRecorder,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.trading_workspace import TradingWorkspace
 from trading_ig_assistant.ui.shell.account_header import AccountHeader
 from trading_ig_assistant.ui.shell.macro_compact_bar import MacroCompactBar
 from trading_ig_assistant.ui.shell.nav_sidebar import NavSidebar
 from trading_ig_assistant.ui.shell.page_router import PageRouter
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+from trading_ig_assistant.ui.shell.trading_workspace_binding import TradingWorkspaceBinding
 from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
 from trading_ig_assistant.utils.logging_config import configure_logging, emit_session_banner
 from trading_ig_assistant.utils.money import format_money
@@ -136,11 +140,16 @@ class MainWindowV2(QtWidgets.QMainWindow):
         strategy_lab_runner: StrategyLabRunner | None = None,
         strategy_lab_ai_key_reader: Callable[[], str | None] | None = None,
         workspace_persistence: bool = False,
+        trading_runtime: TradingRuntime | None = None,
+        trading_controller: TradingWorkspaceController | None = None,
     ) -> None:
         super().__init__()
         self._config = config or AppConfig()
         self._config_path = config_path or default_config_path()
         self._workspace_persistence = workspace_persistence
+        self._trading_runtime = trading_runtime
+        self._trading_controller = trading_controller
+        self._trading_binding: TradingWorkspaceBinding | None = None
         self._facade = facade or build_empty_ui_facade()
         self._connection_controller = connection_controller
         self._catalogue_controller = catalogue_controller
@@ -184,6 +193,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         self.resize(1280, 820)
         self._build_layout()
+        if self._trading_binding is not None and trading_controller is not None:
+            trading_controller.busy_changed.connect(self._sync_connection_control_busy)
+            trading_controller.ready_to_close.connect(self.close)
         if self._research_reads is not None:
             self._research_reads.dashboard_changed.connect(
                 self.router.set_research_dashboard_snapshot
@@ -274,6 +286,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.account_header.set_busy(
             (connection is not None and connection.busy)
             or (manual is not None and manual.busy)
+            or (self._trading_controller is not None and self._trading_controller.busy)
         )
 
     def _bind_catalogue_controller(self) -> None:
@@ -419,6 +432,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
         if self._manual_demo_controller is not None:
             self._manual_demo_controller.sync_context()
+        if self._trading_binding is not None:
+            self._trading_binding.account_changed()
+            self._sync_manual_workspace_tools()
         self._activate_watchlist_context(environment, account_id)
         if self._scanner_session_controller is not None:
             self._scanner_session_controller.reset_context()
@@ -436,6 +452,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot()
     def _disconnect_read_only(self) -> None:
+        if self._trading_controller is not None and self._trading_controller.busy:
+            return
         if self._manual_demo_controller is not None and self._manual_demo_controller.busy:
             return
         if self._market_stream_controller is not None:
@@ -447,6 +465,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
     @QtCore.pyqtSlot(str)
     def _switch_read_only_account(self, account_id: str) -> None:
+        if self._trading_controller is not None and self._trading_controller.busy:
+            return
         if self._manual_demo_controller is not None and self._manual_demo_controller.busy:
             return
         if self._market_stream_controller is not None:
@@ -467,6 +487,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         root_layout.addWidget(self.account_header)
         self.macro_bar = MacroCompactBar(self.language)
         root_layout.addWidget(self.macro_bar)
+        compact = self._trading_controller is not None and self._trading_runtime is not None
+        self.macro_bar.setVisible(not compact)
+        self.account_header.set_workspace_mode(compact)
 
         body = QtWidgets.QWidget()
         body_layout = QtWidgets.QHBoxLayout(body)
@@ -475,8 +498,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.sidebar = NavSidebar(
             self.language,
             collapsed=self._config.workspace.sidebar_collapsed,
+            compact=compact,
         )
         self.stack = QtWidgets.QStackedWidget()
+        workspace = TradingWorkspace(self.language) if compact else None
         self.router = PageRouter(
             self.stack,
             self.language,
@@ -486,7 +511,24 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._manual_demo_controller,
             self._market_watch_controller,
             strategy_lab_controller=self._strategy_lab,
+            trading_workspace=workspace,
+            save_trading_preferences=self._save_trading_preferences if compact else None,
         )
+        if (
+            workspace is not None and self._trading_controller is not None
+            and self._trading_runtime is not None
+        ):
+            self._trading_binding = TradingWorkspaceBinding(
+                workspace, self._trading_controller, self._trading_runtime,
+                self._config, self.language, watch=self._market_watch_controller,
+                save=self._save_trading_preferences,
+            )
+            workspace.add_market_requested.connect(self.router.open_product_catalogue)
+            workspace.market_details_requested.connect(self.router.open_followed_market)
+            self.router.trading_preferences_changed.connect(self._trading_binding.saved)
+            self.router.page_changed.connect(self._workspace_page_changed)
+            self._trading_controller.busy_changed.connect(workspace.set_submission_busy)
+            self._sync_manual_workspace_tools()
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
         self.router.page_changed.connect(self.sidebar.select_page)
@@ -494,6 +536,29 @@ class MainWindowV2(QtWidgets.QMainWindow):
         body_layout.addWidget(self.stack, stretch=1)
         root_layout.addWidget(body, stretch=1)
         self.setCentralWidget(root)
+
+    def _save_trading_preferences(self, value: TradingPreferences) -> None:
+        updated = replace(self._config, trading_preferences=value)
+        save_config(updated, self._config_path)
+        self._config.trading_preferences = value
+        self._sync_manual_workspace_tools()
+
+    def _sync_manual_workspace_tools(self) -> None:
+        if self._trading_binding is None or self._trading_runtime is None:
+            return
+        connection = self._trading_runtime.active_ig_connection
+        enabled = connection is not None and self._config.trading_preferences.account(
+            connection.environment.value, connection.current_account_id,
+        ).mode is TradingMode.MANUAL and self._manual_demo_controller is not None
+        self.sidebar.set_manual_broker_tools(enabled)
+        if self._manual_demo_controller is not None:
+            self._manual_demo_controller.sync_context()
+        if not enabled and self.router.current_key == "positions":
+            self.router.open_page("dashboard")
+
+    def _workspace_page_changed(self, key: str) -> None:
+        if self._trading_controller is not None:
+            self._trading_controller.set_manual_tool_open(key == "positions")
 
     def set_locale(self, locale: str) -> None:
         self.language.set_locale(locale)
@@ -516,6 +581,13 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 stream_status=snapshot.ig_stream_status,
                 generation_id=snapshot.generation_id,
             )
+            if self._trading_binding is not None:
+                self.router.set_trading_account(
+                    snapshot.ig_environment or self._config.environment.value,
+                    snapshot.account_id if snapshot.ig_rest_status == "connected" else None,
+                    snapshot.equity.currency if snapshot.equity is not None else None,
+                )
+                self._trading_binding.update_evidence()
 
     @QtCore.pyqtSlot(object)
     def _on_dashboard(self, snapshot: object) -> None:
@@ -529,6 +601,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 
         if isinstance(snapshot, CatalogueVM):
+            if self._trading_binding is not None:
+                self._trading_binding.update_evidence()
             self.router.set_catalogue_snapshot(snapshot)
             if self._manual_demo_controller is not None:
                 self._manual_demo_controller.set_catalogue(snapshot)
@@ -567,6 +641,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(normalized)
+        if self._trading_binding is not None:
+            self._trading_binding.set_followed(normalized)
         if self._workspace_persistence and self._watchlist_account_id:
             try:
                 save_config(self._config, self._config_path)
@@ -590,6 +666,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_market_context(normalized_environment.value.upper(), account_id)
         epics = self._config.followed_epics_for(normalized_environment, account_id)
         self.router.set_followed_product_epics(epics)
+        if self._trading_binding is not None:
+            self._trading_binding.set_followed(epics)
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(epics)
         if self._research_reads is not None:
@@ -607,6 +685,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         if isinstance(snapshot, ScannerVM):
             self.router.set_scanner_snapshot(snapshot)
+            if self._trading_binding is not None:
+                self._trading_binding.update_evidence()
 
     @QtCore.pyqtSlot(object)
     def _on_health(self, snapshot: object) -> None:
@@ -751,7 +831,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             and workspace.window_height is not None
         ):
             self.resize(workspace.window_width, workspace.window_height)
-        page = workspace.active_page
+        page = workspace.active_page if self._trading_binding is None else "dashboard"
         self.router.open_page(page if page in PAGE_SPEC_BY_KEY else "dashboard")
 
     def _capture_workspace_state(self) -> WorkspaceState:
@@ -770,6 +850,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._trading_controller is not None and not self._trading_controller.close():
+            event.ignore()
+            return
         if self._strategy_lab is not None and not self._strategy_lab.close():
             event.ignore()
             return
@@ -814,8 +897,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
 def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = False) -> int:
     social_sources = ()
-    if x_watch_enabled:
-        bearer = os.environ.get("TRADINGIG_X_BEARER_TOKEN", "").strip()
+    bearer = os.environ.get("TRADINGIG_X_BEARER_TOKEN", "").strip()
+    if x_watch_enabled or bearer:
         if not bearer:
             print("--enable-x-watch requires TRADINGIG_X_BEARER_TOKEN.", file=sys.stderr)
             return 2
@@ -824,8 +907,9 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         try:
             social_sources = (x_market_watch_source(bearer),)
         except ValueError:
-            print("The X bearer token has an invalid format.", file=sys.stderr)
-            return 2
+            if x_watch_enabled:
+                print("The X bearer token has an invalid format.", file=sys.stderr)
+                return 2
     configure_logging()
     session_id = emit_session_banner()
     if session_id:
@@ -865,7 +949,9 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         config,
         config_path,
     )
-    runtime = TradingRuntime(manual_live_enabled=manual_live_enabled)
+    if manual_live_enabled:
+        LOGGER.debug("The GUI V2 workspace uses trading permissions from Settings.")
+    runtime = TradingRuntime(manual_live_enabled=True)
     facade = RuntimeUIFacade(runtime)
     ig_store = KeyringCredentialStore()
     ig_profiles_controller = IGProfilesController(
@@ -898,11 +984,17 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         priority_epics=priority_epics,
         chart_epics=initial_ig_reference_epics(),
         manual_demo_enabled=True,
-        manual_live_enabled=manual_live_enabled,
+        manual_live_enabled=True,
     )
     candle_store = SQLiteStore(default_paper_database_path())
     candle_store.initialize()
-    manual_demo_controller = ManualDemoController(runtime, JournalEventRepository(candle_store))
+    trading_controller = TradingWorkspaceController(runtime, JournalEventRepository(candle_store))
+    manual_demo_controller = ManualDemoController(
+        runtime, JournalEventRepository(candle_store),
+        workspace_preferences=lambda environment, account_id: config.trading_preferences.account(
+            environment.value, account_id,
+        ),
+    )
     scanner_session_controller = ScannerSessionController(
         runtime,
         IGProductMarketBindingRegistry(config.product_market_bindings),
@@ -1015,6 +1107,8 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
         market_watch_controller=market_watch_controller,
+        trading_controller=trading_controller,
+        trading_runtime=runtime,
         manual_demo_controller=manual_demo_controller,
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,

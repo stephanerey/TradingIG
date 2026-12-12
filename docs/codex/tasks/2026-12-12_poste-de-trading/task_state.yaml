@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-12_poste-de-trading"
+status: verified
+objective: "Regrouper la décision et le carnet et automatiser les actions explicitement autorisées."
+scope:
+  allowed: ["GUI V2", "préférences", "propositions", "veille", "exécution fictive"]
+  excluded: ["activation authentifiée", "accès aux clés", "migration destructive"]
+requirements: ["SR Method 4.1", "plafond nombre ou montant", "réconciliation", "statistiques par compte"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md", "verification-reglages-exposition.md"]
+verification:
+  status: pass
+  checks: ["1415 tests", "Qt Windows 100 % et 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Recette utilisateur en séance sur le pilote IG DEMO puis LIVE."
+stop_reason: null

@@ -86,7 +86,7 @@ Sources: REQ-ACC-001–007 and REQ-RISK-001–011 in the reconstructed V1.2 PRD.
 - BR-TRADE-002: a trade becomes protected or trailing only after execution-boundary confirmation.
 - BR-TRADE-003: every intent, pending and trade transition is append-only auditable with explicit reason codes.
 
-## Optional automation readiness
+## Historical R08 offline readiness gate
 
 - BR-AUTO-001: AUTO starts disabled with the kill switch active and reconciliation incomplete.
 - BR-AUTO-002: readiness requires an unexpired activation bound to the exact policy digest and
@@ -96,6 +96,19 @@ Sources: REQ-ACC-001–007 and REQ-RISK-001–011 in the reconstructed V1.2 PRD.
 - BR-AUTO-004: independent risk approval, proven broker capability, completed reconciliation,
   zero ambiguous executions and quota headroom are cumulative, non-overridable requirements.
 - BR-AUTO-005: current project authority forbids LIVE AUTO regardless of other inputs.
+
+## GUI V2 trading workspace
+
+- The account and environment own the saved order mode. The default is
+  read-only. An in-flight operation checks the active connection,
+  account, generation and unchanged permissions before transmission.
+- The selected position count or gross notional includes broker pending
+  orders. An unresolved submission prevents a new opening while
+  reconciliation is incomplete.
+- A new eligible Scanner signal and a separate, deterministic financial
+  check are required. OpenAI output stays advisory. Automatic LIVE
+  additionally requires a distinct saved LIVE permission and a Scanner
+  opening already confirmed in DEMO.
 
 ## Quantitative replay
 

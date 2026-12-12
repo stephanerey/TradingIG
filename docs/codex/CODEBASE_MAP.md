@@ -21,6 +21,15 @@ docs/prd/                              # PRD produit et addendum GUI V2
 ```
 
 ## Modules critiques
+- `ui/pages/trading_workspace.py`, `ui/shell/trading_workspace_binding.py` :
+  Tableau de bord opérationnel, carnet et présentation de la preuve par compte.
+- `app/qt_trading_workspace_controller.py`, `services/trading_workflow.py` :
+  propositions du Scanner journalisées, automate de décision et présentation
+  du résultat IG sous réservation du compte.
+- `domain/trading_preferences.py`, `services/portfolio_exposure.py` :
+  autorisation par compte, plafond du nombre d’engagements ou du notionnel.
+- `app/projections/trading_market_brief.py`, `services/market_news_automation.py` :
+  observation agrégée, provenance de tendance et réservation bornée de l’IA.
 - `ui/main_window.py` : coordonne encore les workers Qt, le streaming et Paper; la session REST read-only est désormais déléguée au runtime, qui reçoit aussi les projections legacy.
 - `app/runtime/trading_runtime.py` : session IG REST en lecture seule et snapshots GUI immuables. Les cotations du ticket LIVE sont liées au propriétaire de connexion et à la génération active.
 - `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour l’adaptateur `read_only=True`. Les opérations manuelles DEMO et LIVE réservent chacune leur portée de compte et de session.

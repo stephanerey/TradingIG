@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import SecretValue
@@ -13,7 +15,9 @@ from trading_ig_assistant.domain.api_credentials import (
     ApiProviderState,
     ApiProviderStatus,
 )
+from trading_ig_assistant.domain.trading_preferences import TradingPreferences
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.automation_settings_panel import AutomationSettingsPanel
 from trading_ig_assistant.ui.pages.ig_profile_form import IGProfileForm, SecretField
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
@@ -123,6 +127,7 @@ class _ProviderRow(QtWidgets.QGroupBox):
 
 class SettingsPage(QtWidgets.QWidget):
     locale_requested = QtCore.pyqtSignal(str)
+    trading_preferences_changed = QtCore.pyqtSignal(object)
 
     def __init__(
         self,
@@ -130,12 +135,16 @@ class SettingsPage(QtWidgets.QWidget):
         config: AppConfig,
         api_credentials_controller: ApiCredentialsController | None = None,
         ig_profiles_controller: IGProfilesController | None = None,
+        *,
+        save_trading_preferences: Callable[[TradingPreferences], None] | None = None,
     ) -> None:
         super().__init__()
         self._language = language
         self._config = config
         self._api_controller = api_credentials_controller
         self._ig_controller = ig_profiles_controller
+        self._save_trading_preferences = save_trading_preferences
+        self.automation: AutomationSettingsPanel | None = None
         self._provider_rows: dict[str, _ProviderRow] = {}
         self._ig_forms: dict[IGEnvironment, IGProfileForm] = {}
         self._visible_secret: SecretField | None = None
@@ -156,8 +165,15 @@ class SettingsPage(QtWidgets.QWidget):
         self.tabs.currentChanged.connect(self._mask_secret)
         self._summaries: list[QtWidgets.QLabel] = []
         self._summary_by_tab: dict[str, QtWidgets.QLabel] = {}
-        for key in PAGE_SPEC_BY_KEY["settings"].tab_keys:
-            if key == "tab.connections" and (
+        self._tab_keys = PAGE_SPEC_BY_KEY["settings"].tab_keys
+        if self._save_trading_preferences is not None:
+            self._tab_keys = ("tab.automation", "tab.connections", "tab.interface")
+        for key in self._tab_keys:
+            if key == "tab.automation":
+                self.automation = AutomationSettingsPanel(language, config.trading_preferences)
+                self.automation.save_requested.connect(self._save_automation)
+                panel = self.automation
+            elif key == "tab.connections" and (
                 api_credentials_controller is not None or ig_profiles_controller is not None
             ):
                 panel = self._build_provider_panel()
@@ -184,6 +200,30 @@ class SettingsPage(QtWidgets.QWidget):
         application = QtWidgets.QApplication.instance()
         application.installEventFilter(self)
         self.retranslate_ui()
+
+    def set_trading_account(
+        self, environment: IGEnvironment | str | None, account_id: str | None,
+        currency: str | None = None,
+    ) -> None:
+        if self.automation is not None:
+            self.automation.set_account(environment, account_id, currency)
+
+    def sync_trading_preferences(self) -> None:
+        if self.automation is not None:
+            self.automation.sync_preferences(self._config.trading_preferences)
+
+    @QtCore.pyqtSlot(object)
+    def _save_automation(self, preferences: TradingPreferences) -> None:
+        if self.automation is None or self._save_trading_preferences is None:
+            return
+        try:
+            self._save_trading_preferences(preferences)
+        except (OSError, ValueError):
+            self.automation.set_save_result(None)
+            return
+        self._config.trading_preferences = preferences
+        self.automation.set_save_result(preferences)
+        self.trading_preferences_changed.emit(preferences)
 
     def _build_provider_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
@@ -232,9 +272,10 @@ class SettingsPage(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.settings"))
-        spec = PAGE_SPEC_BY_KEY["settings"]
-        for index, key in enumerate(spec.tab_keys):
+        for index, key in enumerate(self._tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
+        if self.automation is not None:
+            self.automation.retranslate()
         self.locale_label.setText(self._language.text("settings.language"))
         self.theme_label.setText(self._language.text("settings.theme"))
         if hasattr(self, "_provider_notice"):

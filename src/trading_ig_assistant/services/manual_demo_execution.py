@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from enum import StrEnum
 from hashlib import sha256
 from time import sleep as default_sleep
@@ -40,10 +40,15 @@ from trading_ig_assistant.domain.risk import (
     RiskAction,
     RiskRequest,
 )
+from trading_ig_assistant.domain.trading_preferences import (
+    AccountTradingPreferences,
+    ExposureLimitKind,
+)
 from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
+from trading_ig_assistant.services.portfolio_exposure import check_opening_exposure
 from trading_ig_assistant.services.risk_engine import RiskEngine
 
 PILOT_INSTRUMENT_TYPE = "INDICES"
@@ -109,6 +114,9 @@ class ManualDemoTicket:
     good_till_date_utc: datetime | None = None
     working_order: DemoWorkingOrder | None = field(default=None, repr=False)
     environment: IGEnvironment = IGEnvironment.DEMO
+    risk_percent: Decimal | None = None
+    entry_band: tuple[Decimal, Decimal] | None = None
+    scanner_signal_id: str | None = None
 
 
 class ManualDemoExecution:
@@ -125,6 +133,10 @@ class ManualDemoExecution:
         risk_timezone: str = "Europe/Paris",
         environment: IGEnvironment = IGEnvironment.DEMO,
         live_opening_armed: Callable[[], bool] | None = None,
+        portfolio_preferences: AccountTradingPreferences | None = None,
+        opening_authorized: Callable[[], bool] | None = None,
+        scanner_authorized: Callable[[ManualDemoTicket], bool] | None = None,
+        mutation_authorized: Callable[[], bool] | None = None,
     ) -> None:
         if (
             not isinstance(environment, IGEnvironment)
@@ -135,6 +147,10 @@ class ManualDemoExecution:
         self._account_id = account_id
         self._environment = environment
         self._live_opening_armed = live_opening_armed
+        self._portfolio_preferences = portfolio_preferences
+        self._opening_authorized = opening_authorized
+        self._scanner_authorized = scanner_authorized
+        self._mutation_authorized = mutation_authorized
         self._live = environment is IGEnvironment.LIVE
         scoped_account = f"live:{account_id}" if self._live else account_id
         self._account_ref = opaque_ig_account_ref(scoped_account)
@@ -183,6 +199,34 @@ class ManualDemoExecution:
             _parse_input(size),
             _parse_input(stop_distance),
             limit_distance=_parse_input(limit_distance) if limit_distance.strip() else None,
+        )
+
+    def prepare_scanner_open(
+        self, reference: str, direction: str, *, signal_id: str,
+        entry_band: tuple[Decimal, Decimal], stop_level: Decimal, target_level: Decimal,
+    ) -> ManualDemoTicket:
+        if (
+            self._portfolio_preferences is None
+            or not isinstance(reference, str)
+            or not re.fullmatch(r"TIG[DL][0-9a-f]{24}", reference)
+            or not reference.startswith("TIGL" if self._live else "TIGD")
+            or direction not in (OrderDirection.BUY, OrderDirection.SELL)
+            or not isinstance(signal_id, str)
+            or not signal_id.strip()
+            or not isinstance(entry_band, tuple)
+            or len(entry_band) != 2
+            or not all(
+                isinstance(value, Decimal) and _positive(value)
+                for value in (*entry_band, stop_level, target_level)
+            )
+            or entry_band[0] > entry_band[1]
+        ):
+            raise ManualDemoError("invalid_input")
+        self._require_clear()
+        self._require_opening_account()
+        return self._opening_ticket(
+            reference, OrderDirection(direction), PILOT_SIZE, None, entry_band=entry_band,
+            scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
         )
 
     def prepare_stop(self, position_id: str, stop_level: str) -> ManualDemoTicket:
@@ -269,6 +313,7 @@ class ManualDemoExecution:
         if ticket.action in _EXPOSURE_ACTIONS and openings_blocked:
             raise ManualDemoNotSentError("blocked")
         try:
+            self._require_mutation_authorized()
             if ticket.action in _EXPOSURE_ACTIONS:
                 self._require_live_opening_arm()
             self._require_valid_age(ticket)
@@ -350,6 +395,8 @@ class ManualDemoExecution:
         )
 
     def _require_live_opening_arm(self) -> None:
+        if self._opening_authorized is not None and self._opening_authorized() is not True:
+            raise ManualDemoError("blocked")
         if self._live and (
             self._live_opening_armed is None or self._live_opening_armed() is not True
         ):
@@ -358,6 +405,10 @@ class ManualDemoExecution:
     def _require_valid_age(self, ticket: ManualDemoTicket) -> None:
         if not timedelta() <= self._now() - ticket.created_at_utc <= CONFIRMATION_LIFETIME:
             raise ManualDemoError("expired")
+
+    def _require_mutation_authorized(self) -> None:
+        if self._mutation_authorized is not None and self._mutation_authorized() is not True:
+            raise ManualDemoError("blocked")
 
     def _account(self) -> Account:
         try:
@@ -426,7 +477,7 @@ class ManualDemoExecution:
         ticket_id: str,
         direction: OrderDirection,
         size: Decimal,
-        stop_distance: Decimal,
+        stop_distance: Decimal | None,
         *,
         limit_distance: Decimal | None = None,
         market: DemoMarket | None = None,
@@ -434,12 +485,16 @@ class ManualDemoExecution:
         entry_level: Decimal | None = None,
         good_till_date_utc: datetime | None = None,
         working_order: DemoWorkingOrder | None = None,
+        entry_band: tuple[Decimal, Decimal] | None = None,
+        scanner_signal_id: str | None = None,
+        scanner_levels: tuple[Decimal, Decimal] | None = None,
     ) -> ManualDemoTicket:
         action = DemoAction.OPEN
         if order_type is not None:
             action = DemoAction.PENDING_EDIT if working_order else DemoAction.PENDING_CREATE
         account = self._account()
-        self._require_single_exposure(working_order)
+        if self._portfolio_preferences is None:
+            self._require_single_exposure(working_order)
         day_start = self._day_start(self._now())
         try:
             ledger = self._broker.daily_ledger(
@@ -461,7 +516,11 @@ class ManualDemoExecution:
             latent = Decimal(str(account.profit_loss))
         except InvalidOperation as exc:
             raise ManualDemoError("ledger") from exc
-        if not _positive(balance) or not _positive(available) or deposit != 0 or latent != 0:
+        if (
+            not _positive(balance) or not _positive(available) or not deposit.is_finite()
+            or not latent.is_finite() or deposit < 0
+            or (self._portfolio_preferences is None and (deposit != 0 or latent != 0))
+        ):
             raise ManualDemoError("ledger")
 
         if market is None:
@@ -478,6 +537,20 @@ class ManualDemoExecution:
         ):
             raise ManualDemoError("market")
         quote = self._live_quote()
+        entry = quote.offer if direction == OrderDirection.BUY else quote.bid
+        if entry_band is not None and not entry_band[0] <= entry <= entry_band[1]:
+            raise ManualDemoError("outside_entry")
+        if scanner_levels is not None:
+            stop_level, target_level = scanner_levels
+            sign = 1 if direction is OrderDirection.BUY else -1
+            step = Decimal(1).scaleb(-market.decimal_places)
+            stop_distance = ((entry - stop_level) * sign).quantize(step, rounding=ROUND_DOWN)
+            limit_distance = ((target_level - entry) * sign).quantize(step, rounding=ROUND_DOWN)
+        if stop_distance is None:
+            raise ManualDemoError("invalid_input")
+        if self._portfolio_preferences is not None:
+            exposure_price = max(quote.offer, entry_level or Decimal(0))
+            self._check_portfolio(working_order, size, exposure_price, mark=quote.offer)
         if action in _PENDING_ACTIONS:
             _validate_pending_geometry(
                 order_type, direction, entry_level, stop_distance, limit_distance, market, quote,
@@ -494,6 +567,7 @@ class ManualDemoExecution:
         ):
             raise ManualDemoError("invalid_input")
         reference = AccountRef("ig", self._environment.value, self._account_ref)
+        current_equity = min(balance + latent, available)
         snapshot = PortfolioRiskSnapshot(
             PILOT_CURRENCY,
             (
@@ -501,7 +575,7 @@ class ManualDemoExecution:
                     reference,
                     PILOT_CURRENCY,
                     balance - ledger.net_pnl,
-                    min(balance, available),
+                    current_equity,
                     ledger.net_pnl,
                     confirmed=True,
                 ),
@@ -532,7 +606,7 @@ class ManualDemoExecution:
             stop_distance=stop_distance,
             estimated_loss=decision.estimated_loss_reference,
             budget=decision.budget_reference,
-            quote_price=quote.offer if direction == OrderDirection.BUY else quote.bid,
+            quote_price=entry,
             limit_distance=limit_distance,
             estimated_target_gain=_cfd_amount(size, limit_distance)
             if limit_distance is not None
@@ -542,7 +616,35 @@ class ManualDemoExecution:
             good_till_date_utc=good_till_date_utc,
             working_order=working_order,
             environment=self._environment,
+            risk_percent=(
+                decision.estimated_loss_reference / (balance + latent) * 100
+                if decision.estimated_loss_reference is not None and balance + latent > 0 else None
+            ),
+            entry_band=entry_band,
+            scanner_signal_id=scanner_signal_id,
         )
+
+    def _check_portfolio(
+        self, working_order: DemoWorkingOrder | None, size: Decimal, new_price: Decimal,
+        *, mark: Decimal,
+    ) -> None:
+        assert self._portfolio_preferences is not None
+        try:
+            positions = self._broker.positions()
+            orders = self._broker.working_orders()
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("exposure_unavailable") from exc
+        if working_order is not None:
+            if self._find_working_order(orders, working_order.deal_id) != working_order:
+                raise ManualDemoError("working_order_changed")
+            orders = tuple(order for order in orders if order.deal_id != working_order.deal_id)
+        decision = check_opening_exposure(
+            self._portfolio_preferences, currency=PILOT_CURRENCY,
+            positions=positions, working_orders=orders, unresolved_count=0,
+            new_exposure=_cfd_amount(size, new_price), mark=mark,
+        )
+        if not decision.allowed:
+            raise ManualDemoError(decision.reason or "exposure_unavailable")
 
     def _require_single_exposure(self, working_order: DemoWorkingOrder | None) -> None:
         try:
@@ -638,6 +740,8 @@ class ManualDemoExecution:
                 entry_level=ticket.entry_level,
                 good_till_date_utc=ticket.good_till_date_utc,
                 working_order=ticket.working_order,
+                entry_band=ticket.entry_band,
+                scanner_signal_id=ticket.scanner_signal_id,
             )
             assert latest.budget is not None and ticket.estimated_loss is not None
             if latest.budget < ticket.estimated_loss:
@@ -653,15 +757,19 @@ class ManualDemoExecution:
 
     def _check_before_send(self, ticket: ManualDemoTicket, market: DemoMarket | None) -> None:
         self._require_valid_age(ticket)
+        self._require_mutation_authorized()
         if ticket.action == DemoAction.PENDING_CANCEL:
             self._require_same_working_order(ticket, self._working_orders())
             self._require_valid_age(ticket)
+            self._require_mutation_authorized()
             return
         assert market is not None
         if ticket.action in _EXPOSURE_ACTIONS:
             assert ticket.stop_distance is not None
             assert ticket.estimated_loss is not None
-            if self._live or ticket.action in _PENDING_ACTIONS:
+            if self._portfolio_preferences is None and (
+                self._live or ticket.action in _PENDING_ACTIONS
+            ):
                 self._require_single_exposure(ticket.working_order)
                 self._require_valid_age(ticket)
             if ticket.action in _PENDING_ACTIONS:
@@ -669,6 +777,24 @@ class ManualDemoExecution:
             if self._day_start(ticket.created_at_utc) != self._day_start(self._now()):
                 raise ManualDemoError("ledger")
             quote = self._live_quote()
+            if self._portfolio_preferences is not None:
+                checked_offer = quote.offer
+                self._check_portfolio(
+                    ticket.working_order, ticket.size,
+                    max(quote.offer, ticket.entry_level or Decimal(0)),
+                    mark=quote.offer,
+                )
+                self._require_valid_age(ticket)
+                quote = self._live_quote()
+                if (
+                    quote.offer > checked_offer
+                    and self._portfolio_preferences.limit_kind is ExposureLimitKind.AMOUNT
+                ):
+                    raise ManualDemoError("quote_changed")
+            entry = quote.offer if ticket.direction == OrderDirection.BUY else quote.bid
+            band = ticket.entry_band
+            if band is not None and not band[0] <= entry <= band[1]:
+                raise ManualDemoError("outside_entry")
             # A market order has relative protections. A move in both sides of the
             # quote changes the indicative entry, while the spread affects risk.
             loss = _cfd_amount(
@@ -686,6 +812,11 @@ class ManualDemoExecution:
             ) or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote):
                 raise ManualDemoError("dealing_rules_changed")
             self._require_live_opening_arm()
+            if ticket.scanner_signal_id is not None and (
+                self._scanner_authorized is None or self._scanner_authorized(ticket) is not True
+            ):
+                raise ManualDemoError("proposal_changed")
+            self._require_mutation_authorized()
             return
 
         position = ticket.position
@@ -705,6 +836,7 @@ class ManualDemoExecution:
         if ticket.action == DemoAction.STOP:
             assert position is not None
             _validate_stop_geometry(position, ticket.stop_level, market, self._live_quote())
+        self._require_mutation_authorized()
 
     def _require_same_working_order(
         self, ticket: ManualDemoTicket, orders: tuple[DemoWorkingOrder, ...],
@@ -741,6 +873,15 @@ class ManualDemoExecution:
                 ),
                 "working_order_fingerprint": _fingerprint(pending.deal_id) if pending else None,
             })
+        if ticket.entry_band is not None:
+            payload["origin"] = "scanner_workspace"
+            payload["signal"] = ticket.scanner_signal_id
+            payload["loss_estimate"] = (
+                str(ticket.estimated_loss) if ticket.estimated_loss is not None else None
+            )
+            payload["risk_percent"] = (
+                str(ticket.risk_percent) if ticket.risk_percent is not None else None
+            )
         return JournalEvent(
             f"{self._scoped_id(ticket.ticket_id)}:started",
             self._now(),
@@ -879,7 +1020,9 @@ class ManualDemoExecution:
         action = event.payload["action"]
         pending = action in _PENDING_ACTIONS
         inconclusive_reasons = {"UNKNOWN"}
-        if pending or (self._live and action == DemoAction.OPEN):
+        if pending or (
+            (self._live or self._portfolio_preferences is not None) and action == DemoAction.OPEN
+        ):
             inconclusive_reasons.update(("DUPLICATE_ORDER_ERROR", "CONFLICTING_ORDER"))
         for delay in (0, 0.25, 0.75):
             if delay:
@@ -905,7 +1048,10 @@ class ManualDemoExecution:
                             event, confirmation, positions
                         ) else None
                     if effect is not None:
-                        self._finish(event, "confirmed", effect=effect if pending else None)
+                        self._finish(
+                            event, "confirmed", effect=effect if pending else None,
+                            deal_id=confirmation.deal_id, reference=reference,
+                        )
                         return "confirmed", positions
             except (*_READ_ERRORS, sqlite3.Error):
                 continue
@@ -914,12 +1060,19 @@ class ManualDemoExecution:
     def _finish(
         self, event: JournalEvent, outcome: str, *,
         reason: str | None = None, effect: str | None = None,
+        deal_id: str | None = None, reference: str | None = None,
     ) -> None:
         payload = {"action": event.payload["action"], "result": outcome}
         if reason is not None:
             payload["reason"] = reason
         if effect is not None:
             payload["effect"] = effect
+        if deal_id:
+            payload["position_fingerprint"] = _fingerprint(deal_id)
+        if event.payload["action"] == DemoAction.CLOSE:
+            payload["position_fingerprint"] = event.payload["position_fingerprint"]
+        if reference:
+            payload["confirmation_fingerprint"] = _fingerprint(reference)
         try:
             self._journal.append(
                 JournalEvent(
@@ -1017,12 +1170,15 @@ def _confirmed_pending_effect(
             and confirmation.level in (None, level)
         ):
             return "working_order"
-    if action == DemoAction.PENDING_CREATE and not orders:
-        if _confirmed_pending_fill(
+    if (
+        action == DemoAction.PENDING_CREATE
+        and not any(order.deal_id in identified for order in orders)
+        and _confirmed_pending_fill(
             event.correlation_id, expected["direction"], identified, positions,
             stop_distance, limit_distance,
-        ):
-            return "position_opened"
+        )
+    ):
+        return "position_opened"
     return None
 
 
@@ -1030,12 +1186,15 @@ def _confirmed_pending_fill(
     reference: str, direction: str, identified: set[str], positions: tuple[DemoPosition, ...],
     stop_distance: Decimal, limit_distance: Decimal | None,
 ) -> bool:
-    if len(positions) != 1:
+    matches = tuple(
+        position for position in positions
+        if position.deal_id in identified and position.deal_reference == reference
+    )
+    if len(matches) != 1:
         return False
-    position = positions[0]
+    position = matches[0]
     if (
-        position.deal_id not in identified or position.deal_reference != reference
-        or not is_pilot_position(position) or position.direction != direction
+        not is_pilot_position(position) or position.direction != direction
         or position.controlled_risk or position.trailing
     ):
         return False

@@ -950,6 +950,100 @@ def test_empty_daily_ledger_requires_complete_paging_metadata():
             _ledger(adapter)
 
 
+def _closed_transaction(**changes):
+    return _transaction(
+        **{
+            "instrumentName": "France 40",
+            "openLevel": "8001.00",
+            "closeLevel": "8010.50",
+            "size": "+0.5",
+        } | changes
+    )
+
+
+def test_closed_trades_reads_exact_eur_records_without_mixing_cash_or_summing_rows():
+    adapter, http = _adapter(_transaction_body(
+        _closed_transaction(profitAndLoss="€4.75"),
+        _closed_transaction(
+            reference="test-2", transactionType="ORDRE", currency="E",
+            profitAndLoss="E-3.50", size="-0.5", openLevel="8002.00", closeLevel="8009.00",
+        ),
+        _transaction(reference="test-3", cashTransaction=True, transactionType="DEPOSIT"),
+    ))
+
+    history = adapter.closed_trades(starts_at_utc=START, ends_at_utc=NOW)
+
+    assert history.truncated is False
+    long, short = history.rows
+    assert long.reference == "test-1"
+    assert short.reference == "test-2"
+    assert long.currency == short.currency == "EUR"
+    assert long.realized_pnl == Decimal("4.75")
+    assert short.realized_pnl == Decimal("-3.50")
+    assert long.signed_size == Decimal("0.5")
+    assert short.signed_size == Decimal("-0.5")
+    assert long.opened_at_utc == datetime(2026, 12, 8, 9, 10, 1, tzinfo=UTC)
+    assert long.closed_at_utc == datetime(2026, 12, 8, 10, 27, 31, 123000, tzinfo=UTC)
+    assert long.entry == Decimal("8001.00") and short.exit == Decimal("8009.00")
+    assert "test-1" not in repr(history)
+    method, url, headers, _ = http.calls[0]
+    assert (method, urlsplit(url).path, headers["VERSION"]) == (
+        "GET", "/gateway/deal/history/transactions", "2",
+    )
+    assert parse_qs(urlsplit(url).query) == {
+        "type": ["ALL_DEAL"],
+        "from": ["2026-12-07T23:00:00"],
+        "to": ["2026-12-08T11:00:00.125000"],
+        "pageNumber": ["1"],
+        "pageSize": ["100"],
+    }
+
+
+def test_closed_trades_keeps_first_page_and_attests_incomplete_history():
+    page = _transaction_body(_closed_transaction())
+    page["metadata"]["pageData"]["totalPages"] = 2
+    adapter, http = _adapter(page)
+
+    history = adapter.closed_trades(starts_at_utc=START, ends_at_utc=NOW)
+
+    assert history.truncated is True
+    assert len(history.rows) == 1
+    assert [call[0] for call in http.calls] == ["GET"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"reference": "x:y"},
+        {"dateUtc": "2026-12-07T20:00:00Z"},
+        {"openDateUtc": "2026-12-08T10:30:01"},
+        {"currency": "USD"},
+        {"transactionType": "ORDRE", "currency": "USD"},
+        {"transactionType": "ORDRE", "currency": "E", "profitAndLoss": "£3.50"},
+        {"profitAndLoss": "EUR (34,29)"},
+        {"cashTransaction": "false"},
+        {"size": "0.5"},
+    ],
+)
+def test_closed_trades_refuses_malformed_or_unverified_rows(changes):
+    adapter, _ = _adapter(_transaction_body(_closed_transaction(**changes)))
+
+    with pytest.raises(DemoProtocolError):
+        adapter.closed_trades(starts_at_utc=START, ends_at_utc=NOW)
+
+
+def test_closed_trades_refuses_duplicate_references_and_incoherent_paging():
+    inconsistent = _transaction_body(_closed_transaction())
+    inconsistent["metadata"]["pageData"]["pageNumber"] = 2
+    adapter, _ = _adapter(
+        _transaction_body(_closed_transaction(), _closed_transaction()), inconsistent,
+    )
+
+    for _ in range(2):
+        with pytest.raises(DemoProtocolError):
+            adapter.closed_trades(starts_at_utc=START, ends_at_utc=NOW)
+
+
 def test_recent_activity_returns_sanitized_bounded_recovery_evidence():
     body = {
         "activities": [

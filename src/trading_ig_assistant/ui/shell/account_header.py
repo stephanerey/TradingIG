@@ -216,6 +216,11 @@ class AccountHeader(QtWidgets.QFrame):
         self._manual_demo_available = scope is not None
         self._update_safety_text()
 
+    def set_workspace_mode(self, enabled: bool) -> None:
+        self.safety_label.setHidden(enabled)
+        self.execution_label.setHidden(enabled)
+        self.ai_label.setHidden(enabled)
+
     def set_accounts(
         self,
         accounts: tuple[Account, ...],

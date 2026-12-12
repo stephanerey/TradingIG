@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 from PyQt5 import QtCore, QtTest, QtWidgets
 
@@ -20,7 +21,7 @@ NOW = datetime(2026, 12, 9, 10, 44, tzinfo=UTC)
 FRANCE = CanonicalUnderlyingId.FRANCE_40
 
 
-def _watch(tmp_path):
+def _watch(tmp_path, *, published_age=timedelta(days=2)):
     store = SQLiteStore(tmp_path / "watch.sqlite")
     store.initialize()
     source = WatchSource(
@@ -37,7 +38,7 @@ def _watch(tmp_path):
                     "https://www.insee.fr/fr/statistiques/9180144",
                     ContextCategory.GROWTH,
                     now,
-                    published_at_utc=now - timedelta(days=2),
+                    published_at_utc=now - published_age,
                     markets=(FRANCE,),
                 ),
             )
@@ -196,3 +197,143 @@ def test_watch_auto_starts_public_only_and_saves_explicit_startup_preference(tmp
             QtCore.QTimer.singleShot(2000, loop.quit)
             loop.exec()
         app.processEvents()
+
+
+def test_settings_automation_uses_the_configured_scope_without_a_gui_preview(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    calls = []
+    key_reads = []
+
+    def key_reader():
+        key_reads.append(True)
+        return "test-key-not-real"
+
+    def runner(request, *, api_key, now_provider):
+        calls.append(request)
+        return _result(request)
+
+    controller = MarketWatchController(
+        _watch(tmp_path, published_age=timedelta(minutes=30)),
+        openai_key_reader=key_reader,
+        analysis_runner=runner,
+        now_provider=lambda: NOW,
+    )
+    previews = []
+    results = []
+    controller.news_analysis_preview_ready.connect(previews.append)
+    controller.automatic_news_analysis_changed.connect(results.append)
+    try:
+        controller.configure_background(public=True)
+        controller.configure_automatic_analysis(None, markets=(FRANCE,), max_requests_per_day=2)
+        QtTest.QTest.qWait(20)
+        assert not key_reads and not calls
+        controller.configure_automatic_analysis(
+            "demo:tested-account", markets=(FRANCE,), max_requests_per_day=2,
+        )
+        for _ in range(60):
+            if results:
+                break
+            QtTest.QTest.qWait(20)
+        assert not previews and len(calls) == 1
+        assert len(results) == 1
+        assert results[0].account_scope == "demo:tested-account"
+        assert results[0].state.assessment.score == 12
+    finally:
+        if not controller.close():
+            loop = QtCore.QEventLoop()
+            controller.ready_to_close.connect(loop.quit)
+            QtCore.QTimer.singleShot(2000, loop.quit)
+            loop.exec()
+        app.processEvents()
+
+
+def test_background_settings_select_paid_sources_independently(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = SQLiteStore(tmp_path / "source-permissions.sqlite")
+    store.initialize()
+    polled = []
+
+    def poll(name):
+        def inner(_now):
+            polled.append(name)
+            return WatchResult(())
+        return inner
+
+    sources = (
+        WatchSource("fed", "Fed", "official", 180, poll("official")),
+        WatchSource("tavily-trump", "Tavily", "tavily", 300, poll("tavily"), uses_credits=True),
+        WatchSource("x-recent-posts", "X", "discovery", 300, poll("x"), uses_credits=True),
+    )
+    watch = MarketWatchService(sources, JournalEventRepository(store), now=lambda: NOW)
+    controller = MarketWatchController(watch)
+    try:
+        controller.configure_background(public=True, tavily=True)
+        for _ in range(60):
+            if "tavily" in polled:
+                break
+            QtTest.QTest.qWait(20)
+        assert polled == ["official", "tavily"]
+        controller.configure_background(public=True, x=True)
+        for _ in range(60):
+            if "x" in polled:
+                break
+            QtTest.QTest.qWait(20)
+        assert polled == ["official", "tavily", "x"]
+    finally:
+        if not controller.close():
+            loop = QtCore.QEventLoop()
+            controller.ready_to_close.connect(loop.quit)
+            QtCore.QTimer.singleShot(2000, loop.quit)
+            loop.exec()
+        app.processEvents()
+
+
+def test_revoking_the_account_scope_during_key_read_stops_automatic_dispatch(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    reading_key = Event()
+    release_key = Event()
+    calls = []
+
+    def key_reader():
+        reading_key.set()
+        release_key.wait(2)
+        return "test-key-not-real"
+
+    def runner(request, *, api_key, now_provider):
+        calls.append(request)
+        return _result(request)
+
+    controller = MarketWatchController(
+        _watch(tmp_path, published_age=timedelta(minutes=30)),
+        openai_key_reader=key_reader,
+        analysis_runner=runner,
+        now_provider=lambda: NOW,
+    )
+    results = []
+    controller.automatic_news_analysis_changed.connect(results.append)
+    try:
+        controller.configure_background(public=True)
+        controller.configure_automatic_analysis(
+            "demo:tested-account", markets=(FRANCE,), max_requests_per_day=1,
+        )
+        for _ in range(60):
+            if reading_key.is_set():
+                break
+            QtTest.QTest.qWait(20)
+        assert reading_key.is_set()
+        controller.configure_automatic_analysis(None)
+        release_key.set()
+        for _ in range(60):
+            if controller._automatic_news_worker is None:
+                break
+            QtTest.QTest.qWait(20)
+        assert controller._automatic_news_worker is None
+    finally:
+        release_key.set()
+        if not controller.close():
+            loop = QtCore.QEventLoop()
+            controller.ready_to_close.connect(loop.quit)
+            QtCore.QTimer.singleShot(2000, loop.quit)
+            loop.exec()
+        app.processEvents()
+    assert not calls and not results

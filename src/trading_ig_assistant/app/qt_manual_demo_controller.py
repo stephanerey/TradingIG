@@ -23,6 +23,7 @@ from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.services.manual_demo_execution import (
     DemoAction,
@@ -130,6 +131,7 @@ class _Scope:
     generation_id: int
     connection: ActiveIGConnection = field(repr=False)
     account_id: str = field(repr=False)
+    workspace_preferences: AccountTradingPreferences | None = None
 
 
 @dataclass(frozen=True)
@@ -153,8 +155,10 @@ _ERROR_CODES = frozenset({
     "working_orders_unavailable", "working_order_changed", "trigger_level",
     "working_order_expiry", "working_order_risk",
     "live_disabled", "live_openings_disarmed",
+    "position_cap", "amount_cap", "exposure_unresolved",
 })
 _SUBMISSION_ACTIONS = frozenset({"submit", "submit_pending"})
+_WorkspacePreferencesReader = Callable[[IGEnvironment, str], AccountTradingPreferences]
 _ExecutionOperation = Callable[
     [ManualDemoExecution],
     ManualDemoTicket | tuple[DemoPosition, ...] | tuple[DemoWorkingOrder, ...]
@@ -206,10 +210,17 @@ class ManualDemoController(QtCore.QObject):
     confirmation_ready = QtCore.pyqtSignal(object)
     ready_to_close = QtCore.pyqtSignal()
 
-    def __init__(self, runtime: TradingRuntime, journal: JournalEventRepository) -> None:
+    def __init__(
+        self,
+        runtime: TradingRuntime,
+        journal: JournalEventRepository,
+        *,
+        workspace_preferences: _WorkspacePreferencesReader | None = None,
+    ) -> None:
         super().__init__()
         self._runtime = runtime
         self._journal = journal
+        self._workspace_preferences = workspace_preferences
         self._worker: _DemoWorker | None = None
         self._scope: _Scope | None = None
         self._connection_busy = False
@@ -232,6 +243,10 @@ class ManualDemoController(QtCore.QObject):
         return self._worker is not None
 
     @property
+    def workspace_managed(self) -> bool:
+        return self._workspace_preferences is not None
+
+    @property
     def environment(self) -> IGEnvironment:
         return self._scope.connection.environment if self._scope else IGEnvironment.DEMO
 
@@ -244,7 +259,7 @@ class ManualDemoController(QtCore.QObject):
         self.history_changed.emit(self._history)
         self.working_orders_changed.emit(self._working_orders)
         self.busy_changed.emit(self.busy)
-        self.openings_blocked_changed.emit(self._openings_blocked)
+        self.openings_blocked_changed.emit(self._are_openings_blocked())
         self.reconciliation_required_changed.emit(self._reconciliation_required)
         self.status_changed.emit(self._status_key)
         self.submission_status_changed.emit(self._submission_status)
@@ -268,6 +283,11 @@ class ManualDemoController(QtCore.QObject):
             if not self._connection_busy and connection is not None
             else None
         )
+        preferences = None
+        if self.workspace_managed and connection is not None and account_id is not None:
+            preferences = self._manual_preferences(connection.environment, account_id)
+            if preferences is None:
+                account_id = None
         current = self._scope
         if account_id is None:
             if current is None:
@@ -278,11 +298,12 @@ class ManualDemoController(QtCore.QObject):
             and current.connection is connection
             and current.account_id == account_id
             and current.generation_id == generation_id
+            and current.workspace_preferences == preferences
         ):
             return
         else:
             assert connection is not None
-            self._scope = _Scope(uuid4().hex, generation_id, connection, account_id)
+            self._scope = _Scope(uuid4().hex, generation_id, connection, account_id, preferences)
         self._positions.clear()
         self._positions_checked_at = None
         self._history = None
@@ -298,6 +319,8 @@ class ManualDemoController(QtCore.QObject):
     @QtCore.pyqtSlot(bool)
     def set_openings_blocked(self, blocked: bool) -> None:
         self.sync_context()
+        if self.workspace_managed:
+            return
         self._openings_blocked = (
             blocked or self._scope is None or self.busy or self._reconciliation_required
         )
@@ -306,6 +329,22 @@ class ManualDemoController(QtCore.QObject):
         }:
             self._pending = None
         self.openings_blocked_changed.emit(self._openings_blocked)
+
+    def _are_openings_blocked(self) -> bool:
+        if self.workspace_managed:
+            return self._scope is None or self._reconciliation_required
+        return self._openings_blocked
+
+    def _manual_preferences(
+        self, environment: IGEnvironment, account_id: str
+    ) -> AccountTradingPreferences | None:
+        if self._workspace_preferences is None:
+            return None
+        preferences = self._workspace_preferences(environment, account_id)
+        return (
+            preferences if isinstance(preferences, AccountTradingPreferences)
+            and preferences.mode is TradingMode.MANUAL else None
+        )
 
     @QtCore.pyqtSlot()
     def refresh(self) -> None:
@@ -350,7 +389,7 @@ class ManualDemoController(QtCore.QObject):
         if epic != PILOT_EPIC:
             self._set_status("manual_demo.error.market")
             return
-        if self._openings_blocked:
+        if self._are_openings_blocked():
             self._set_status("manual_demo.error.blocked")
             return
         self._start("prepare", lambda execution: execution.prepare_open(
@@ -379,7 +418,7 @@ class ManualDemoController(QtCore.QObject):
         self, direction: str, size: str, order_type: str, level: str, stop_distance: str,
         limit_distance: str, good_till_date_utc: datetime | None,
     ) -> None:
-        if self._openings_blocked:
+        if self._are_openings_blocked():
             self._set_status("manual_demo.error.blocked")
             return
         self._start("prepare", lambda execution: execution.prepare_pending(
@@ -390,7 +429,7 @@ class ManualDemoController(QtCore.QObject):
     def prepare_pending_edit(
         self, order_id: str, level: str, stop_distance: str, limit_distance: str
     ) -> None:
-        if self._openings_blocked:
+        if self._are_openings_blocked():
             self._set_status("manual_demo.error.blocked")
             return
         order = self._orders.get(order_id)
@@ -416,7 +455,7 @@ class ManualDemoController(QtCore.QObject):
             self._set_status("manual_demo.error.changed")
             return
         self._pending = None
-        openings_blocked = self._openings_blocked
+        openings_blocked = self._are_openings_blocked()
 
         def submit(execution: ManualDemoExecution) -> tuple[DemoPosition, ...]:
             return execution.submit(pending, openings_blocked=openings_blocked)
@@ -474,6 +513,14 @@ class ManualDemoController(QtCore.QObject):
         operation: _ExecutionOperation,
     ) -> _Outcome:
         try:
+            def authorize_workspace_mutation() -> bool:
+                return self._workspace_authorized(scope)
+
+            workspace_authorized = (
+                authorize_workspace_mutation if scope.workspace_preferences is not None else None
+            )
+            if workspace_authorized is not None and not workspace_authorized():
+                return self._context_changed(action)
             live = scope.connection.environment is IGEnvironment.LIVE
             session = (
                 self._runtime.manual_live_session if live else self._runtime.manual_demo_session
@@ -490,7 +537,13 @@ class ManualDemoController(QtCore.QObject):
                     lambda: read_quote(scope.generation_id),
                     references=self._references,
                     environment=scope.connection.environment,
-                    live_opening_armed=(lambda: self._live_opening_armed(scope)) if live else None,
+                    portfolio_preferences=scope.workspace_preferences,
+                    opening_authorized=workspace_authorized,
+                    mutation_authorized=workspace_authorized,
+                    live_opening_armed=(
+                        workspace_authorized if workspace_authorized is not None
+                        else (lambda: self._live_opening_armed(scope))
+                    ) if live else None,
                 )
                 if action == "history":
                     result = operation(execution)
@@ -566,6 +619,16 @@ class ManualDemoController(QtCore.QObject):
             and self._runtime.generation_id == scope.generation_id
         )
 
+    def _workspace_authorized(self, scope: _Scope) -> bool:
+        return (
+            scope.workspace_preferences is not None and self._scope is scope
+            and not self._closing and not self._connection_busy
+            and self._runtime.active_ig_connection is scope.connection
+            and self._runtime.generation_id == scope.generation_id
+            and self._manual_preferences(scope.connection.environment, scope.account_id)
+            == scope.workspace_preferences
+        )
+
     @staticmethod
     def _context_changed(action: str) -> _Outcome:
         status = "manual_demo.error.context_changed"
@@ -601,7 +664,9 @@ class ManualDemoController(QtCore.QObject):
         if worker.action in (*_SUBMISSION_ACTIONS, "reconcile") and self._history is not None:
             self._set_history(None)
         self._reconciliation_required = outcome.reconciliation_required
-        if self._reconciliation_required:
+        if self.workspace_managed:
+            self.openings_blocked_changed.emit(self._are_openings_blocked())
+        elif self._reconciliation_required:
             self.set_openings_blocked(True)
         self.reconciliation_required_changed.emit(outcome.reconciliation_required)
         if outcome.positions is not None:

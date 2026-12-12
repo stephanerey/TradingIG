@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.config import AppConfig
@@ -26,6 +28,7 @@ from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.risk import ExposureState
+from trading_ig_assistant.domain.trading_preferences import TradingPreferences
 from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
@@ -36,6 +39,7 @@ from trading_ig_assistant.ui.pages.macro_page import MacroPage
 from trading_ig_assistant.ui.pages.positions_page import PositionsPage
 from trading_ig_assistant.ui.pages.scanner_page import ScannerPage
 from trading_ig_assistant.ui.pages.settings_page import SettingsPage
+from trading_ig_assistant.ui.pages.trading_workspace import TradingWorkspace
 from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
 from trading_ig_assistant.ui.shell.empty_page import EmptyPage
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY, PAGE_SPECS
@@ -48,6 +52,7 @@ class PageRouter(QtCore.QObject):
     catalogue_stream_scope_changed = QtCore.pyqtSignal(object, int)
     followed_product_epics_changed = QtCore.pyqtSignal(object)
     locale_requested = QtCore.pyqtSignal(str)
+    trading_preferences_changed = QtCore.pyqtSignal(object)
     paper_save_requested = QtCore.pyqtSignal()
     paper_restore_requested = QtCore.pyqtSignal()
     paper_stop_requested = QtCore.pyqtSignal(str, str)
@@ -69,6 +74,8 @@ class PageRouter(QtCore.QObject):
         market_watch_controller: MarketWatchController | None = None,
         *,
         strategy_lab_controller: StrategyLabController | None = None,
+        trading_workspace: TradingWorkspace | None = None,
+        save_trading_preferences: Callable[[TradingPreferences], None] | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
@@ -79,6 +86,9 @@ class PageRouter(QtCore.QObject):
         self._manual_demo_controller = manual_demo_controller
         self._market_watch_controller = market_watch_controller
         self._strategy_lab_controller = strategy_lab_controller
+        self._trading_workspace = trading_workspace
+        self._save_trading_preferences = save_trading_preferences
+        self._trading_account: tuple[str, str | None, str | None] = ("demo", None, None)
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -113,7 +123,9 @@ class PageRouter(QtCore.QObject):
             key = PAGE_SPECS[0].key
         page = self._pages.get(key)
         if page is None:
-            if key == "dashboard":
+            if key == "dashboard" and self._trading_workspace is not None:
+                page = self._trading_workspace
+            elif key == "dashboard":
                 dashboard = DashboardPage(self._language, self._manual_demo_controller)
                 if self._dashboard_snapshot is not None:
                     dashboard.set_snapshot(self._dashboard_snapshot)
@@ -239,6 +251,8 @@ class PageRouter(QtCore.QObject):
                 if self._macro_snapshot is not None:
                     macro.set_snapshot(self._macro_snapshot)
                 macro.set_ai_key_present(self._macro_ai_key_present)
+                if self._trading_workspace is not None:
+                    macro.set_background_only()
                 page = macro
             elif key == "settings":
                 settings = SettingsPage(
@@ -246,20 +260,54 @@ class PageRouter(QtCore.QObject):
                     self._config,
                     self._api_credentials_controller,
                     self._ig_profiles_controller,
+                    save_trading_preferences=self._save_trading_preferences,
                 )
                 settings.locale_requested.connect(self.locale_requested)
+                if self._save_trading_preferences is not None:
+                    settings.set_trading_account(*self._trading_account)
+                    settings.trading_preferences_changed.connect(self.trading_preferences_changed)
                 page = settings
             else:
                 page = EmptyPage(PAGE_SPEC_BY_KEY[key], self._language)
             self._pages[key] = page
             self._stack.addWidget(page)
         self._stack.setCurrentWidget(page)
+        if isinstance(page, SettingsPage):
+            page.sync_trading_preferences()
+        if (
+            self._trading_workspace is not None and isinstance(page, PositionsPage)
+            and page.manual_demo_panel is not None
+        ):
+            page.tabs.setCurrentWidget(page.manual_demo_panel)
         scanner_page = self._pages.get("scanner")
         if isinstance(scanner_page, ScannerPage):
             scanner_page.set_stream_scope_active(key == "scanner")
         if key != self._current_key:
             self._current_key = key
             self.page_changed.emit(key)
+
+    def set_trading_account(
+        self, environment: str, account_id: str | None, currency: str | None,
+    ) -> None:
+        scope = (environment, account_id, currency)
+        if scope == self._trading_account:
+            return
+        self._trading_account = scope
+        page = self._pages.get("settings")
+        if isinstance(page, SettingsPage):
+            page.set_trading_account(*scope)
+
+    def open_product_catalogue(self) -> None:
+        self.open_page("scanner")
+        page = self._pages.get("scanner")
+        if isinstance(page, ScannerPage):
+            page.tabs.setCurrentWidget(page.catalogue_tab)
+
+    def open_followed_market(self, epic: str) -> None:
+        products = self._resolved_followed_products()
+        product = next((row for row in products if row.epic == epic), None)
+        if product is not None:
+            self._open_watchlist_product(product)
 
     def set_dashboard_snapshot(self, snapshot: DashboardVM) -> None:
         self._dashboard_snapshot = snapshot

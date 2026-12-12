@@ -1,0 +1,337 @@
+"""Connections between the compact workspace and the existing V2 snapshots."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+from PyQt5 import QtCore, QtWidgets
+
+from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.app.projections.account import AccountHeaderVM
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM
+from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import project_trading_market_brief
+from trading_ig_assistant.app.qt_market_watch_controller import (
+    AutomaticMarketNewsResult,
+    MarketWatchController,
+)
+from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.trading_preferences import (
+    AccountTradingPreferences,
+    TradingMode,
+    TradingPreferences,
+)
+from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow, TradingWorkspace
+from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
+    render_workflow,
+    workflow_status,
+)
+from trading_ig_assistant.utils.money import format_money
+from trading_ig_assistant.utils.redaction import mask_identifier
+
+_PARIS = ZoneInfo("Europe/Paris")
+
+
+class TradingWorkspaceBinding(QtCore.QObject):
+    def __init__(
+        self, workspace: TradingWorkspace, controller: TradingWorkspaceController,
+        runtime: TradingRuntime, config: AppConfig, language: LanguageManager,
+        *, watch: MarketWatchController | None, save: Callable[[TradingPreferences], None],
+    ) -> None:
+        super().__init__(workspace)
+        self.workspace = workspace
+        self.controller = controller
+        self.runtime = runtime
+        self.config = config
+        self.language = language
+        self.watch = watch
+        self.save = save
+        self._watched: MarketWatchSnapshot | None = None
+        self._followed: tuple[str, ...] = ()
+        self._account_scope = ""
+        self._ai: dict[CanonicalUnderlyingId, AutomaticMarketNewsResult] = {}
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._render)
+        self._by_epic = {
+            binding.product_epic: binding.canonical_underlying_id
+            for binding in config.product_market_bindings
+        }
+        self._by_epic.update({epic: market for market, epic in INITIAL_IG_REFERENCE_EPICS})
+        workspace.submit_requested.connect(self._confirm)
+        workspace.pause_requested.connect(self._suspend)
+        workspace.stop_requested.connect(self._ask_stop)
+        workspace.close_requested.connect(self._ask_close)
+        controller.changed.connect(self._queue_render)
+        language.language_changed.connect(self._preferences_changed)
+        if watch is not None:
+            watch.snapshot_changed.connect(self._set_watch)
+            watch.automatic_news_analysis_changed.connect(self._set_ai)
+        self.account_changed()
+
+    def account_changed(self) -> None:
+        connection = self.runtime.active_ig_connection
+        scope = (
+            f"{connection.environment.value}:{opaque_ig_account_ref(connection.current_account_id)}"
+            if connection is not None and connection.current_account_id else ""
+        )
+        if self._account_scope != scope:
+            self._ai.clear()
+        self._account_scope = scope
+        self._preferences_changed()
+
+    def _mode(self) -> AccountTradingPreferences:
+        connection = self.runtime.active_ig_connection
+        return (
+            self.config.trading_preferences.account(
+                connection.environment.value, connection.current_account_id,
+            ) if connection is not None else self.config.trading_preferences.account("demo", None)
+        )
+
+    def _preferences_changed(self, *_args: object) -> None:
+        preferences = self.config.trading_preferences
+        self.controller.set_scope(self._mode())
+        if self.watch is not None:
+            self.watch.configure_background(
+                public=preferences.public_watch, tavily=preferences.tavily_enabled,
+                x=preferences.x_enabled,
+            )
+            followed = tuple(dict.fromkeys(
+                self._by_epic[epic] for epic in self._followed if epic in self._by_epic
+            ))
+            references = tuple(market for market, _epic in INITIAL_IG_REFERENCE_EPICS)
+            markets = tuple(dict.fromkeys((*followed, *references)))
+            self.watch.configure_automatic_analysis(
+                self._account_scope or None, markets=markets,
+                max_requests_per_day=preferences.ai_daily_limit, locale=self.language.locale,
+            )
+        if preferences.ai_daily_limit == 0:
+            self._ai.clear()
+        self.update_evidence()
+
+    def set_followed(self, epics: tuple[str, ...]) -> None:
+        if epics != self._followed:
+            self._followed = epics
+            self._preferences_changed()
+
+    def _set_watch(self, value: object) -> None:
+        if isinstance(value, MarketWatchSnapshot):
+            self._watched = value
+            self.update_evidence()
+
+    def _set_ai(self, value: object) -> None:
+        if (
+            isinstance(value, AutomaticMarketNewsResult)
+            and value.account_scope == self._account_scope
+        ):
+            self._ai[value.state.market] = value
+            self._queue_render()
+
+    def update_evidence(self, *_args: object) -> None:
+        watch = self._watched
+        self.controller.set_evidence(
+            self.runtime.read_account_header(), self.runtime.read_scanner(),
+            watch.sentiments if watch is not None and not watch.error else (),
+        )
+        self._queue_render()
+
+    def _queue_render(self, *_args: object) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def saved(self, _value: object) -> None:
+        self.controller.set_scope(self._mode(), explicitly_saved=True)
+        self._preferences_changed()
+
+    def _render(self) -> None:
+        now = datetime.now(UTC)
+        header = self.runtime.read_account_header()
+        connection = self.runtime.active_ig_connection
+        env = header.ig_environment or "—"
+        account = (
+            f"{env.upper()} · {mask_identifier(header.account_id)}" if header.account_id else "—"
+        )
+        mode = self._mode().mode
+        snapshot = self.controller.snapshot
+        self.workspace.set_status(
+            account=account, scope=f"{self._account_scope}:{header.generation_id}", mode=mode.value,
+            paused=self.controller.paused,
+            status=workflow_status(snapshot.status, language=self.language, environment=env),
+        )
+        self._render_market(
+            self.runtime.read_scanner(), self.runtime.read_catalogue(), header, now,
+        )
+        quote = None
+        if connection is not None:
+            read_quote = (
+                self.runtime.read_manual_live_quote if env.lower() == "live"
+                else self.runtime.read_manual_demo_quote
+            )
+            quote = read_quote(header.generation_id)
+        notes = {}
+        for epic, market in self._by_epic.items():
+            result = self._ai.get(market)
+            assessment = result.state.assessment if result is not None else None
+            if assessment is not None and now < assessment.expires_at_utc:
+                score = f"{assessment.score:+d}" if assessment.score is not None else "—"
+                notes[epic] = f"{score} · {assessment.model}"
+        render_workflow(
+            self.workspace, snapshot, language=self.language, followed_epics=self._followed,
+            quote=quote, ai_notes=notes, can_manage=mode is not TradingMode.READ_ONLY,
+            environment=env, now=now,
+        )
+
+    def _render_market(
+        self, scanner: ScannerVM, catalogue: CatalogueVM, header: AccountHeaderVM, now: datetime,
+    ) -> None:
+        followed = tuple(dict.fromkeys(
+            self._by_epic[epic] for epic in self._followed if epic in self._by_epic
+        ))
+        brief = project_trading_market_brief(
+            self._watched, scanner if scanner.generation_id == header.generation_id else None,
+            now_utc=now, followed_markets=followed,
+        )
+        notes = {note.market: note for note in brief.rows}
+        products = {product.epic: product for product in catalogue.rows}
+        rows = []
+        for epic in self._followed:
+            product, note = products.get(epic), notes.get(self._by_epic.get(epic))
+            label = product.name if product is not None else (note.name if note else epic)
+            quote = "—"
+            if product is not None and product.bid is not None and product.offer is not None:
+                marker = "" if product.provenance.availability is Availability.READY else "≈ "
+                quote = f"{marker}{format_money(product.bid)} / {format_money(product.offer)}"
+            technical = f"{format_money(note.technical_score)}/100" if (
+                note and note.technical_score is not None
+            ) else "—"
+            news = f"{note.news_score:+d}/100" if note and note.news_score is not None else "—"
+            source = ", ".join(note.sources) if note is not None else ""
+            detail = source or self._text("Données non qualifiées.", "No qualified evidence.")
+            if note is None:
+                reason = self._text("Hors univers d’analyse", "Outside the analysis universe")
+            elif note.next_event is not None:
+                reason = note.next_event.title
+            elif note.technical_score is None:
+                reason = self._text("Technique indisponible", "Technical score unavailable")
+            elif note.news_score is None:
+                reason = self._text("Actualité directionnelle insuffisante", "Insufficient news")
+            else:
+                reason = source
+            if note is not None and note.news_at_utc is not None:
+                detail += f" · {note.news_at_utc:%H:%M} UTC"
+            rows.append(FollowedMarketRow(epic, label, quote, technical, news, reason, detail))
+        directions = {
+            "bullish": ("Haussière", "Bullish"), "bearish": ("Baissière", "Bearish"),
+            "neutral": ("Neutre", "Neutral"), "mixed": ("Mitigée", "Mixed"),
+            "unknown": ("Indisponible", "Unavailable"),
+        }
+        tendency = self._text(*directions.get(brief.global_bias, directions["unknown"]))
+        if brief.global_score is not None:
+            basis = self._text("technique", "technical") if brief.global_basis == "technical" else (
+                self._text("actualité", "news")
+            )
+            tendency += (
+                f" · {brief.global_score:+d}/100 · {basis} · "
+                f"{brief.scored_indices}/{brief.total_indices} indices"
+            )
+        coverage = self._text(
+            f"Veille · {brief.available_sources}/{brief.total_sources} sources",
+            f"Watch · {brief.available_sources}/{brief.total_sources} sources",
+        )
+        if brief.last_received_at_utc is not None:
+            coverage += f" · {brief.last_received_at_utc:%H:%M} UTC"
+        event = brief.next_event
+        upcoming = ""
+        if event is not None and event.scheduled_at_utc is not None:
+            upcoming = f"{event.title} · {event.scheduled_at_utc.astimezone(_PARIS):%d/%m %H:%M}"
+        self.workspace.set_market(
+            tendency=tendency, upcoming=upcoming, coverage=coverage, followed=tuple(rows),
+        )
+
+    def _confirm(self, selection: tuple[str, ...]) -> None:
+        if not selection or self.controller.busy or self._mode().mode is not TradingMode.MANUAL:
+            return
+        proposals = tuple(
+            proposal for proposal in self.controller.snapshot.opportunities
+            if proposal.reference in selection and proposal.ticket is not None
+        )
+        if len(proposals) != len(selection):
+            return
+        details = []
+        for proposal in proposals:
+            ticket = proposal.ticket
+            assert ticket is not None
+            risk = format_money(ticket.estimated_loss) if ticket.estimated_loss is not None else "—"
+            gain = (
+                format_money(ticket.estimated_target_gain)
+                if ticket.estimated_target_gain is not None else "—"
+            )
+            details.append(
+                f"{proposal.idea.label} · {ticket.direction.value} {ticket.size}\n"
+                f"Stop {proposal.idea.stop} · {self._text('Limite', 'Limit')} "
+                f"{proposal.idea.limit}\n"
+                f"{self._text('Risque estimé', 'Estimated risk')} {risk} EUR · "
+                f"{self._text('Objectif brut', 'Gross target')} {gain} EUR"
+            )
+        if self._confirmation("\n\n".join(details)):
+            self.controller.submit(proposals)
+
+    def _suspend(self) -> None:
+        self.controller.suspend()
+        connection = self.runtime.active_ig_connection
+        if connection is None or not connection.current_account_id:
+            return
+        preferences = self.config.trading_preferences.with_account(
+            connection.environment.value, connection.current_account_id,
+            replace(self._mode(), mode=TradingMode.READ_ONLY),
+        )
+        try:
+            self.save(preferences)
+        except (OSError, ValueError):
+            QtWidgets.QMessageBox.warning(
+                self.workspace, self._text("Suspendu", "Paused"),
+                self._text("Suspension active pour cette session seulement.",
+                           "Paused for this session only."),
+            )
+            return
+        self._preferences_changed()
+
+    def _ask_stop(self, deal_id: str) -> None:
+        if self.controller.busy:
+            return
+        label = self._text("Nouveau niveau de stop", "New stop level")
+        level, accepted = QtWidgets.QInputDialog.getText(self.workspace, label, label)
+        if accepted and self._confirmation(f"{label} · {level}"):
+            self.controller.manage_position("stop", deal_id, level)
+
+    def _ask_close(self, deal_id: str) -> None:
+        if not self.controller.busy and self._confirmation(self._text(
+            "Clôturer la position sélectionnée", "Close the selected position",
+        )):
+            self.controller.manage_position("close", deal_id)
+
+    def _confirmation(self, detail: str) -> bool:
+        before = self.runtime.active_ig_connection
+        header = self.runtime.read_account_header()
+        if before is None or not header.account_id:
+            return False
+        title = f"IG {before.environment.value.upper()} · {mask_identifier(header.account_id)}"
+        result = QtWidgets.QMessageBox.question(
+            self.workspace, title, f"{title}\n\n{detail}",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel,
+        )
+        return result == QtWidgets.QMessageBox.Yes and self.runtime.active_ig_connection is before
+
+    def _text(self, french: str, english: str) -> str:
+        return english if self.language.locale == "en_US" else french

@@ -30,7 +30,9 @@ from trading_ig_assistant.app.qt_manual_demo_controller import (
 )
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.analysis import StrategyId
 from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.services.manual_demo_execution import (
     DemoAction,
     ManualDemoError,
@@ -454,6 +456,101 @@ def test_live_ticket_is_explicit_scoped_unarmed_and_rejected_after_account_chang
     _wait_until_idle(controller)
     assert len(execution.submissions) == 1
     assert executions[-1]["environment"] is IGEnvironment.LIVE
+
+
+@pytest.mark.parametrize("environment", [IGEnvironment.DEMO, IGEnvironment.LIVE])
+def test_standalone_ticket_uses_account_settings_and_revokes_armed_callback(
+    application, monkeypatch, environment,
+):
+    runtime = _Runtime()
+    runtime.active_ig_connection = _active_account(environment, "fixture-settings")
+    runtime.manual_live_enabled = True
+    execution = _Execution()
+    policy = AccountTradingPreferences(mode=TradingMode.MANUAL, max_positions=2)
+    modes = {(environment, "fixture-settings"): policy}
+    executions = []
+
+    def execution_factory(*_args, **kwargs):
+        executions.append(kwargs)
+        return execution
+
+    monkeypatch.setattr(qt_manual_demo_controller, "ManualDemoExecution", execution_factory)
+    controller = ManualDemoController(
+        runtime, SimpleNamespace(),
+        workspace_preferences=lambda env, account: modes.get(
+            (env, account), AccountTradingPreferences()
+        ),
+    )
+    ready = []
+    blocked = []
+    controller.confirmation_ready.connect(ready.append)
+    controller.openings_blocked_changed.connect(blocked.append)
+    try:
+        controller.sync_context()
+        controller.refresh()
+        _wait_until_idle(controller)
+        assert blocked[-1] is False
+        assert executions[-1]["portfolio_preferences"] == policy
+        assert executions[-1]["opening_authorized"]()
+        assert executions[-1]["mutation_authorized"]()
+        if environment is IGEnvironment.LIVE:
+            assert executions[-1]["live_opening_armed"]()
+
+        controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+        _wait_until_idle(controller)
+        assert len(ready) == 1
+        controller.confirm(ready[-1].ticket_id)
+        _wait_until_idle(controller)
+        assert len(execution.submissions) == 1
+        assert execution.submissions[-1][1] is False
+
+        controller.prepare_open(PILOT_EPIC, "BUY", "0.5", "15")
+        _wait_until_idle(controller)
+        assert len(ready) == 2
+        previous_authorization = executions[-1]["mutation_authorized"]
+        modes[(environment, "fixture-settings")] = replace(policy, max_positions=1)
+        assert not previous_authorization()
+        controller.confirm(ready[-1].ticket_id)
+        _wait_until_idle(controller)
+        assert len(execution.submissions) == 1
+    finally:
+        _wait_until_idle(controller)
+        controller.close()
+        application.processEvents()
+
+
+def test_legacy_broker_panels_are_hidden_outside_manual_mode_in_the_workspace(application):
+    runtime = _Runtime()
+    selected = [AccountTradingPreferences()]
+    controller = ManualDemoController(
+        runtime, SimpleNamespace(), workspace_preferences=lambda _env, _account: selected[0],
+    )
+    language = LanguageManager("en_US")
+    page = PositionsPage(language, controller)
+    market, pending = page.manual_demo_panel, page.working_orders_panel
+    assert market is not None and pending is not None
+    market_index, pending_index = page.tabs.indexOf(market), page.tabs.indexOf(pending)
+    try:
+        assert market.arm_openings.isHidden() and pending.arm_openings.isHidden()
+        assert not page.tabs.isTabVisible(market_index)
+        assert not page.tabs.isTabVisible(pending_index)
+
+        selected[0] = AccountTradingPreferences(mode=TradingMode.MANUAL)
+        controller.sync_context()
+        assert page.tabs.isTabVisible(market_index)
+        assert page.tabs.isTabVisible(pending_index)
+
+        selected[0] = AccountTradingPreferences(
+            mode=TradingMode.AUTOMATIC, approved_strategies=(StrategyId.BREAKOUT.value,),
+        )
+        controller.sync_context()
+        assert not page.tabs.isTabVisible(market_index)
+        assert not page.tabs.isTabVisible(pending_index)
+    finally:
+        page.close()
+        controller.close()
+        language.close()
+        application.processEvents()
 
 
 def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):

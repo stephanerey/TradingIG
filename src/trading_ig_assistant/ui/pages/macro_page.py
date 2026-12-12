@@ -17,6 +17,16 @@ class MacroPage(QtWidgets.QWidget):
     news_refresh_requested = QtCore.pyqtSignal()
     ai_analysis_requested = QtCore.pyqtSignal(str, int, str)
 
+    def set_background_only(self) -> None:
+        self.safety.hide()
+        self.news_refresh_button.hide()
+        for index in range(min(4, self.tabs.count())):
+            self.tabs.setTabVisible(index, False)
+        if self.market_watch_panel is not None:
+            self.market_watch_panel.set_background_only()
+        if self.sentiment_panel is not None:
+            self.sentiment_panel.news_analysis_button.hide()
+
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
         self._language = language

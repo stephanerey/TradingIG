@@ -234,9 +234,11 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
     refresh_requested = QtCore.pyqtSignal()
     reconcile_requested = QtCore.pyqtSignal()
     openings_blocked_changed = QtCore.pyqtSignal(bool)
+    initial_read_requested = QtCore.pyqtSignal()
 
-    def __init__(self, language: LanguageManager) -> None:
+    def __init__(self, language: LanguageManager, *, workspace_managed: bool = False) -> None:
         super().__init__(language)
+        self._workspace_managed = workspace_managed
         self._status_key: str | None = None
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -295,6 +297,7 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
         self.arm_openings = QtWidgets.QCheckBox()
         self.arm_openings.toggled.connect(self._toggle_openings)
         entry.addWidget(self.arm_openings, 6, 0, 1, 3)
+        self.arm_openings.setVisible(not workspace_managed)
         self.prepare_open = QtWidgets.QPushButton()
         self.prepare_open.clicked.connect(self._prepare_open)
         entry.addWidget(self.prepare_open, 6, 3)
@@ -335,6 +338,11 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
         self.set_status_key("manual_demo.unavailable")
         self.retranslate_ui()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._workspace_managed and self._scope is not None:
+            self.initial_read_requested.emit()
+
     def set_context(self, scope: str | None) -> None:
         """Invalidate the previous snapshot and any displayed confirmation on scope change."""
 
@@ -352,6 +360,8 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
         self.set_openings_blocked(True)
         self.set_status_key("manual_demo.ready" if scope else "manual_demo.unavailable")
         self._sync_controls()
+        if self._workspace_managed and scope is not None and self.isVisible():
+            self.initial_read_requested.emit()
 
     def set_candidates(self, candidates: tuple[tuple[str, str], ...]) -> None:
         selected = self.product.currentData()

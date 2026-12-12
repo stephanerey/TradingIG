@@ -1,5 +1,27 @@
 # CURRENT_STATE.md — TradingIG
 
+## Tableau de bord opérationnel et automatisation — 2026-12-12
+
+- La GUI V2 ouvre directement le **Tableau de bord**. La tendance,
+  les valeurs suivies, les opportunités filtrables et le carnet IG
+  partagent la même vue. Le menu **Outils** donne accès aux sources,
+  aux graphiques, au catalogue et à la recherche.
+- **Paramètres → Automatisation** mémorise le mode Lecture seule,
+  Confirmation manuelle ou Automatique pour le compte IG connecté.
+  Le plafond porte soit sur le nombre d’engagements simultanés, soit
+  sur le notionnel brut. Positions, ordres en attente et soumissions
+  ambiguës sont pris en compte avant un nouvel envoi.
+- Le Scanner journalise ses candidats et leur disponibilité. Après
+  un report d’actualité, une décision exige un nouveau signal. Le
+  pilote CFD France 40 EUR prépare, transmet et réconcilie l’ordre
+  dans le même compte. Le Carnet garde les expirations et les
+  transactions de clôture attestées. L’association à une proposition
+  s’affiche lorsque des références IG exactes permettent de la prouver.
+- La veille publique démarre par défaut. Tavily, X et OpenAI se
+  règlent séparément. OpenAI est borné par un nombre de tentatives
+  quotidiennes partagé et aucun appel autonome ne peut émettre un ordre.
+  [Recette groupée](codex/tasks/2026-12-12_poste-de-trading/verification.md)
+
 ## Passe finale et pilote manuel IG LIVE — 2026-12-12
 
 - **Positions et ordres** permet l’achat, la vente, le resserrement du

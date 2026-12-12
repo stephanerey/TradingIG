@@ -10,6 +10,16 @@ bounded DEMO evidence on 2026-10-23. Exact
 whitelist/quota/acceptance choices, validation of an approved strategy on versioned data and an
 AUTO activation decision remain absent; all execution stays disabled by default.
 
+**Extension du 12 décembre 2026.** Le poste de trading V2 permet de
+mémoriser une autorisation explicite par compte, de sélectionner des
+stratégies et de choisir un plafond d’engagement. Il relit le contexte,
+le risque et la possibilité de réconciliation avant toute émission.
+Le pilote LIVE automatique exige une ouverture Scanner confirmée en
+DEMO ainsi qu’une autorisation distincte pour le compte LIVE.
+L’acceptation financière et l’activation authentifiée relèvent de la
+recette utilisateur.
+[Recette du poste de trading](../../../codex/tasks/2026-12-12_poste-de-trading/verification.md)
+
 **Prerequisite:** [R07](R07_ig_demo_and_supervised_gate.md) completed with actual evidence. [Canonical source sequence and SR boundaries](../../05_coding_agent/sr41_development_workflow.md).
 
 ## Goal

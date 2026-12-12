@@ -1,0 +1,354 @@
+"""Foreground account ownership and background I/O for the trading workspace."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+
+from PyQt5 import QtCore
+
+from trading_ig_assistant.adapters.ig_rest import IGAPIError
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.account import AccountHeaderVM
+from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.scanner_observation import (
+    ScannerObservationState,
+    project_scanner_observations,
+)
+from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.services.manual_demo_execution import (
+    ManualDemoError,
+    ManualDemoExecution,
+    ManualDemoTicket,
+)
+from trading_ig_assistant.services.trading_workflow import (
+    TradingIdea,
+    TradingWorkflow,
+    WorkflowSnapshot,
+    WorkspaceProposal,
+    read_workspace_ledger,
+)
+
+
+@dataclass(frozen=True)
+class WorkspaceScope:
+    connection: ActiveIGConnection
+    generation: int
+    preferences: AccountTradingPreferences
+
+
+class _WorkspaceWorker(QtCore.QThread):
+    def __init__(
+        self, owner: TradingWorkspaceController, scope: WorkspaceScope, *,
+        positions_action: tuple[str, str, str] | None = None,
+        submissions: tuple[WorkspaceProposal, ...] = (),
+        refresh_ledger: bool = False, refresh_history: bool = False,
+    ) -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.scope = scope
+        self.positions_action = positions_action
+        self.submissions = submissions
+        self.refresh_ledger = refresh_ledger
+        self.refresh_history = refresh_history
+        self.result = WorkflowSnapshot(status="unavailable")
+
+    def run(self) -> None:
+        self.result = self.owner.run_operation(self)
+
+
+class TradingWorkspaceController(QtCore.QObject):
+    changed = QtCore.pyqtSignal(object)
+    busy_changed = QtCore.pyqtSignal(bool)
+    ready_to_close = QtCore.pyqtSignal()
+
+    def __init__(self, runtime: TradingRuntime, journal: JournalEventRepository) -> None:
+        super().__init__()
+        self._runtime = runtime
+        self._journal = journal
+        self._scope: WorkspaceScope | None = None
+        self._worker: _WorkspaceWorker | None = None
+        self._header: AccountHeaderVM | None = None
+        self._scanner: ScannerVM | None = None
+        self._sentiments: tuple[MarketSentiment, ...] = ()
+        self._closing = False
+        self._manual_tool_open = False
+        self._suspended_accounts: set[tuple[IGEnvironment, str | None]] = set()
+        self._next_refresh = 0.0
+        self._next_ledger = 0.0
+        self._next_history = 0.0
+        self.snapshot = WorkflowSnapshot()
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    @property
+    def paused(self) -> bool:
+        if self._scope is None:
+            return False
+        return self._account_key(self._scope) in self._suspended_accounts
+
+    @staticmethod
+    def _account_key(scope: WorkspaceScope) -> tuple[IGEnvironment, str | None]:
+        return scope.connection.environment, scope.connection.current_account_id
+
+    def set_scope(
+        self, preferences: AccountTradingPreferences, *, explicitly_saved: bool = False,
+    ) -> None:
+        connection = self._runtime.active_ig_connection
+        current = None
+        if connection is not None and connection.current_account_id:
+            current = WorkspaceScope(connection, self._runtime.generation_id, preferences)
+        previous = self._scope
+        if (
+            previous is not None and current is not None
+            and previous.connection is current.connection
+            and previous.generation == current.generation
+        ):
+            if previous.preferences == current.preferences:
+                if explicitly_saved and preferences.mode is TradingMode.AUTOMATIC and self.paused:
+                    self._suspended_accounts.discard(self._account_key(current))
+                    self._next_refresh = 0
+                    self.changed.emit(self.snapshot)
+                return
+        elif previous is None and current is None:
+            return
+        self._scope = current
+        if current is not None and explicitly_saved and preferences.mode is TradingMode.AUTOMATIC:
+            self._suspended_accounts.discard(self._account_key(current))
+        self._next_refresh = self._next_ledger = self._next_history = 0
+        self.snapshot = WorkflowSnapshot()
+        self.changed.emit(self.snapshot)
+
+    def set_evidence(
+        self, header: AccountHeaderVM, scanner: ScannerVM, sentiments: tuple[MarketSentiment, ...],
+    ) -> None:
+        self._header, self._scanner, self._sentiments = header, scanner, sentiments
+
+    def suspend(self) -> None:
+        if self._scope is not None:
+            self._suspended_accounts.add(self._account_key(self._scope))
+        self.changed.emit(self.snapshot)
+
+    def set_manual_tool_open(self, opened: bool) -> None:
+        self._manual_tool_open = opened
+        if not opened:
+            self._next_refresh = 0
+
+    def close(self) -> bool:
+        self._closing = True
+        self._timer.stop()
+        return not self.busy
+
+    def submit(self, proposals: tuple[WorkspaceProposal, ...]) -> None:
+        if self._scope is not None and self._scope.preferences.mode is TradingMode.MANUAL:
+            self._start(submissions=proposals)
+
+    def manage_position(self, action: str, deal_id: str, level: str = "") -> None:
+        if (
+            self._scope is not None and self._scope.preferences.mode is not TradingMode.READ_ONLY
+            and action in ("stop", "close")
+        ):
+            self._start(
+                positions_action=(action, deal_id, level), refresh_ledger=True,
+                refresh_history=action == "close",
+            )
+
+    def _tick(self) -> None:
+        if not self._manual_tool_open and not self.busy and monotonic() >= self._next_refresh:
+            when = monotonic()
+            self._start(
+                refresh_ledger=when >= self._next_ledger,
+                refresh_history=when >= self._next_history,
+            )
+
+    def _start(
+        self, *, positions_action: tuple[str, str, str] | None = None,
+        submissions: tuple[WorkspaceProposal, ...] = (),
+        refresh_ledger: bool = False, refresh_history: bool = False,
+    ) -> None:
+        scope, header = self._scope, self._header
+        if (
+            self._closing or self.busy or scope is None or header is None
+            or header.generation_id != scope.generation or header.ig_rest_status != "connected"
+            or header.product_account_type != "CFD"
+        ):
+            return
+        started = monotonic()
+        self._next_refresh = started + 12
+        if refresh_ledger:
+            self._next_ledger = started + 24
+        if refresh_history:
+            self._next_history = started + 90
+        worker = _WorkspaceWorker(
+            self, scope, positions_action=positions_action, submissions=submissions,
+            refresh_ledger=refresh_ledger, refresh_history=refresh_history,
+        )
+        self._worker = worker
+        worker.finished.connect(self._finish, type=QtCore.Qt.QueuedConnection)
+        self.busy_changed.emit(True)
+        worker.start()
+
+    def _finish(self) -> None:
+        worker = self._worker
+        assert worker is not None
+        self._worker = None
+        self.busy_changed.emit(False)
+        if worker.scope is self._scope:
+            new = worker.result
+            if not worker.refresh_ledger and not worker.submissions:
+                new = replace(new, ledger=self.snapshot.ledger)
+            elif new.ledger is not None and new.ledger.closed is None and self.snapshot.ledger:
+                new = replace(new, ledger=replace(
+                    new.ledger, closed=self.snapshot.ledger.closed,
+                    proposal_links=self.snapshot.ledger.proposal_links,
+                ))
+            self.snapshot = new
+            self.changed.emit(new)
+        worker.deleteLater()
+        if self._closing:
+            self.ready_to_close.emit()
+
+    def _scope_current(self, scope: WorkspaceScope) -> bool:
+        return (
+            not self._closing and self._scope is scope
+            and self._runtime.active_ig_connection is scope.connection
+            and self._runtime.generation_id == scope.generation
+        )
+
+    def _opening_allowed(self, scope: WorkspaceScope) -> bool:
+        return (
+            self._scope_current(scope) and scope.preferences.mode is not TradingMode.READ_ONLY
+            and not (
+                scope.preferences.mode is TradingMode.AUTOMATIC
+                and self._account_key(scope) in self._suspended_accounts
+            )
+        )
+
+    def _scanner_allowed(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
+        return self._opening_allowed(scope) and any(
+            idea.signal_id == ticket.scanner_signal_id and idea.state == "candidate"
+            for idea in self._ideas(scope, datetime.now(UTC))
+        )
+
+    def _ideas(self, scope: WorkspaceScope, now: datetime) -> tuple[TradingIdea, ...]:
+        scanner, header = self._scanner, self._header
+        if (
+            not self._scope_current(scope) or scanner is None or header is None
+            or scanner.generation_id != scope.generation or header.generation_id != scope.generation
+        ):
+            return ()
+        return project_trading_ideas(scanner, header, self._sentiments, now)
+
+    def run_operation(self, worker: _WorkspaceWorker) -> WorkflowSnapshot:
+        scope = worker.scope
+        connection = scope.connection
+        live = connection.environment is IGEnvironment.LIVE
+        account_id = connection.current_account_id
+        if not account_id or not self._scope_current(scope):
+            return WorkflowSnapshot(status="context_changed")
+        session = self._runtime.manual_live_session if live else self._runtime.manual_demo_session
+        read_quote = (
+            self._runtime.read_manual_live_quote if live else self._runtime.read_manual_demo_quote
+        )
+        try:
+            with session(connection, account_id) as broker:
+                def opening_allowed() -> bool:
+                    return self._opening_allowed(scope)
+
+                execution = ManualDemoExecution(
+                    broker, account_id, self._journal, lambda: read_quote(scope.generation),
+                    environment=connection.environment, portfolio_preferences=scope.preferences,
+                    opening_authorized=opening_allowed, live_opening_armed=opening_allowed,
+                    scanner_authorized=lambda ticket: self._scanner_allowed(scope, ticket),
+                    mutation_authorized=lambda: (
+                        self._scope_current(scope)
+                        and scope.preferences.mode is not TradingMode.READ_ONLY
+                    ),
+                )
+                now = datetime.now(UTC)
+                action_status = ""
+                if worker.positions_action is not None:
+                    action, deal_id, new_level = worker.positions_action
+                    if self._scope_current(scope):
+                        try:
+                            ticket = (
+                                execution.prepare_stop(deal_id, new_level) if action == "stop"
+                                else execution.prepare_close(deal_id)
+                            )
+                            if self._scope_current(scope):
+                                execution.submit(ticket, openings_blocked=True)
+                        except ManualDemoError as exc:
+                            action_status = exc.code
+                workflow = TradingWorkflow(self._journal, connection.environment, account_id)
+                result = workflow.refresh(
+                    now=now, ideas=self._ideas(scope, now), execution=execution,
+                    preferences=scope.preferences, automatic_suspended=self.paused,
+                    reconcile=worker.refresh_ledger, submissions=worker.submissions,
+                )
+                if action_status:
+                    result = replace(result, status=action_status)
+                if not (
+                    worker.refresh_ledger or worker.submissions or result.status == "confirmed"
+                ):
+                    return result
+                try:
+                    ledger = read_workspace_ledger(
+                        broker, now=now, read_history=worker.refresh_history,
+                    )
+                except (IGAPIError, OSError):
+                    if not worker.refresh_history:
+                        return replace(result, status="ledger_unavailable")
+                    try:
+                        ledger = read_workspace_ledger(broker, now=now, read_history=False)
+                    except (IGAPIError, OSError):
+                        return replace(result, status="ledger_unavailable")
+                    result = replace(result, status="history_unavailable")
+                return replace(result, ledger=workflow.correlate_closures(ledger))
+        except (IGAPIError, OSError, RuntimeError, sqlite3.Error):
+            return WorkflowSnapshot(status="unavailable")
+
+
+def project_trading_ideas(
+    scanner: ScannerVM, header: AccountHeaderVM, sentiments: tuple[MarketSentiment, ...],
+    now: datetime,
+) -> tuple[TradingIdea, ...]:
+    ideas = []
+    for row in project_scanner_observations(
+        scanner, now_utc=now, rest_status=header.ig_rest_status,
+        stream_status=header.ig_stream_status, sentiments=sentiments,
+    ):
+        signal, context = row.signal, row.context
+        if row.state is not ScannerObservationState.CANDIDATE or signal is None:
+            continue
+        sentiment = context.assessment if context else None
+        hold_until = sentiment.hold_until_utc if sentiment else None
+        verified = context is not None and context.combined_direction.value == signal.side
+        if verified:
+            reason = context.news_reason
+        elif context is not None:
+            reason = context.news_reason
+        else:
+            reason = "NEWS_EVIDENCE_UNKNOWN"
+        ideas.append(TradingIdea(
+            signal.signal_id, signal.product_epic, row.name, signal.strategy_id, signal.side,
+            signal.generated_at_utc, signal.valid_until_utc, signal.entry_low, signal.entry_high,
+            signal.invalidation, signal.target, row.technical_score,
+            sentiment.score if sentiment else None,
+            ", ".join(sorted({proof.item.source for proof in sentiment.evidence}))
+            if sentiment else "",
+            "candidate" if verified else "waiting", reason,
+            hold_until if hold_until and now < hold_until < now + timedelta(days=1) else None,
+        ))
+    return tuple(ideas)

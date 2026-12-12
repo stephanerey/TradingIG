@@ -1,0 +1,149 @@
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from hashlib import sha256
+
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_EPIC,
+    DemoPosition,
+    IGClosedTrade,
+    IGClosedTrades,
+)
+from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.services.manual_demo_execution import (
+    QUOTE_LIFETIME,
+    DemoAction,
+    DemoQuote,
+    ManualDemoTicket,
+)
+from trading_ig_assistant.services.trading_workflow import (
+    TradingIdea,
+    WorkflowSnapshot,
+    WorkspaceLedger,
+    WorkspaceProposal,
+)
+from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.trading_workspace_presenter import render_workflow
+
+_NOW = datetime(2026, 12, 12, 16, tzinfo=UTC)
+
+
+class _WorkspaceViews:
+    def __init__(self) -> None:
+        self.opportunities = ()
+        self.ledger = ()
+        self.summary = ""
+
+    def set_opportunities(self, rows) -> None:
+        self.opportunities = rows
+
+    def set_ledger(self, rows, *, summary) -> None:
+        self.ledger = rows
+        self.summary = summary
+
+
+def _position(
+    direction: OrderDirection, *, deal_id: str | None = None, epic: str = PILOT_EPIC
+) -> DemoPosition:
+    return DemoPosition(
+        deal_id or direction.value, "simulated-reference", epic, direction, Decimal("0.5"), "EUR",
+        Decimal("100"), Decimal("95"), Decimal("115"), False, False, "INDICES", Decimal(1),
+        "TRADEABLE",
+    )
+
+
+def _idea() -> TradingIdea:
+    return TradingIdea(
+        "signal-id", PILOT_EPIC, "France 40", "momentum_breakout", "buy",
+        _NOW - timedelta(seconds=30), _NOW + timedelta(minutes=4), Decimal("99"), Decimal("101"),
+        Decimal("94"), Decimal("122"), Decimal("75"), 12, "Fed", "ready",
+        "NEWS_CONFIRMS_TECHNICAL",
+    )
+
+
+def test_ready_proposal_displays_ticket_risk_and_independent_ai():
+    page = _WorkspaceViews()
+    language = LanguageManager("fr_FR")
+    ticket = ManualDemoTicket(
+        "ticket-id", DemoAction.OPEN, "demo", PILOT_EPIC, OrderDirection.BUY, Decimal("0.5"),
+        _NOW - timedelta(seconds=10), estimated_loss=Decimal("3.9"), risk_percent=Decimal("0.10"),
+        estimated_target_gain=Decimal("11.5"),
+    )
+    ready = WorkspaceProposal("reference", _idea(), ticket)
+    held = WorkspaceProposal("hold", replace(
+        _idea(), state="waiting", reason="CALENDAR_HOLD", hold_until=_NOW + timedelta(minutes=10),
+    ))
+    render_workflow(
+        page, WorkflowSnapshot((ready, held)), language=language, now=_NOW,
+        followed_epics=(PILOT_EPIC,), ai_notes={PILOT_EPIC: "+9 · gpt-6-luna"},
+    )
+    row, wait = page.opportunities
+    assert row.followed and row.ready
+    assert (row.technical, row.news, row.ai) == ("75", "+12", "+9")
+    assert row.provenance == "Fed · gpt-6-luna"
+    assert (row.risk, row.risk_percent, row.gain) == (
+        Decimal("3.9"), Decimal("0.10"), Decimal("11.5")
+    )
+    assert not wait.ready and "17:10 CET" in wait.reason
+    render_workflow(
+        page, WorkflowSnapshot((ready,)), language=language, now=_NOW + timedelta(minutes=2),
+    )
+    assert not page.opportunities[0].ready
+    language.close()
+
+
+def test_pilot_open_pnl_uses_closing_side_only_and_marks_quote_age():
+    page = _WorkspaceViews()
+    language = LanguageManager("fr_FR")
+    positions = (
+        replace(_position(OrderDirection.BUY), deal_reference="known-proposal"),
+        _position(OrderDirection.SELL),
+        _position(OrderDirection.BUY, deal_id="other", epic="OTHER.EPIC"),
+    )
+    data = WorkflowSnapshot(
+        ledger=WorkspaceLedger(positions, (), None),
+        history=(WorkspaceProposal("known-proposal", replace(_idea(), state="sent")),),
+    )
+    quote = DemoQuote(Decimal("103"), Decimal("105"), _NOW, _NOW)
+    render_workflow(page, data, language=language, now=_NOW, quote=quote, can_manage=True)
+    buy, sell, other = (row for row in page.ledger if row.group == "open")
+    assert buy.pnl == Decimal("1.5") and buy.pnl_estimate and buy.can_manage
+    assert sell.pnl == Decimal("-2.5") and sell.pnl_estimate and sell.can_manage
+    assert other.pnl is None and not other.can_manage
+    assert "Proposition Scanner rattachée · known-proposal" in buy.detail
+    assert "Proposition Scanner rattachée" not in sell.detail
+    render_workflow(
+        page, data, language=language, quote=quote,
+        now=_NOW + QUOTE_LIFETIME + timedelta(seconds=1),
+    )
+    assert all(row.pnl is None for row in page.ledger)
+    language.close()
+
+
+def test_realized_totals_follow_broker_currency_and_skip_workflow_states():
+    page = _WorkspaceViews()
+    language = LanguageManager("fr_FR")
+    transactions = IGClosedTrades((
+        IGClosedTrade("first", _NOW, "France 40", "EUR", Decimal("-12.50"), None, None),
+        IGClosedTrade("second", _NOW, "US Tech 100", "USD", Decimal("5"), None, None),
+    ), truncated=True)
+    history = (
+        WorkspaceProposal("missed", replace(_idea(), state="missed", reason="expired")),
+        WorkspaceProposal("waiting", replace(_idea(), state="reconcile", reason="pending")),
+        WorkspaceProposal("sent", replace(_idea(), state="sent", reason="confirmed")),
+    )
+    data = WorkflowSnapshot(
+        history=history, ledger=WorkspaceLedger(
+            (), (), transactions, ((sha256(b"first").hexdigest(), "sent"),)
+        ), pending=True,
+    )
+    render_workflow(page, data, language=language, now=_NOW)
+    assert [row.group for row in page.ledger] == [
+        "closed", "closed", "missed", "reconcile", "reconcile"
+    ]
+    assert all(row.pnl is None for row in page.ledger if row.group != "closed")
+    assert "Proposition Scanner rattachée · sent" in page.ledger[0].detail
+    assert "Proposition Scanner rattachée" not in page.ledger[1].detail
+    assert "-12,50 EUR / +5,00 USD" in page.summary
+    assert "2 clôture(s)" in page.summary and "Historique partiel" in page.summary
+    language.close()

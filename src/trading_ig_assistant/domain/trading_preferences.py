@@ -1,0 +1,174 @@
+"""Persistable authorizations and exposure limits for the trading workspace."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from enum import StrEnum
+
+from trading_ig_assistant.domain.analysis import TECHNICAL_STRATEGY_IDS
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+
+_STRATEGIES = frozenset(strategy.value for strategy in TECHNICAL_STRATEGY_IDS)
+_ACCOUNT_KEY = re.compile(r"(?:demo|live):ig-account:[0-9a-f]{16}")
+_MONEY = re.compile(r"[0-9]+(?:[.,][0-9]{1,2})?")
+_SPIN_BOX_LIMIT = 2_147_483_647
+
+
+class TradingMode(StrEnum):
+    READ_ONLY = "read_only"
+    MANUAL = "manual"
+    AUTOMATIC = "automatic"
+
+
+class ExposureLimitKind(StrEnum):
+    POSITIONS = "positions"
+    AMOUNT = "amount"
+
+
+@dataclass(frozen=True)
+class AccountTradingPreferences:
+    mode: TradingMode = TradingMode.READ_ONLY
+    limit_kind: ExposureLimitKind = ExposureLimitKind.POSITIONS
+    max_positions: int = 1
+    max_amount: Decimal | None = None
+    approved_strategies: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, TradingMode) or not isinstance(
+            self.limit_kind, ExposureLimitKind
+        ):
+            raise ValueError("invalid trading preference")
+        if type(self.max_positions) is not int or not 1 <= self.max_positions <= _SPIN_BOX_LIMIT:
+            raise ValueError("position limit must be a positive integer")
+        if self.max_amount is not None and (
+            not isinstance(self.max_amount, Decimal)
+            or not self.max_amount.is_finite()
+            or self.max_amount <= 0
+            or self.max_amount.as_tuple().exponent < -2
+        ):
+            raise ValueError("amount limit must be positive and finite")
+        if self.limit_kind is ExposureLimitKind.AMOUNT and self.max_amount is None:
+            raise ValueError("nominal amount limit required")
+        if (
+            not isinstance(self.approved_strategies, tuple)
+            or any(
+                not isinstance(value, str) or value not in _STRATEGIES
+                for value in self.approved_strategies
+            )
+            or len(set(self.approved_strategies)) != len(self.approved_strategies)
+        ):
+            raise ValueError("unknown or duplicate automatic trading strategy")
+        if self.mode is TradingMode.AUTOMATIC and not self.approved_strategies:
+            raise ValueError("automatic trading requires an approved strategy")
+
+    def to_file_dict(self) -> dict[str, object]:
+        return {
+            "mode": self.mode.value,
+            "limit_kind": self.limit_kind.value,
+            "max_positions": self.max_positions,
+            "max_amount": format(self.max_amount, "f") if self.max_amount is not None else None,
+            "approved_strategies": list(self.approved_strategies),
+        }
+
+    @classmethod
+    def from_mapping(cls, data: object) -> AccountTradingPreferences:
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            amount = data.get("max_amount")
+            return cls(
+                mode=TradingMode(data.get("mode", TradingMode.READ_ONLY)),
+                limit_kind=ExposureLimitKind(data.get("limit_kind", ExposureLimitKind.POSITIONS)),
+                max_positions=data.get("max_positions", 1),
+                max_amount=parse_exposure_amount(amount) if amount is not None else None,
+                approved_strategies=tuple(data.get("approved_strategies", ())),
+            )
+        except (ValueError, TypeError):
+            return cls()
+
+
+@dataclass(frozen=True)
+class TradingPreferences:
+    accounts: tuple[tuple[str, AccountTradingPreferences], ...] = ()
+    public_watch: bool = True
+    tavily_enabled: bool = False
+    x_enabled: bool = False
+    ai_daily_limit: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.ai_daily_limit) is not int or not 0 <= self.ai_daily_limit <= _SPIN_BOX_LIMIT:
+            raise ValueError("OpenAI daily limit must be a nonnegative integer")
+        for enabled in (self.public_watch, self.tavily_enabled, self.x_enabled):
+            if type(enabled) is not bool:
+                raise ValueError("source permissions must be boolean")
+        for key, value in self.accounts:
+            if not isinstance(key, str) or _ACCOUNT_KEY.fullmatch(key) is None:
+                raise ValueError("trading preferences require an opaque account scope")
+            if not isinstance(value, AccountTradingPreferences):
+                raise ValueError("invalid scoped trading preferences")
+        if len({key for key, _value in self.accounts}) != len(self.accounts):
+            raise ValueError("duplicate account in trading preferences")
+
+    def account(self, environment: str, account_id: str | None) -> AccountTradingPreferences:
+        key = _account_key(environment, account_id)
+        return dict(self.accounts).get(key, AccountTradingPreferences())
+
+    def with_account(
+        self, environment: str, account_id: str, preferences: AccountTradingPreferences
+    ) -> TradingPreferences:
+        key = _account_key(environment, account_id)
+        if key is None:
+            raise ValueError("a confirmed account is required to save trading preferences")
+        accounts = dict(self.accounts)
+        accounts[key] = preferences
+        return replace(self, accounts=tuple(sorted(accounts.items())))
+
+    def to_file_dict(self) -> dict[str, object]:
+        return {
+            "accounts": {key: value.to_file_dict() for key, value in self.accounts},
+            "public_watch": self.public_watch,
+            "tavily_enabled": self.tavily_enabled,
+            "x_enabled": self.x_enabled,
+            "ai_daily_limit": self.ai_daily_limit,
+        }
+
+    @classmethod
+    def from_mapping(cls, data: object) -> TradingPreferences:
+        if not isinstance(data, dict):
+            return cls()
+        accounts = data.get("accounts")
+        daily_limit = data.get("ai_daily_limit")
+        return cls(
+            accounts=tuple(
+                sorted(
+                    (key, AccountTradingPreferences.from_mapping(value))
+                    for key, value in accounts.items()
+                    if isinstance(key, str) and _ACCOUNT_KEY.fullmatch(key)
+                )
+            ) if isinstance(accounts, dict) else (),
+            public_watch=data.get("public_watch") is not False,
+            tavily_enabled=data.get("tavily_enabled") is True,
+            x_enabled=data.get("x_enabled") is True,
+            ai_daily_limit=(
+                daily_limit
+                if type(daily_limit) is int and 0 <= daily_limit <= _SPIN_BOX_LIMIT
+                else 0
+            ),
+        )
+
+
+def parse_exposure_amount(value: object) -> Decimal:
+    if not isinstance(value, str) or _MONEY.fullmatch(value.strip()) is None:
+        raise ValueError("the amount requires at most two decimal places")
+    amount = Decimal(value.strip().replace(",", "."))
+    if amount <= 0:
+        raise ValueError("the amount must be positive")
+    return amount
+
+
+def _account_key(environment: str, account_id: str | None) -> str | None:
+    if environment not in ("demo", "live") or not account_id or not account_id.strip():
+        return None
+    return f"{environment}:{opaque_ig_account_ref(account_id)}"

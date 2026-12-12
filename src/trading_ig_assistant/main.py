@@ -182,12 +182,12 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument(
         "--enable-live-manual",
         action="store_true",
-        help="Allow manually confirmed orders on the scoped IG LIVE CFD pilot in GUI V2.",
+        help="Compatibility option for GUI V2. Per-account order permissions are set in Settings.",
     )
     gui.add_argument(
         "--enable-x-watch",
         action="store_true",
-        help="Enable bounded direct X monitoring in GUI V2 with an authorized bearer token.",
+        help="Require a valid X token at launch. X collection is enabled in GUI V2 Settings.",
     )
     gui.set_defaults(func=launch_gui)
 

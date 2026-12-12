@@ -179,6 +179,25 @@ class DemoOrderHistory:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class IGClosedTrade:
+    reference: str = field(repr=False)
+    closed_at_utc: datetime
+    name: str
+    currency: str
+    realized_pnl: Decimal
+    entry: Decimal | None
+    exit: Decimal | None
+    opened_at_utc: datetime | None = None
+    signed_size: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class IGClosedTrades:
+    rows: tuple[IGClosedTrade, ...]
+    truncated: bool
+
+
 class IGManualDemoAdapter:
     """Use the already active IG DEMO session for a single attested account."""
 
@@ -353,6 +372,56 @@ class IGManualDemoAdapter:
                 raise DemoProtocolError("IG order history contains an out-of-period row.")
             activities.append(_parse_activity(row, occurred, include_trade_fields=True))
         return DemoOrderHistory(tuple(activities), truncated=continuation is not None)
+
+    def closed_trades(self, *, starts_at_utc: datetime, ends_at_utc: datetime) -> IGClosedTrades:
+        """Read one bounded, currency-qualified page of realized broker records."""
+        _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(days=30))
+        query = urlencode({
+            "type": "ALL_DEAL",
+            "from": starts_at_utc.replace(tzinfo=None).isoformat(),
+            "to": ends_at_utc.replace(tzinfo=None).isoformat(),
+            "pageSize": _TRANSACTION_PAGE_SIZE,
+            "pageNumber": 1,
+        })
+        body = self._request("GET", f"/history/transactions?{query}", version="2")
+        rows = _objects(body.get("transactions"))
+        meta = _object(body.get("metadata"))
+        page = _object(meta.get("pageData"))
+        total_pages = _integer(page.get("totalPages"))
+        if (
+            _integer(meta.get("size")) != len(rows)
+            or _integer(page.get("pageNumber")) != 1
+            or _integer(page.get("pageSize")) != _TRANSACTION_PAGE_SIZE
+            or len(rows) > _TRANSACTION_PAGE_SIZE
+            or (total_pages == 0 and rows)
+        ):
+            raise DemoProtocolError("IG transaction history metadata is inconsistent.")
+        trades = []
+        seen: set[str] = set()
+        for row in rows:
+            transaction_type = _string(row.get("transactionType"))
+            cash_transaction = _boolean(row.get("cashTransaction"))
+            if transaction_type not in ("DEAL", "ORDRE") or cash_transaction:
+                continue
+            localized = transaction_type == "ORDRE"
+            if row.get("currency") != ("E" if localized else PILOT_CURRENCY):
+                raise DemoProtocolError("The EUR workspace cannot consolidate this transaction.")
+            closed = _utc_datetime(row.get("dateUtc"))
+            reference = _identifier(row.get("reference"), _IDENTIFIER)
+            if reference in seen or not starts_at_utc <= closed <= ends_at_utc:
+                raise DemoProtocolError("IG returned duplicate or out-of-period trade references.")
+            seen.add(reference)
+            opened_at = row.get("openDateUtc")
+            opened = _utc_datetime(opened_at) if opened_at is not None else None
+            if opened is not None and opened > closed:
+                raise DemoProtocolError("IG transaction opening time follows its closing time.")
+            trades.append(IGClosedTrade(
+                reference, closed, _string(row.get("instrumentName")), PILOT_CURRENCY,
+                _money_eur(row.get("profitAndLoss"), localized=localized),
+                _optional_positive(row.get("openLevel")), _optional_positive(row.get("closeLevel")),
+                opened, _closed_trade_size(row.get("size")),
+            ))
+        return IGClosedTrades(tuple(trades), truncated=total_pages > 1)
 
     def open_position(
         self,
@@ -1057,3 +1126,15 @@ def _money_eur(value: Any, *, localized: bool = False) -> Decimal:
     if match is None:
         raise DemoProtocolError("IG P/L has an unsupported EUR money format.")
     return _decimal(match["sign"] + match["value"].replace(",", ""))
+
+
+def _closed_trade_size(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    raw = _string(value)
+    if not raw.startswith(("+", "-")):
+        raise DemoProtocolError("IG transaction size does not attest its direction.")
+    size = _decimal(raw)
+    if not size:
+        raise DemoProtocolError("IG returned a zero transaction size.")
+    return size

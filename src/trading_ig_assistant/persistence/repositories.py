@@ -1330,6 +1330,50 @@ class JournalEventRepository:
             ).fetchall()
         return tuple(_event_from_row(row) for row in rows)
 
+    def latest_account_events(
+        self, account_ref: str, event_type: str, *, limit: int,
+    ) -> tuple[JournalEvent, ...]:
+        if limit <= 0:
+            return ()
+        with self._store.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT event.* FROM journal_events AS event
+                JOIN (
+                    SELECT MAX(sequence) AS latest FROM journal_events
+                    WHERE account_ref = ? AND event_type = ?
+                    GROUP BY correlation_id
+                ) AS scope ON event.sequence = scope.latest
+                ORDER BY event.sequence DESC LIMIT ?
+                """,
+                (account_ref, event_type, limit),
+            ).fetchall()
+        return tuple(_event_from_row(row) for row in rows)
+
+    def event(self, account_ref: str, event_id: str) -> JournalEvent | None:
+        with self._store.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM journal_events WHERE account_ref = ? AND event_id = ?",
+                (account_ref, event_id),
+            ).fetchone()
+        return _event_from_row(row) if row is not None else None
+
+    def has_confirmed_demo_scanner_open(self) -> bool:
+        with self._store.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM journal_events AS started
+                JOIN journal_events AS result
+                  ON result.event_id = started.correlation_id || ':terminal'
+                  AND result.account_ref = started.account_ref
+                WHERE started.event_type = 'ig_demo_started'
+                  AND json_extract(started.payload_json, '$.origin') = 'scanner_workspace'
+                  AND result.event_type = 'ig_demo_confirmed'
+                LIMIT 1
+                """
+            ).fetchone()
+        return row is not None
+
     def recent_events_for_instrument(
         self,
         *,

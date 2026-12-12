@@ -143,6 +143,7 @@ class ScannerPage(QtWidgets.QWidget):
         self.tabs.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
         self._market_panels: list[_ScannerMarketPanel] = []
         catalogue = QtWidgets.QWidget()
+        self.catalogue_tab = catalogue
         catalogue_layout = QtWidgets.QVBoxLayout(catalogue)
         controls = QtWidgets.QHBoxLayout()
         self.query = QtWidgets.QLineEdit()

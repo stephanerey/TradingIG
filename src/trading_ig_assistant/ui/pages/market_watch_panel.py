@@ -29,6 +29,7 @@ class MarketWatchController(Protocol):
 class MarketWatchPanel(QtWidgets.QWidget):
     def __init__(self, language: LanguageManager, controller: MarketWatchController) -> None:
         super().__init__()
+        self._background_only = False
         self._language = language
         self._controller = controller
         self._snapshot: MarketWatchSnapshot | None = None
@@ -99,6 +100,13 @@ class MarketWatchPanel(QtWidgets.QWidget):
         controller.publish_current()
 
     @QtCore.pyqtSlot(object)
+    def set_background_only(self) -> None:
+        self._background_only = True
+        for widget in (
+            self.run_button, self.refresh_button, self.auto_start_checkbox, self.discovery_checkbox,
+        ):
+            widget.hide()
+
     def set_snapshot(self, snapshot: MarketWatchSnapshot) -> None:
         self._snapshot = snapshot
         self._render()
@@ -144,7 +152,7 @@ class MarketWatchPanel(QtWidgets.QWidget):
         running = bool(snapshot and snapshot.running)
         self.run_button.setText(text("watch.pause" if running else "watch.start"))
         self.run_button.setEnabled(not busy or running)
-        self.refresh_button.setVisible(not running)
+        self.refresh_button.setVisible(not running and not self._background_only)
         self.refresh_button.setEnabled(not busy and not running)
         with QtCore.QSignalBlocker(self.auto_start_checkbox):
             self.auto_start_checkbox.setChecked(bool(snapshot and snapshot.auto_start_public))

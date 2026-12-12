@@ -38,6 +38,11 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
+from trading_ig_assistant.services.market_news_analysis import MarketNewsAnalysisRequest
+from trading_ig_assistant.services.market_news_automation import (
+    AutomaticMarketNewsBudget,
+    AutoNewsReservation,
+)
 from trading_ig_assistant.services.market_news_relevance import (
     market_news_relevance_rank,
     official_policy_markets,
@@ -68,6 +73,14 @@ _CALENDAR_SOURCE = {
     CanonicalUnderlyingId.FRANCE_40: "eurostat-release-calendar",
     CanonicalUnderlyingId.GERMANY_40: "eurostat-release-calendar",
 }
+
+
+def _paid_source_enabled(
+    source: WatchSource, enabled: bool, allowed: frozenset[str] | None
+) -> bool:
+    return not source.uses_credits or (
+        enabled and (allowed is None or source.source_id in allowed)
+    )
 
 
 @dataclass(frozen=True)
@@ -174,16 +187,24 @@ class MarketWatchService:
             self._last_attempts = last_attempts
             self._loaded = True
 
-    def due(self, *, discovery_enabled: bool) -> bool:
+    def due(
+        self, *, discovery_enabled: bool, allowed_paid_sources: frozenset[str] | None = None
+    ) -> bool:
         with self._lock:
             if not self._loaded:
                 return True
-            return bool(self._due_sources(self._now(), discovery_enabled))
+            return bool(self._due_sources(self._now(), discovery_enabled, allowed_paid_sources))
 
-    def collect(self, *, discovery_enabled: bool, cancelled: Callable[[], bool]) -> None:
+    def collect(
+        self,
+        *,
+        discovery_enabled: bool,
+        cancelled: Callable[[], bool],
+        allowed_paid_sources: frozenset[str] | None = None,
+    ) -> None:
         self.load()
         with self._lock:
-            sources = self._due_sources(self._now(), discovery_enabled)
+            sources = self._due_sources(self._now(), discovery_enabled, allowed_paid_sources)
         for source in sources:
             if cancelled():
                 break
@@ -194,13 +215,24 @@ class MarketWatchService:
             self._record(source, result, self._now())
 
     def snapshot(
-        self, *, running: bool, busy: bool, discovery_enabled: bool, error: str | None = None
+        self,
+        *,
+        running: bool,
+        busy: bool,
+        discovery_enabled: bool,
+        allowed_paid_sources: frozenset[str] | None = None,
+        error: str | None = None,
     ) -> MarketWatchSnapshot:
         now = self._now()
         with self._lock:
             history = tuple(event for stream in self._history.values() for event in stream)
             sources = tuple(
-                self._source_state(source, now, discovery_enabled) for source in self._sources
+                self._source_state(
+                    source,
+                    now,
+                    _paid_source_enabled(source, discovery_enabled, allowed_paid_sources),
+                )
+                for source in self._sources
             )
             coverage = dict(self._last_attempts)
         calendar, news = _recent_items(history, now)
@@ -227,6 +259,19 @@ class MarketWatchService:
             history = tuple(event for stream in self._history.values() for event in stream)
         _, items = _recent_items(history, as_of_utc, for_scoring=True)
         return tuple(items)
+
+    def reserve_automatic_news(
+        self,
+        request: MarketNewsAnalysisRequest,
+        *,
+        max_requests_per_day: int,
+        now_utc: datetime,
+    ) -> AutoNewsReservation:
+        return AutomaticMarketNewsBudget(self._journal).reserve(
+            request,
+            max_requests_per_day=max_requests_per_day,
+            now_utc=now_utc,
+        )
 
     def prepare_replay_history(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime
@@ -282,11 +327,16 @@ class MarketWatchService:
             calendar_sources,
         )
 
-    def _due_sources(self, now: datetime, discovery_enabled: bool) -> tuple[WatchSource, ...]:
+    def _due_sources(
+        self,
+        now: datetime,
+        discovery_enabled: bool,
+        allowed_paid_sources: frozenset[str] | None,
+    ) -> tuple[WatchSource, ...]:
         return tuple(
             source
             for source in self._sources
-            if (not source.uses_credits or discovery_enabled)
+            if _paid_source_enabled(source, discovery_enabled, allowed_paid_sources)
             and (
                 (last := self._last_attempts.get(source.source_id)) is None
                 or last.timestamp_utc + timedelta(seconds=source.interval_seconds) <= now

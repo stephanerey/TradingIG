@@ -96,7 +96,7 @@ class PositionsPage(QtWidgets.QWidget):
         self.retranslate_ui()
 
     def _add_manual_demo_panel(self, controller: ManualDemoController) -> ManualDemoPanel:
-        panel = ManualDemoPanel(self._language)
+        panel = ManualDemoPanel(self._language, workspace_managed=controller.workspace_managed)
         self.tabs.addTab(panel, "")
         panel.open_prepare_requested.connect(controller.prepare_open)
         panel.stop_prepare_requested.connect(controller.prepare_stop)
@@ -104,6 +104,7 @@ class PositionsPage(QtWidgets.QWidget):
         panel.confirmation_requested.connect(controller.confirm)
         panel.confirmation_cancelled.connect(controller.cancel_confirmation)
         panel.refresh_requested.connect(controller.refresh)
+        panel.initial_read_requested.connect(controller.refresh_if_unchecked)
         panel.reconcile_requested.connect(controller.reconcile)
         panel.openings_blocked_changed.connect(controller.set_openings_blocked)
         controller.context_changed.connect(panel.set_context)
@@ -117,8 +118,18 @@ class PositionsPage(QtWidgets.QWidget):
         controller.status_changed.connect(panel.set_status_key)
         controller.submission_status_changed.connect(self._set_submission_status)
         controller.confirmation_ready.connect(self._show_manual_demo_ticket)
+        if controller.workspace_managed:
+            controller.context_changed.connect(
+                lambda scope: self._set_workspace_manual_tabs(panel, bool(scope))
+            )
         controller.publish_current()
         return panel
+
+    def _set_workspace_manual_tabs(self, market_panel: ManualDemoPanel, enabled: bool) -> None:
+        manual_tabs = (self.open_panel, self.working_orders_panel, self.order_history_panel)
+        for panel in (*manual_tabs, market_panel):
+            if panel is not None:
+                self.tabs.setTabVisible(self.tabs.indexOf(panel), enabled)
 
     def _set_manual_environment(self, environment: IGEnvironment) -> None:
         if self._manual_environment is not environment:

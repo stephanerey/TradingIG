@@ -15,6 +15,7 @@ from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
+from trading_ig_assistant.domain.trading_preferences import TradingPreferences
 
 
 class IGEnvironment(StrEnum):
@@ -391,6 +392,7 @@ class AppConfig:
     )
     read_only: bool = True
     enable_live_trading: bool = False
+    trading_preferences: TradingPreferences = field(default_factory=TradingPreferences)
 
     def __post_init__(self) -> None:
         if isinstance(self.environment, str):
@@ -462,6 +464,7 @@ class AppConfig:
                 for provider_id, settings in sorted(self.api_providers.items())
             },
             "market_intelligence": self.market_intelligence.to_file_dict(),
+            "trading_preferences": self.trading_preferences.to_file_dict(),
             "read_only": self.read_only,
             "enable_live_trading": False,
         }
@@ -545,6 +548,7 @@ class AppConfig:
             scanner_profiles=scanner_profiles,
             api_providers=api_providers,
             market_intelligence=market_intelligence,
+            trading_preferences=TradingPreferences.from_mapping(data.get("trading_preferences")),
             read_only=read_only,
             enable_live_trading=enable_live_trading,
         )
