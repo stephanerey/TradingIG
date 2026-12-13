@@ -82,8 +82,7 @@ def build_scanner_preview(
     closed_candle_count = len(series.candles) - excluded_trailing_candles
     excluded_pre_gap_candles = closed_candle_count - len(indicator_input.candles)
     profile = strategy_profile or default_scanner_strategy_profile()
-    registry = _preview_registry(profile)
-    signals = registry.evaluate(indicator_input)
+    signals = evaluate_technical_strategies(indicator_input, profile)
     indicators = _profile_indicators(indicator_input, profile)
     return ScannerPreview(
         instrument_id=indicator_input.instrument_id,
@@ -105,6 +104,12 @@ def build_scanner_preview(
         ),
         indicators=indicators,
     )
+
+
+def evaluate_technical_strategies(
+    indicator_input: IndicatorInput, profile: ScannerStrategyProfile,
+) -> tuple[StrategySignal, ...]:
+    return _preview_registry(profile).evaluate(indicator_input)
 
 
 def chart_series_to_closed_indicator_input(series: ChartCandleSeries) -> IndicatorInput:

@@ -1007,7 +1007,11 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
     )
     candle_store = SQLiteStore(default_paper_database_path())
     candle_store.initialize()
-    trading_controller = TradingWorkspaceController(runtime, JournalEventRepository(candle_store))
+    trading_controller = TradingWorkspaceController(
+        runtime, JournalEventRepository(candle_store),
+        candle_repository=MarketCandleRepository(candle_store),
+        profile_catalog=config.scanner_profiles,
+    )
     manual_demo_controller = ManualDemoController(
         runtime, JournalEventRepository(candle_store),
         workspace_preferences=lambda environment, account_id: config.trading_preferences.account(

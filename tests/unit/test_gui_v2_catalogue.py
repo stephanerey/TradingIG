@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
 
+from trading_ig_assistant.adapters.ig_rest import IGHTTPError, IGMarketResponseError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
 from trading_ig_assistant.app.projections.common import Availability
@@ -87,6 +88,23 @@ def _wait_details(controller: CatalogueSearchController) -> None:
     assert controller.details_busy is False
 
 
+def _wait_followed(controller: CatalogueSearchController) -> None:
+    for _ in range(100):
+        if controller._followed_job is None:
+            break
+        QtTest.QTest.qWait(20)
+    assert controller._followed_job is None
+
+
+def _closed_market_details(epic: str) -> MarketDetails:
+    return MarketDetails(epic, f"Contrat {epic}", {
+        "instrument": {"epic": epic, "name": f"Contrat {epic}", "type": "INDICES"},
+        "snapshot": {
+            "marketStatus": "CLOSED", "bid": 8110, "offer": 8112, "percentageChange": 0.4,
+        },
+    })
+
+
 def test_catalogue_search_is_explicit_bounded_and_published() -> None:
     app = _application()
     adapter = FakeSearchAdapter()
@@ -130,12 +148,7 @@ def test_connected_dashboard_restores_exact_followed_products_without_a_catalogu
 
         def get_markets_details(self, epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
             self.requests.append(epics)
-            return tuple(MarketDetails(epic, f"Contrat {epic}", {
-                "instrument": {"epic": epic, "name": f"Contrat {epic}", "type": "INDICES"},
-                "snapshot": {
-                    "marketStatus": "CLOSED", "bid": 8110, "offer": 8112, "percentageChange": 0.4,
-                },
-            }) for epic in epics)
+            return tuple(_closed_market_details(epic) for epic in epics)
 
     app = _application()
     adapter = FollowedAdapter()
@@ -143,10 +156,7 @@ def test_connected_dashboard_restores_exact_followed_products_without_a_catalogu
     controller = CatalogueSearchController(runtime)
     epics = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP")
     controller.load_followed_details(epics)
-    for _ in range(100):
-        if controller._followed_job is None:
-            break
-        QtTest.QTest.qWait(20)
+    _wait_followed(controller)
     app.processEvents()
     assert adapter.requests == [(*epics, *initial_ig_reference_epics())]
     snapshot = runtime.read_catalogue()
@@ -160,6 +170,137 @@ def test_connected_dashboard_restores_exact_followed_products_without_a_catalogu
     controller.load_followed_details(epics)
     assert len(adapter.requests) == 1
     assert controller.close_followed_details()
+
+
+def test_automatic_catalogue_recovers_only_exact_epics_when_batch_is_partial() -> None:
+    france, nasdaq, crude = "IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP"
+    wrong_crude = "CC.D.CL.OTHER.IP"
+
+    class PartialAdapter(FakeSearchAdapter):
+        def get_markets_details(self, epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            return tuple(
+                _closed_market_details(epic) for epic in epics if epic not in (nasdaq, crude)
+            )
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            return _closed_market_details(wrong_crude if epic == crude else epic)
+
+        def search_markets(self, query: str) -> list[MarketSummary]:
+            self.queries.append(query)
+            return [MarketSummary(
+                epic, name, "COMMODITIES", market_status="TRADEABLE",
+                raw={"bid": 70.0, "offer": 70.2},
+            ) for epic, name in ((wrong_crude, "Autre contrat"), (crude, "Pétrole US"))]
+
+    app = _application()
+    adapter = PartialAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details((france, nasdaq, crude))
+    _wait_followed(controller)
+    app.processEvents()
+
+    rows = {row.epic: row for row in runtime.read_catalogue().rows}
+    assert adapter.details_calls == [nasdaq, crude]
+    assert adapter.queries == ["US Crude"]
+    assert set(rows) == {france, nasdaq, crude, *initial_ig_reference_epics()}
+    assert rows[nasdaq].provenance.source == "ig-rest-market-details"
+    assert rows[crude].provenance.source == "ig-rest-search-markets"
+    assert rows[crude].provenance.availability is Availability.STALE
+    assert str(rows[crude].bid) == "70.0"
+    assert rows[crude].status_provenance is None and rows[crude].demo_barrier is None
+    assert runtime.read_manual_demo_quote(runtime.generation_id) is None
+
+
+@pytest.mark.parametrize("batch_error", [
+    IGHTTPError(400, {"errorCode": "invalid.input"}, "fixture"),
+    IGHTTPError(400, {"errorCode": "error.public-api.too-many-epics"}, "fixture"),
+    IGHTTPError(404, {"errorCode": "error.public-api.epic-not-found"}, "fixture"),
+    IGHTTPError(403, {"errorCode": "endpoint.unavailable.for.api-key"}, "fixture"),
+    IGMarketResponseError("fixture"),
+])
+def test_automatic_catalogue_recovers_other_rows_after_market_endpoint_error(
+    batch_error: Exception,
+) -> None:
+    missing, nasdaq = "IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP"
+
+    class UnavailableBatchAdapter(FakeSearchAdapter):
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            raise batch_error
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            if epic == missing:
+                raise IGHTTPError(404, {"errorCode": "error.public-api.epic-not-found"}, "fixture")
+            return _closed_market_details(epic)
+
+    app = _application()
+    adapter = UnavailableBatchAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details((missing, nasdaq))
+    _wait_followed(controller)
+    app.processEvents()
+
+    assert adapter.details_calls == [missing, nasdaq, *initial_ig_reference_epics()]
+    assert adapter.queries == ["France 40"]
+    assert {row.epic for row in runtime.read_catalogue().rows} == {
+        nasdaq, *initial_ig_reference_epics(),
+    }
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (401, "error.security.client-token-invalid"),
+    (403, "error.public-api.exceeded-account-allowance"),
+    (429, "error.public-api.exceeded-api-key-allowance"),
+])
+def test_automatic_catalogue_stops_requests_on_authentication_or_quota_error(
+    status: int, code: str,
+) -> None:
+    class BlockedAdapter(FakeSearchAdapter):
+        batch_calls = 0
+
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            self.batch_calls += 1
+            raise IGHTTPError(status, {"errorCode": code}, "fixture")
+
+    app = _application()
+    adapter = BlockedAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details(tuple(f"TEST.MARKET.{number:02d}" for number in range(60)))
+    _wait_followed(controller)
+    app.processEvents()
+
+    assert adapter.batch_calls == 1
+    assert adapter.details_calls == adapter.queries == []
+    assert runtime.read_catalogue().rows == ()
+
+
+def test_automatic_catalogue_keeps_batch_rows_when_fallback_hits_quota() -> None:
+    france, nasdaq, crude = "IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP"
+
+    class QuotaAdapter(FakeSearchAdapter):
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            return (_closed_market_details(france),)
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            code = "error.public-api.exceeded-account-allowance"
+            raise IGHTTPError(403, {"errorCode": code}, "fixture")
+
+    app = _application()
+    adapter = QuotaAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details((france, nasdaq, crude))
+    _wait_followed(controller)
+    app.processEvents()
+
+    assert adapter.details_calls == [nasdaq]
+    assert adapter.queries == []
+    assert [row.epic for row in runtime.read_catalogue().rows] == [france]
 
 
 def test_selected_product_details_enrich_metadata_without_replacing_live_quote() -> None:

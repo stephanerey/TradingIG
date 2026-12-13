@@ -107,6 +107,7 @@ class PageRouter(QtCore.QObject):
         self._ig_market_data_status = ("disconnected", "disconnected")
         self._scanner_generation: int | None = None
         self._market_sentiments: tuple[MarketSentiment, ...] = ()
+        self._market_watch_snapshot: MarketWatchSnapshot | None = None
         self._paper_preview_exposures: tuple[ExposureState, ...] = ()
         self._stream_state = "disconnected"
         self._stream_subscribed = 0
@@ -219,9 +220,15 @@ class PageRouter(QtCore.QObject):
             elif key == "diagnostics":
                 diagnostics = DiagnosticsPage(
                     self._language, archive_navigation=self._strategy_lab_controller is not None,
+                    background_watch=(
+                        self._trading_workspace is not None
+                        and self._market_watch_controller is not None
+                    ),
                 )
                 diagnostics.archive_requested.connect(self._open_archive_in_strategy_lab)
                 diagnostics.set_health(self._health_snapshot)
+                if self._market_watch_snapshot is not None:
+                    diagnostics.set_public_watch(self._market_watch_snapshot)
                 diagnostics.set_data_quality(self._data_quality_snapshot)
                 diagnostics.set_research(self._research_snapshot)
                 page = diagnostics
@@ -430,6 +437,10 @@ class PageRouter(QtCore.QObject):
     def set_market_watch_snapshot(self, snapshot: object) -> None:
         if not isinstance(snapshot, MarketWatchSnapshot):
             return
+        self._market_watch_snapshot = snapshot
+        diagnostics = self._pages.get("diagnostics")
+        if isinstance(diagnostics, DiagnosticsPage):
+            diagnostics.set_public_watch(snapshot)
         self._market_sentiments = (
             () if snapshot.error else tuple(
                 item for item in snapshot.sentiments if item.horizon == SentimentHorizon.INTRADAY

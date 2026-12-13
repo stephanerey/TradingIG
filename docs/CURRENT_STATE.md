@@ -1,5 +1,18 @@
 # CURRENT_STATE.md — TradingIG
 
+## Notes et cours de référence hors séance — 2026-12-13
+
+- Le Tableau de bord présente un **cours de référence daté** si le
+  cours exact du contrat suivi manque. En l’absence de note journalisée,
+  il recalcule la note technique à partir du dernier bloc M1 continu
+  et qualifié du compte actif. La note et le cours proviennent du
+  Scanner et de ses archives en lecture seule pour cet affichage.
+- Le catalogue complète une réponse groupée partielle avec des
+  lectures IG bornées. Les Diagnostics affichent la couverture
+  réelle de la veille publique. Une note d’actualité reste disponible
+  lorsqu’elle repose sur des preuves qualifiées pour le marché.
+  [Vérification](codex/tasks/2026-12-13_notes-debut-session/verification.md)
+
 ## Données affichées hors séance — 2026-12-13
 
 - À la connexion, la GUI V2 relit les fiches IG des valeurs suivies et

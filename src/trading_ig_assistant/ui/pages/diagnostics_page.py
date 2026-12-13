@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from PyQt5 import QtCore, QtWidgets
 
-from trading_ig_assistant.app.projections.health import HealthServiceVM
+from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.projections.health import HealthServiceVM, public_watch_receptions
 from trading_ig_assistant.app.projections.research_diagnostics import (
     MarketSeriesHealthVM,
     ResearchExperimentVM,
 )
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 from trading_ig_assistant.utils.money import format_money
@@ -26,10 +28,15 @@ _QUALITY_REASONS = {
 class DiagnosticsPage(QtWidgets.QWidget):
     archive_requested = QtCore.pyqtSignal(object)
 
-    def __init__(self, language: LanguageManager, *, archive_navigation: bool = False) -> None:
+    def __init__(
+        self, language: LanguageManager, *, archive_navigation: bool = False,
+        background_watch: bool = False,
+    ) -> None:
         super().__init__()
         self._language = language
         self._archive_navigation = archive_navigation
+        self._background_watch = background_watch
+        self._public_watch: MarketWatchSnapshot | None = None
         self._health: tuple[HealthServiceVM, ...] = ()
         self._series_health: tuple[MarketSeriesHealthVM, ...] = ()
         self._research: tuple[ResearchExperimentVM, ...] = ()
@@ -47,7 +54,9 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.health_table = QtWidgets.QTableWidget(0, 5)
         self.health_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.health_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.health_table.horizontalHeader().setStretchLastSection(True)
+        health_header = self.health_table.horizontalHeader()
+        health_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        health_header.setStretchLastSection(True)
         health_layout.addWidget(self.health_table)
         self.tabs.addTab(health_panel, "")
         quality_panel = QtWidgets.QWidget()
@@ -93,6 +102,10 @@ class DiagnosticsPage(QtWidgets.QWidget):
 
     def set_health(self, snapshots: tuple[HealthServiceVM, ...]) -> None:
         self._health = snapshots
+        self._refresh()
+
+    def set_public_watch(self, snapshot: MarketWatchSnapshot | None) -> None:
+        self._public_watch = snapshot
         self._refresh()
 
     def set_data_quality(self, snapshots: tuple[MarketSeriesHealthVM, ...]) -> None:
@@ -149,9 +162,8 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self._refresh_research()
 
     def _refresh(self) -> None:
-        self.health_table.setRowCount(len(self._health))
-        for row_index, snapshot in enumerate(self._health):
-            values = (
+        rows = [
+            (
                 self._service_name(snapshot.service_id),
                 self._language.text(f"diagnostics.status.{snapshot.status.value}"),
                 self._summary(snapshot.summary),
@@ -162,8 +174,37 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 ),
                 ", ".join(snapshot.reason_codes) or "N/A",
             )
+            for snapshot in self._health
+            if not (self._background_watch and snapshot.service_id == "official-news")
+        ]
+        if self._background_watch:
+            rows.append(self._watch_health_row())
+        self.health_table.setRowCount(len(rows))
+        for row_index, values in enumerate(rows):
             for column, value in enumerate(values):
                 self.health_table.setItem(row_index, column, QtWidgets.QTableWidgetItem(value))
+
+    def _watch_health_row(self) -> tuple[str, str, str, str, str]:
+        watch = self._public_watch
+        received, total = public_watch_receptions(watch, datetime.now(UTC)) if watch else ((), 0)
+        if watch is None:
+            status, state = Availability.WARMING_UP, "waiting"
+        elif watch.error:
+            status, state = Availability.UNAVAILABLE, "error"
+        elif not watch.running:
+            status, state = Availability.STALE if received else Availability.UNAVAILABLE, "paused"
+        elif received:
+            status, state = Availability.READY, "collecting"
+        elif watch.busy or all(source.last_attempt_at_utc is None for source in watch.sources):
+            status, state = Availability.WARMING_UP, "waiting"
+        else:
+            status, state = Availability.UNAVAILABLE, "unavailable"
+        text = self._language.text
+        return (
+            text("diagnostics.public_watch"), text(f"diagnostics.status.{status.value}"),
+            text(f"diagnostics.public_watch.{state}"), _utc_text(max(received, default=None)),
+            text("diagnostics.public_watch.coverage").format(available=len(received), total=total),
+        )
 
     def _refresh_data_quality(self) -> None:
         degraded = sum(item.status.value != "ready" for item in self._series_health)

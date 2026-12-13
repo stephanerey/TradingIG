@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from PyQt5 import QtCore, QtWidgets
@@ -13,8 +14,11 @@ from trading_ig_assistant.app.config import AppConfig
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 from trading_ig_assistant.app.projections.common import Availability
-from trading_ig_assistant.app.projections.scanner import ScannerVM
-from trading_ig_assistant.app.projections.trading_market_brief import project_trading_market_brief
+from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import (
+    TradingMarketNote,
+    project_trading_market_brief,
+)
 from trading_ig_assistant.app.qt_market_watch_controller import (
     AutomaticMarketNewsResult,
     MarketWatchController,
@@ -46,6 +50,8 @@ from trading_ig_assistant.utils.money import format_money
 from trading_ig_assistant.utils.redaction import mask_identifier
 
 _PARIS = ZoneInfo("Europe/Paris")
+_REFERENCE_EPICS = dict(INITIAL_IG_REFERENCE_EPICS)
+_REFERENCE_PRICE_MAX_AGE = timedelta(days=7)
 _HORIZON_LABELS = {
     SentimentHorizon.INTRADAY: "6 h",
     SentimentHorizon.DAY: "24 h",
@@ -228,7 +234,14 @@ class TradingWorkspaceBinding(QtCore.QObject):
             rest_status=header.ig_rest_status, stream_status=header.ig_stream_status,
         )
         notes = {note.market: note for note in brief.rows}
-        products = {product.epic: product for product in catalogue.rows}
+        products = {
+            product.epic: product for product in catalogue.rows
+            if catalogue.generation_id == header.generation_id
+        }
+        reference_rows = {
+            row.reference_epic: row for row in scanner.rows
+            if scanner.generation_id == header.generation_id
+        }
         rows = []
         for epic in self._followed:
             reference = self._display_references.get(epic)
@@ -258,6 +271,20 @@ class TradingWorkspaceBinding(QtCore.QObject):
                 details.append(self._text(
                     "Cotation du contrat indisponible.", "Contract quote unavailable.",
                 ))
+                if reference is not None:
+                    price = self._reference_price(
+                        reference, reference_rows.get(reference.reference_epic), note, now,
+                    )
+                    if price is not None:
+                        value, observed_at, source = price
+                        quote = self._text(
+                            f"Réf. {format_money(value)}", f"Ref. {format_money(value)}",
+                        )
+                        stamp = self._local_time(observed_at)
+                        details.append(self._text(
+                            f"Prix de référence {reference.reference_epic} · {source} · {stamp}.",
+                            f"Reference price {reference.reference_epic} · {source} · {stamp}.",
+                        ))
             relation = ""
             if reference is not None and note is not None:
                 if not reference.verified:
@@ -281,7 +308,15 @@ class TradingWorkspaceBinding(QtCore.QObject):
                         f"Dernière analyse du {self._local_time(note.technical_at_utc)}.",
                         f"Last analysis on {self._local_time(note.technical_at_utc)}.",
                     ))
-            news = "—"
+            elif note is not None and note.technical_basis == "archive_replay":
+                technical += self._text(" · recalcul M1", " · M1 replay")
+                if note.technical_at_utc is not None:
+                    stamp = self._local_time(note.technical_at_utc)
+                    details.append(self._text(
+                        f"Note recalculée sur des bougies M1 clôturées jusqu’au {stamp}.",
+                        f"Score recalculated from M1 candles closed through {stamp}.",
+                    ))
+            news = self._text("Non notée", "Unrated") if note is not None else "—"
             if note is not None and note.news_score is not None:
                 horizon = _HORIZON_LABELS.get(note.news_horizon, "")
                 news = f"{note.news_score:+d}/100 · {horizon}"
@@ -322,8 +357,11 @@ class TradingWorkspaceBinding(QtCore.QObject):
         tendency = self._text(*directions.get(brief.global_bias, directions["unknown"]))
         breadth = f"{brief.scored_indices}/{brief.total_indices} indices"
         if brief.global_score is not None:
-            if brief.global_basis == "technical_archive":
-                basis = self._text("archive technique", "technical archive")
+            if brief.global_basis in ("technical_archive", "technical_archive_replay"):
+                basis = (
+                    self._text("recalcul M1", "M1 replay") if brief.global_basis.endswith("_replay")
+                    else self._text("archive technique", "technical archive")
+                )
                 if brief.global_at_utc is not None:
                     basis += f" · {self._local_time(brief.global_at_utc)}"
             elif brief.global_basis == "technical":
@@ -360,6 +398,34 @@ class TradingWorkspaceBinding(QtCore.QObject):
         self.workspace.set_market(
             tendency=tendency, upcoming=upcoming, coverage=coverage, followed=tuple(rows),
         )
+
+    def _reference_price(
+        self, reference: IGDisplayReference, row: ScannerMarketRowVM | None,
+        note: TradingMarketNote | None, now: datetime,
+    ) -> tuple[Decimal, datetime, str] | None:
+        price = None
+        if row is not None:
+            stamp = row.quote_provenance.observed_at_utc
+            if (
+                stamp is not None and timedelta(0) <= now - stamp <= _REFERENCE_PRICE_MAX_AGE
+                and row.bid is not None and row.bid.is_finite() and row.bid > 0
+                and row.quote_provenance.scope in (
+                    f"ig-chart:{reference.reference_epic}", f"ig-stream:{reference.reference_epic}",
+                )
+            ):
+                price = (
+                    row.bid, stamp, self._text("dernier bid IG observé", "last observed IG bid"),
+                )
+        if (
+            note is not None and _REFERENCE_EPICS.get(note.market) == reference.reference_epic
+            and note.archived_close is not None and note.archived_close_at_utc is not None
+            and (price is None or note.archived_close_at_utc > price[1])
+        ):
+            price = (
+                note.archived_close, note.archived_close_at_utc,
+                self._text("clôture M1 archivée (bid)", "archived M1 close (bid)"),
+            )
+        return price
 
     @staticmethod
     def _local_time(stamp: datetime) -> str:

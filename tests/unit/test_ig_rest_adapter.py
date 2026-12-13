@@ -1,3 +1,5 @@
+from io import BytesIO
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -5,9 +7,11 @@ import pytest
 from trading_ig_assistant.adapters.credentials import IGCredentials
 from trading_ig_assistant.adapters.ig_rest import (
     HttpResponse,
-    IGAPIError,
+    IGHTTPError,
+    IGMarketResponseError,
     IGRestAdapter,
     LiveTradingDisabledError,
+    UrllibHttpClient,
     build_historical_fallback_ladder,
     is_historical_allowance_error,
     load_prices_with_adaptive_fallback,
@@ -232,8 +236,24 @@ def test_market_details_batch_rejects_unattested_provider_identities(body) -> No
     http_client = BatchDetailsClient(body)
     adapter = IGRestAdapter(environment=IGEnvironment.DEMO, http_client=http_client)
     adapter.login(IGCredentials("demo-user", "fake-password", "fake-api-key"))
-    with pytest.raises(IGAPIError, match="IG market details"):
+    with pytest.raises(IGMarketResponseError, match="IG market details"):
         adapter.get_markets_details(_REQUESTED_EPICS)
+
+
+def test_market_http_error_exposes_broker_code_and_preserves_redaction(monkeypatch) -> None:
+    def reject_request(request, *, timeout):
+        body = BytesIO(b'{"errorCode":"invalid.input","debug":"fixture-secret"}')
+        raise HTTPError(request.full_url, 400, "Bad Request", {}, body)
+
+    monkeypatch.setattr("urllib.request.urlopen", reject_request)
+    with pytest.raises(IGHTTPError) as error:
+        UrllibHttpClient().request(
+            "GET", "https://example.invalid/markets", timeout=1,
+            headers={"X-IG-API-KEY": "fixture-secret"},
+        )
+    assert error.value.status_code == 400
+    assert error.value.error_code == "invalid.input"
+    assert "fixture-secret" not in str(error.value)
 
 
 def test_order_execution_methods_are_hard_blocked_in_p00() -> None:

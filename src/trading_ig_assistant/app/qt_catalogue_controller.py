@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from PyQt5 import QtCore
 
-from trading_ig_assistant.adapters.ig_rest import IGAPIError
+from trading_ig_assistant.adapters.ig_rest import IGAPIError, IGHTTPError, IGMarketResponseError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.barrier_demo import build_demo_barrier_observation
 from trading_ig_assistant.app.projections.catalogue import (
@@ -24,15 +25,30 @@ from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnecti
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import MarketDetails, MarketSummary
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
-from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
+from trading_ig_assistant.domain.market_navigation import (
+    initial_ig_reference_epics,
+    resolve_ig_display_reference,
+)
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryService,
     read_discovery_report,
 )
 
+LOGGER = logging.getLogger(__name__)
 _FOLLOWED_BATCH_LIMIT = 50
-_MISSING_EPIC_RETRY_LIMIT = 8
+_FOLLOWED_INDIVIDUAL_LIMIT = 8
 _DETAILS_SOURCE = "ig-rest-market-details"
+_FOLLOWED_SEARCH_TERMS = {
+    CanonicalUnderlyingId.US_TECH_100: "US Tech 100",
+    CanonicalUnderlyingId.FRANCE_40: "France 40",
+    CanonicalUnderlyingId.GERMANY_40: "Germany 40",
+    CanonicalUnderlyingId.SPOT_GOLD: "Spot Gold",
+    CanonicalUnderlyingId.US_CRUDE: "US Crude",
+}
+_MARKET_REQUEST_CODES = frozenset({
+    "error.public-api.epic-not-found", "invalid.input", "invalid.url",
+})
 
 
 class _CatalogueSearchWorker(QtCore.QObject):
@@ -137,32 +153,100 @@ class _FollowedDetailsJob(QtCore.QThread):
         generation: int, epics: tuple[str, ...],
     ) -> None:
         super().__init__(owner)
+        self._runtime = owner._runtime
         self.connection = connection
         self.generation = generation
         self.epics = epics
-        self.details: tuple[MarketDetails, ...] = ()
+        self.details: dict[str, MarketDetails] = {}
+        self.summaries: dict[str, MarketSummary] = {}
         self.received_at: datetime | None = None
+        self.blocked = False
 
     def run(self) -> None:
-        adapter = self.connection.adapter
+        if not self._may_continue():
+            return
         try:
-            self.details = adapter.get_markets_details(self.epics)
+            self._read_products()
+        finally:
+            self.received_at = datetime.now(UTC)
+            LOGGER.info(
+                "Automatic IG catalogue requested=%d details=%d summaries=%d blocked=%s",
+                len(self.epics), len(self.details), len(self.summaries), self.blocked,
+            )
+
+    def _may_continue(self) -> bool:
+        return (
+            not self.isInterruptionRequested()
+            and not self.blocked
+            and self._runtime.generation_id == self.generation
+            and self._runtime.active_ig_connection is self.connection
+        )
+
+    def _read_products(self) -> None:
+        adapter = self.connection.adapter
+        expected = set(self.epics)
+        try:
+            for details in adapter.get_markets_details(self.epics):
+                if details.epic in expected and _is_exact_market_details(details, details.epic):
+                    self.details[details.epic] = details
         except (IGAPIError, OSError, ValueError) as exc:
-            # A retired EPIC can make the complete request fail.
-            if isinstance(exc, IGAPIError) and "epic-not-found" in str(exc):
-                matched = []
-                for epic in self.epics[:_MISSING_EPIC_RETRY_LIMIT]:
-                    if self.isInterruptionRequested():
-                        return
-                    try:
-                        details = adapter.get_market_details(epic)
-                    except (IGAPIError, OSError, ValueError):
-                        continue
-                    instrument = details.raw.get("instrument")
-                    if isinstance(instrument, dict) and instrument.get("epic") == epic:
-                        matched.append(details)
-                self.details = tuple(matched)
-        self.received_at = datetime.now(UTC)
+            self._record_failure(exc, "batch", batch=True)
+
+        missing = tuple(epic for epic in self.epics if epic not in self.details)
+        for epic in missing[:_FOLLOWED_INDIVIDUAL_LIMIT]:
+            if not self._may_continue():
+                return
+            try:
+                details = adapter.get_market_details(epic)
+            except (IGAPIError, OSError, ValueError) as exc:
+                self._record_failure(exc, "details")
+                continue
+            if _is_exact_market_details(details, epic):
+                self.details[epic] = details
+
+        terms: dict[str, set[str]] = {}
+        for epic in missing:
+            if epic not in self.details and (reference := resolve_ig_display_reference(epic, ())):
+                terms.setdefault(_FOLLOWED_SEARCH_TERMS[reference.market], set()).add(epic)
+        for term, requested_epics in terms.items():
+            if not self._may_continue():
+                return
+            try:
+                for summary in adapter.search_markets(term):
+                    if summary.epic in requested_epics:
+                        self.summaries[summary.epic] = summary
+            except (IGAPIError, OSError, ValueError) as exc:
+                self._record_failure(exc, "search")
+
+    def _record_failure(self, exc: Exception, step: str, *, batch: bool = False) -> None:
+        self.blocked = not _may_fallback_catalogue_read(exc, batch=batch)
+        LOGGER.warning(
+            "Automatic IG catalogue step=%s error=%s status=%s blocked=%s",
+            step, type(exc).__name__, exc.status_code if isinstance(exc, IGHTTPError) else None,
+            self.blocked,
+        )
+
+
+def _is_exact_market_details(details: MarketDetails, epic: str) -> bool:
+    instrument = details.raw.get("instrument")
+    return (
+        details.epic == epic and isinstance(instrument, dict) and instrument.get("epic") == epic
+        and details.raw.get("epic") in (None, epic)
+    )
+
+
+def _may_fallback_catalogue_read(exc: Exception, *, batch: bool) -> bool:
+    if isinstance(exc, (IGMarketResponseError, ValueError)):
+        return True
+    if not isinstance(exc, IGHTTPError):
+        return False
+    if exc.status_code == 403:
+        return batch and exc.error_code == "endpoint.unavailable.for.api-key"
+    if batch and exc.status_code == 400 and exc.error_code == "error.public-api.too-many-epics":
+        return True
+    return exc.status_code in {404, 405, 422} or (
+        exc.status_code == 400 and exc.error_code in _MARKET_REQUEST_CODES
+    )
 
 
 class CatalogueSearchController(QtCore.QObject):
@@ -189,6 +273,7 @@ class CatalogueSearchController(QtCore.QObject):
         self._followed_generation = -1
         self._followed_epics: tuple[str, ...] = ()
         self._followed_requested: set[str] = set()
+        self._followed_blocked = False
         self._closing_followed = False
 
     def load_followed_details(self, epics: tuple[str, ...]) -> None:
@@ -212,6 +297,9 @@ class CatalogueSearchController(QtCore.QObject):
             self._followed_connection = connection
             self._followed_generation = generation
             self._followed_requested.clear()
+            self._followed_blocked = False
+        if self._followed_blocked:
+            return
         epics = tuple(dict.fromkeys((*self._followed_epics, *initial_ig_reference_epics())))
         scoped = tuple(epic for epic in epics if epic not in self._followed_requested)
         if not scoped:
@@ -230,11 +318,13 @@ class CatalogueSearchController(QtCore.QObject):
         if (
             not self._closing_followed and job.received_at is not None
             and self._runtime.active_ig_connection is job.connection
-            and self._runtime.generation_id == job.generation and job.details
+            and self._runtime.generation_id == job.generation
         ):
-            self._runtime.update_catalogue(
-                job.generation, lambda current: _merge_followed_details(current, job),
-            )
+            self._followed_blocked = job.blocked
+            if job.details or job.summaries:
+                self._runtime.update_catalogue(
+                    job.generation, lambda current: _merge_followed_details(current, job),
+                )
         job.deleteLater()
         if self._closing_followed:
             self.followed_details_idle.emit()
@@ -351,7 +441,7 @@ def _reported_status(details: MarketDetails) -> str | None:
 def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> CatalogueVM:
     assert job.received_at is not None
     service = ProductDiscoveryService(job.connection.adapter)
-    for details in job.details:
+    for details in job.details.values():
         previous = next((row for row in current.rows if row.epic == details.epic), None)
         market_status = _reported_status(details)
         product = service.classify_product(
@@ -375,7 +465,10 @@ def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> C
         )
         if previous is None:
             current = merge_catalogue_snapshots(current, replace(addition, rows=(indicative,)))
-        elif previous.provenance.source != "ig-lightstreamer":
+        elif (
+            previous.provenance.source != "ig-lightstreamer"
+            and indicative.bid is not None and indicative.offer is not None
+        ):
             current = replace(current, rows=tuple(
                 replace(
                     item, bid=indicative.bid, offer=indicative.offer,
@@ -396,4 +489,38 @@ def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> C
             demo_barrier=barrier if barrier is not None else existing_barrier,
             market_status=market_status, status_received_at_utc=job.received_at,
         ) or current
-    return current
+    if not job.summaries:
+        return current
+    summaries = build_catalogue_projection(
+        generation_id=job.generation, query="",
+        products=tuple(
+            service.classify_product(summary, None) for summary in job.summaries.values()
+        ),
+        generated_at_utc=job.received_at,
+    )
+    indicative_rows = tuple(
+        replace(
+            row, status_provenance=None, provenance=replace(
+                row.provenance, availability=Availability.STALE,
+                reason_codes=("SUMMARY_ONLY", "BROKER_SNAPSHOT", "NO_QUOTE_TIMESTAMP"),
+            ),
+        )
+        for row in summaries.rows
+    )
+    summary_by_epic = {row.epic: row for row in indicative_rows}
+    refreshed = []
+    for row in current.rows:
+        summary = summary_by_epic.get(row.epic)
+        if (
+            summary is not None and row.bid is None and row.offer is None
+            and row.provenance.source != "ig-lightstreamer"
+            and summary.bid is not None and summary.offer is not None
+        ):
+            row = replace(
+                row, bid=summary.bid, offer=summary.offer, net_change=summary.net_change,
+                percent_change=summary.percent_change, provenance=summary.provenance,
+            )
+        refreshed.append(row)
+    return merge_catalogue_snapshots(
+        replace(current, rows=tuple(refreshed)), replace(summaries, rows=indicative_rows),
+    )

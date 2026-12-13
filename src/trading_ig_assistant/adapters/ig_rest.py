@@ -49,6 +49,20 @@ class IGAPIError(RuntimeError):
     """Raised when IG returns an error or a malformed response."""
 
 
+class IGHTTPError(IGAPIError):
+    """An IG REST HTTP failure with its status and structured broker code."""
+
+    def __init__(self, status_code: int, payload: Any, detail: str) -> None:
+        super().__init__(f"IG REST request failed with HTTP {status_code}: {detail}")
+        self.status_code = status_code
+        code = payload.get("errorCode") if isinstance(payload, dict) else None
+        self.error_code = code if isinstance(code, str) else None
+
+
+class IGMarketResponseError(IGAPIError):
+    """The broker response does not match the requested market schema."""
+
+
 class LiveTradingDisabledError(RuntimeError):
     """Raised for any order-execution attempt in P00."""
 
@@ -184,7 +198,7 @@ class UrllibHttpClient:
             if manual_base is not None:
                 exc.close()
                 raise IGAPIError(f"IG manual REST request failed with HTTP {exc.code}.") from None
-            raw_body = exc.read().decode("utf-8")
+            raw_body = exc.read().decode("utf-8", errors="replace")
             try:
                 parsed_body = json.loads(raw_body) if raw_body else {}
             except json.JSONDecodeError:
@@ -197,9 +211,7 @@ class UrllibHttpClient:
                 exc.code,
                 detail,
             )
-            raise IGAPIError(
-                f"IG REST request failed with HTTP {exc.code}: {detail}"
-            ) from None
+            raise IGHTTPError(exc.code, parsed_body, detail) from None
         except urllib.error.URLError as exc:
             if manual_base is not None:
                 raise IGAPIError("IG manual REST request failed.") from None
@@ -404,8 +416,12 @@ class IGRestAdapter:
         LOGGER.debug("IG search markets start query=%r", query)
         encoded_query = urllib.parse.urlencode({"searchTerm": query})
         response = self._request("GET", f"/markets?{encoded_query}", version="1")
-        markets = response.body.get("markets", [])
-        parsed_markets = [_market_summary_from_mapping(item) for item in markets]
+        markets = response.body.get("markets", []) if isinstance(response.body, dict) else None
+        if not isinstance(markets, list):
+            raise IGMarketResponseError("IG market search returned an invalid list.")
+        parsed_markets = [
+            _market_summary_from_mapping(item) for item in markets if isinstance(item, dict)
+        ]
         LOGGER.debug("IG search markets success query=%r count=%s", query, len(parsed_markets))
         return parsed_markets
 
@@ -480,11 +496,14 @@ class IGRestAdapter:
         LOGGER.debug("IG market details start epic=%s", epic)
         encoded_epic = urllib.parse.quote(epic, safe="")
         response = self._request("GET", f"/markets/{encoded_epic}", version="3")
-        instrument = response.body.get("instrument", {})
+        body = response.body
+        instrument = body.get("instrument", {}) if isinstance(body, dict) else None
+        if not isinstance(instrument, dict):
+            raise IGMarketResponseError("IG market details returned an invalid instrument.")
         details = MarketDetails(
-            epic=str(instrument.get("epic") or response.body.get("epic") or epic),
+            epic=str(instrument.get("epic") or body.get("epic") or epic),
             instrument_name=str(instrument.get("name") or instrument.get("instrumentName") or ""),
-            raw=response.body,
+            raw=body,
         )
         LOGGER.debug("IG market details success epic=%s name=%r", epic, details.instrument_name)
         return details
@@ -504,7 +523,7 @@ class IGRestAdapter:
         response = self._request("GET", f"/markets?{query}", version="2")
         rows = response.body.get("marketDetails") if isinstance(response.body, dict) else None
         if not isinstance(rows, list) or len(rows) > len(expected):
-            raise IGAPIError("IG market details returned an invalid list.")
+            raise IGMarketResponseError("IG market details returned an invalid list.")
 
         by_epic: dict[str, MarketDetails] = {}
         for row in rows:
@@ -514,7 +533,7 @@ class IGRestAdapter:
                 not isinstance(epic, str) or epic not in expected or epic in by_epic
                 or row.get("epic") not in (None, epic)
             ):
-                raise IGAPIError(
+                raise IGMarketResponseError(
                     "IG market details returned a missing, unexpected or duplicate EPIC."
                 )
             name = instrument.get("name") or instrument.get("instrumentName")
@@ -674,9 +693,9 @@ class IGRestAdapter:
         if response.status_code >= 400:
             if manual_scope is not None:
                 raise IGAPIError(f"IG manual REST request failed with HTTP {response.status_code}.")
-            raise IGAPIError(
-                f"IG REST request failed with HTTP {response.status_code}: "
-                f"{_safe_error_detail(response.body, headers, json_body)}"
+            raise IGHTTPError(
+                response.status_code, response.body,
+                _safe_error_detail(response.body, headers, json_body),
             )
         return response
 

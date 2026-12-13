@@ -24,8 +24,12 @@ from trading_ig_assistant.app.projections.trading_market_brief import (
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
-from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.repositories import (
+    JournalEventRepository,
+    MarketCandleRepository,
+)
 from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoError,
     ManualDemoExecution,
@@ -48,6 +52,8 @@ class WorkspaceScope:
 
 
 class _WorkspaceWorker(QtCore.QThread):
+    archive_loaded = QtCore.pyqtSignal(object, object)
+
     def __init__(
         self, owner: TradingWorkspaceController, scope: WorkspaceScope, *,
         positions_action: tuple[str, str, str] | None = None,
@@ -61,12 +67,11 @@ class _WorkspaceWorker(QtCore.QThread):
         self.submissions = submissions
         self.refresh_ledger = refresh_ledger
         self.refresh_history = refresh_history
-        self.archived_technical: tuple[ArchivedTechnicalNote, ...] | None = None
         self.result = WorkflowSnapshot(status="unavailable")
 
     def run(self) -> None:
         if self.refresh_history:
-            self.archived_technical = self.owner.read_technical_archive(self.scope)
+            self.archive_loaded.emit(self.scope, self.owner.read_technical_archive(self.scope))
         self.result = self.owner.run_operation(self)
 
 
@@ -75,10 +80,16 @@ class TradingWorkspaceController(QtCore.QObject):
     busy_changed = QtCore.pyqtSignal(bool)
     ready_to_close = QtCore.pyqtSignal()
 
-    def __init__(self, runtime: TradingRuntime, journal: JournalEventRepository) -> None:
+    def __init__(
+        self, runtime: TradingRuntime, journal: JournalEventRepository, *,
+        candle_repository: MarketCandleRepository | None = None,
+        profile_catalog: ScannerProfileCatalog | None = None,
+    ) -> None:
         super().__init__()
         self._runtime = runtime
         self._journal = journal
+        self._candle_repository = candle_repository
+        self._profile_catalog = profile_catalog
         self._scope: WorkspaceScope | None = None
         self._worker: _WorkspaceWorker | None = None
         self._header: AccountHeaderVM | None = None
@@ -145,6 +156,7 @@ class TradingWorkspaceController(QtCore.QObject):
             return load_archived_technical_notes(
                 self._journal, environment=scope.connection.environment,
                 account_id=scope.connection.current_account_id, now_utc=datetime.now(UTC),
+                candle_repository=self._candle_repository, profile_catalog=self._profile_catalog,
             )
         except (OSError, ValueError, sqlite3.Error):
             return ()
@@ -214,9 +226,17 @@ class TradingWorkspaceController(QtCore.QObject):
             refresh_ledger=refresh_ledger, refresh_history=refresh_history,
         )
         self._worker = worker
+        worker.archive_loaded.connect(self._receive_archive, type=QtCore.Qt.QueuedConnection)
         worker.finished.connect(self._finish, type=QtCore.Qt.QueuedConnection)
         self.busy_changed.emit(True)
         worker.start()
+
+    def _receive_archive(
+        self, scope: WorkspaceScope, notes: tuple[ArchivedTechnicalNote, ...],
+    ) -> None:
+        if self._scope_current(scope) and notes != self.archived_technical:
+            self.archived_technical = notes
+            self.changed.emit(self.snapshot)
 
     def _finish(self) -> None:
         worker = self._worker
@@ -224,8 +244,6 @@ class TradingWorkspaceController(QtCore.QObject):
         self._worker = None
         self.busy_changed.emit(False)
         if worker.scope is self._scope:
-            if worker.archived_technical is not None:
-                self.archived_technical = worker.archived_technical
             new = worker.result
             if not worker.refresh_ledger and not worker.submissions:
                 new = replace(new, ledger=self.snapshot.ledger)

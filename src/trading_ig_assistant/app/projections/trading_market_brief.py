@@ -9,14 +9,22 @@ from decimal import Decimal, InvalidOperation
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.projections.health import public_watch_receptions
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationRow,
     ScannerObservationState,
     project_scanner_observations,
 )
-from trading_ig_assistant.domain.analysis import DataState, ScannerRecommendation, SignalSide
+from trading_ig_assistant.domain.analysis import (
+    AnalysisCandle,
+    DataState,
+    IndicatorInput,
+    ScannerRecommendation,
+    SignalSide,
+)
 from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.domain.market_data import Candle, ChartPriceBasis, opaque_ig_account_ref
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_sentiment import (
     MarketSentiment,
@@ -25,7 +33,21 @@ from trading_ig_assistant.domain.market_sentiment import (
 )
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
+from trading_ig_assistant.persistence.repositories import (
+    JournalEventRepository,
+    MarketCandleRepository,
+    MarketCandleScope,
+)
+from trading_ig_assistant.services.scanner_component_service import ScannerComponentService
+from trading_ig_assistant.services.scanner_preview_service import (
+    evaluate_technical_strategies,
+    required_closed_candles,
+)
+from trading_ig_assistant.services.scanner_profile_resolver import (
+    resolve_scanner_profiles_from_catalog,
+)
+from trading_ig_assistant.services.setup_scoring_service import build_consensus
 from trading_ig_assistant.services.technical_research_journal import technical_research_account_ref
 
 _EQUITY_INDICES = {
@@ -43,6 +65,8 @@ _LABELS = {
 _REFERENCES = dict(INITIAL_IG_REFERENCE_EPICS)
 _ARCHIVE_MAX_AGE = timedelta(days=7)
 _MAX_ARCHIVE_BREADTH_SPAN = timedelta(hours=24)
+_ARCHIVE_CANDLE_STEP = timedelta(minutes=1)
+_ARCHIVE_BASE_LOOKBACK_MINUTES = 720
 _BROKER_SNAPSHOT_MAX_AGE = timedelta(hours=12)
 _BROKER_SNAPSHOT_MAX_SPAN = timedelta(minutes=10)
 _STRATEGY_EVENT = "technical_analysis_evaluated"
@@ -55,13 +79,15 @@ _RECOMMENDATION_RANK = {
 
 @dataclass(frozen=True)
 class ArchivedTechnicalNote:
-    """A closed-candle score already observed in a previous Scanner evaluation."""
+    """A previous Scanner score or a reconstruction over original M1 receipts."""
 
     market: CanonicalUnderlyingId
     reference_epic: str
     score: Decimal
     evaluated_at_utc: datetime
     directional_score: int | None
+    origin: str = "journal"
+    closing_price: Decimal | None = None
 
     def available_for_display(self, now_utc: datetime) -> bool:
         return (
@@ -70,6 +96,11 @@ class ArchivedTechnicalNote:
             and _is_utc(now_utc)
             and timedelta(0) <= now_utc - self.evaluated_at_utc <= _ARCHIVE_MAX_AGE
             and self.score.is_finite() and 0 <= self.score <= 100
+            and self.origin in {"journal", "reconstructed"}
+            and (
+                self.closing_price is None
+                or (self.closing_price.is_finite() and self.closing_price > 0)
+            )
             and (
                 self.directional_score is None
                 or self.directional_score in {round(self.score), -round(self.score), 0}
@@ -104,6 +135,8 @@ class TradingMarketNote:
     required_candles: int = 0
     news_horizon: SentimentHorizon | None = None
     background: SentimentEvidence | None = None
+    archived_close: Decimal | None = None
+    archived_close_at_utc: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -194,11 +227,15 @@ def project_trading_market_brief(
                 global_at = min(assessment.as_of_utc for assessment, _ in qualified)
                 break
     if len(indices) < 2:
-        archived_indices = _comparable_archived_indices(archives)
-        if len(archived_indices) >= 2:
-            indices = tuple(score for _, score in archived_indices)
-            basis = "technical_archive"
-            global_at = min(stamp for stamp, _ in archived_indices)
+        for origin, archived_basis in (
+            ("journal", "technical_archive"), ("reconstructed", "technical_archive_replay"),
+        ):
+            archived_indices = _comparable_archived_indices(archives, origin=origin)
+            if len(archived_indices) >= 2:
+                indices = tuple(score for _, score in archived_indices)
+                basis = archived_basis
+                global_at = min(stamp for stamp, _ in archived_indices)
+                break
     global_score, bias = _global_bias(indices)
     broker_changes: tuple[BrokerReferenceChange, ...] = ()
     if global_score is None:
@@ -214,21 +251,11 @@ def project_trading_market_brief(
         key=lambda event: event.scheduled_at_utc,
         default=None,
     )
-    watched = tuple(
-        source for source in (watch.sources if watch is not None else ())
-        if source.kind in {"official", "calendar"}
-    )
-    available = tuple(
-        source.last_success_at_utc for source in watched
-        if source.status in {"available", "partial"}
-        and source.last_success_at_utc is not None
-        and timedelta(0) <= now_utc - source.last_success_at_utc
-        <= timedelta(seconds=source.interval_seconds * 2)
-    )
+    available, total = public_watch_receptions(watch, now_utc) if watch is not None else ((), 0)
     return TradingMarketBrief(
         status=_watch_status(watch),
         available_sources=len(available),
-        total_sources=len(watched),
+        total_sources=total,
         last_received_at_utc=max(available, default=None),
         global_score=global_score,
         global_bias=bias,
@@ -266,6 +293,10 @@ def _market_note(
     live_score = technical.technical_score if technical and show_live_technical else None
     live = live_score is not None and live_score.is_finite() and 0 <= live_score <= 100
     news_assessment, score = news if news is not None else (None, None)
+    archive_basis = (
+        "archive_replay" if archive and archive.origin == "reconstructed"
+        else "archive" if archive else "unknown"
+    )
     return TradingMarketNote(
         market=market,
         name=technical.name if technical else _LABELS[market],
@@ -283,12 +314,16 @@ def _market_note(
             if evidence.contribution is not None
         )) if news_assessment else (),
         next_event=_upcoming(assessment, now) if assessment else None,
-        technical_basis="live" if live else "archive" if archive else "unknown",
+        technical_basis="live" if live else archive_basis,
         technical_status=technical.state.value if technical else "unavailable",
         observed_candles=technical.observed_candles if technical else 0,
         required_candles=technical.required_candles if technical else 0,
         news_horizon=news_assessment.horizon if news_assessment else None,
         background=_verified_background(assessment, now),
+        archived_close=archive.closing_price if archive else None,
+        archived_close_at_utc=(
+            archive.evaluated_at_utc if archive and archive.closing_price is not None else None
+        ),
     )
 
 
@@ -298,6 +333,8 @@ def load_archived_technical_notes(
     environment: IGEnvironment,
     account_id: str | None,
     now_utc: datetime,
+    candle_repository: MarketCandleRepository | None = None,
+    profile_catalog: ScannerProfileCatalog | None = None,
 ) -> tuple[ArchivedTechnicalNote, ...]:
     """Read recent, exact-scope M1 evidence without writing or reinscribing a signal."""
     if not _is_utc(now_utc):
@@ -316,6 +353,14 @@ def load_archived_technical_notes(
             is not None
         )
         if not eligible:
+            if candle_repository is not None:
+                reconstructed = _reconstruct_technical_note(
+                    candle_repository, profile_catalog or ScannerProfileCatalog(),
+                    market=market, epic=epic, environment=environment, account_id=account_id,
+                    now=now_utc,
+                )
+                if reconstructed is not None:
+                    notes.append(reconstructed)
             continue
         latest = max(value.stamp for value in eligible)
         choices = tuple(value for value in eligible if value.stamp == latest)
@@ -329,6 +374,96 @@ def load_archived_technical_notes(
         )
         notes.append(ArchivedTechnicalNote(market, epic, chosen.score, latest, direction))
     return tuple(notes)
+
+
+def _reconstruct_technical_note(
+    repository: MarketCandleRepository,
+    catalog: ScannerProfileCatalog,
+    *,
+    market: CanonicalUnderlyingId,
+    epic: str,
+    environment: IGEnvironment,
+    account_id: str,
+    now: datetime,
+) -> ArchivedTechnicalNote | None:
+    profiles = tuple(item.profile for item in resolve_scanner_profiles_from_catalog(
+        catalog, canonical_underlying_id=market, account_id=account_id,
+    ))
+    required = max(required_closed_candles(profile) for profile in profiles)
+    scope = MarketCandleScope(
+        environment.value, opaque_ig_account_ref(account_id), epic, ChartPriceBasis.BID,
+    )
+    window = _latest_archive_window(repository, scope, now=now, required=required)
+    if not window:
+        return None
+    indicator_input = IndicatorInput(
+        instrument_id=epic, timeframe="M1", source="ig-stream:closed-m1-archive",
+        price_basis=scope.price_basis.value,
+        candles=tuple(
+            AnalysisCandle(candle.timestamp, candle.open, candle.high, candle.low, candle.close,
+                           candle.volume, closed=True)
+            for candle in window
+        ),
+    )
+    signals = tuple(
+        signal for profile in profiles
+        for signal in evaluate_technical_strategies(indicator_input, profile)
+    )
+    if any(signal.data_state is not DataState.READY for signal in signals):
+        return None
+    component = ScannerComponentService().technical(build_consensus(signals))
+    if component.score is None:
+        return None
+    side = next((signal.side for signal in signals if signal.side is not SignalSide.FLAT), None)
+    direction = (
+        None if component.veto else round(component.score) if side is SignalSide.BUY
+        else -round(component.score) if side is SignalSide.SELL else 0
+    )
+    close = window[-1]
+    return ArchivedTechnicalNote(
+        market, epic, component.score, close.timestamp + _ARCHIVE_CANDLE_STEP, direction,
+        origin="reconstructed", closing_price=close.close,
+    )
+
+
+def _latest_archive_window(
+    repository: MarketCandleRepository, scope: MarketCandleScope, *, now: datetime, required: int,
+) -> list[Candle]:
+    recent = repository.load_latest(scope, limit=1)
+    if not recent:
+        return []
+    search_minutes = min(
+        _ARCHIVE_MAX_AGE // _ARCHIVE_CANDLE_STEP,
+        max(_ARCHIVE_BASE_LOOKBACK_MINUTES, required * 2),
+    )
+    end = min(now.replace(second=0, microsecond=0), recent[-1].timestamp + _ARCHIVE_CANDLE_STEP)
+    start = max(
+        now - _ARCHIVE_MAX_AGE - _ARCHIVE_CANDLE_STEP,
+        end - timedelta(minutes=search_minutes),
+    )
+    if end - start < required * _ARCHIVE_CANDLE_STEP:
+        return []
+    latest: list[Candle] = []
+    current: list[Candle] = []
+    previous_receipt: datetime | None = None
+    for batch in repository.iter_first_stream_receipts(
+        scope, starts_at_utc=start, ends_at_utc=end, max_candles=search_minutes,
+    ):
+        for receipt in batch:
+            candle = receipt.candle
+            heard = receipt.received_at_utc
+            if not _is_utc(heard) or not candle.timestamp + _ARCHIVE_CANDLE_STEP <= heard <= now:
+                continue
+            if current and (
+                candle.timestamp - current[-1].timestamp != _ARCHIVE_CANDLE_STEP
+                or (previous_receipt is not None and heard <= previous_receipt)
+            ):
+                current = []
+            current.append(candle)
+            previous_receipt = heard
+            if len(current) >= required:
+                latest = current
+    return latest
 
 
 @dataclass(frozen=True)
@@ -425,12 +560,13 @@ def _journal_timestamp(value: object) -> datetime | None:
 
 
 def _comparable_archived_indices(
-    archives: dict[CanonicalUnderlyingId, ArchivedTechnicalNote],
+    archives: dict[CanonicalUnderlyingId, ArchivedTechnicalNote], *, origin: str,
 ) -> tuple[tuple[datetime, int], ...]:
     indices = tuple(
         (note.evaluated_at_utc, note.directional_score)
         for market, note in archives.items()
-        if market in _EQUITY_INDICES and note.directional_score is not None
+        if market in _EQUITY_INDICES and note.origin == origin
+        and note.directional_score is not None
     )
     newest = max((stamp for stamp, _ in indices), default=None)
     if newest is None:

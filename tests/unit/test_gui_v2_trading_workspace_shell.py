@@ -17,12 +17,14 @@ from trading_ig_assistant.app.config import (
     save_config,
 )
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
+from trading_ig_assistant.app.projections.health import HealthServiceVM
 from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchSourceState
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
@@ -172,10 +174,20 @@ def test_off_session_followed_contract_displays_dated_reference_analysis(compact
     shell, _runtime, trading = compact_shell
     workspace = shell.stack.currentWidget()
     assert isinstance(workspace, TradingWorkspace)
-    trading.archived_technical = (ArchivedTechnicalNote(
-        CanonicalUnderlyingId.FRANCE_40, PILOT_EPIC, Decimal(75),
-        datetime.now(UTC) - timedelta(days=1), 75,
-    ),)
+    closed_at = datetime.now(UTC) - timedelta(days=1)
+    trading.archived_technical = (
+        ArchivedTechnicalNote(
+            CanonicalUnderlyingId.FRANCE_40, PILOT_EPIC, Decimal(75), closed_at, 75,
+        ),
+        ArchivedTechnicalNote(
+            CanonicalUnderlyingId.US_TECH_100, "IX.D.NASDAQ.IFD.IP", Decimal(72), closed_at, 72,
+            origin="reconstructed", closing_price=Decimal("26327.9"),
+        ),
+        ArchivedTechnicalNote(
+            CanonicalUnderlyingId.US_CRUDE, "CC.D.CL.UEF.IP", Decimal(61), closed_at, -61,
+            origin="reconstructed", closing_price=Decimal("7642.1"),
+        ),
+    )
     shell._trading_binding.set_followed((
         "IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP",
     ))
@@ -188,7 +200,33 @@ def test_off_session_followed_contract_displays_dated_reference_analysis(compact
     assert "75.00/100" in model.index(0, 2).data()
     assert "archive" in model.index(0, 2).data()
     assert "Référence indicative" in model.index(0, 4).data()
+    assert model.index(1, 1).data() == "Réf. 26327.90"
+    assert model.index(1, 2).data() == "72.00/100 · recalcul M1"
+    assert model.index(2, 1).data() == "Réf. 7642.10"
     assert workspace.opportunities_table.model().rowCount() == 0
+
+
+def test_diagnostics_uses_the_same_public_watch_as_the_dashboard(compact_shell):
+    shell, _runtime, _trading = compact_shell
+    now = datetime.now(UTC)
+    shell.router.set_health_snapshot((HealthServiceVM(
+        0, "official-news", Availability.UNAVAILABLE, "not collected",
+    ),))
+    shell.router.set_market_watch_snapshot(MarketWatchSnapshot(
+        True, False, False, (),
+        (
+            WatchSourceState("public", "Official", "official", 180, "available",
+                             last_success_at_utc=now),
+            WatchSourceState("calendar", "Calendar", "calendar", 180, "unavailable"),
+            WatchSourceState("paid", "Paid", "tavily", 180, "disabled"),
+        ),
+    ))
+    shell.router.open_page("diagnostics")
+    table = shell.stack.currentWidget().health_table
+    assert table.rowCount() == 1
+    assert table.item(0, 0).text() == "Veille mondiale"
+    assert table.item(0, 2).text() == "Collecte publique active"
+    assert table.item(0, 4).text() == "1/2 sources publiques à jour"
 
 
 def test_real_v2_bootstrap_constructs_compact_workspace_offline(tmp_path, monkeypatch):

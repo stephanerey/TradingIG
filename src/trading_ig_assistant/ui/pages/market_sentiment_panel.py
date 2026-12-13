@@ -375,7 +375,10 @@ class MarketSentimentPanel(QtWidgets.QWidget):
                 metric.set_value(text("sentiment.level.unknown"), reason)
                 return
             score = format(archived.score, "f").replace(".", separator)
-            label = text("sentiment.technical.archived").format(
+            label = text(
+                "sentiment.technical.reconstructed" if archived.origin == "reconstructed"
+                else "sentiment.technical.archived"
+            ).format(
                 stamp=_stamp(archived.evaluated_at_utc),
             )
             metric.set_value(

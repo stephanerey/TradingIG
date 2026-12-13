@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-13_notes-debut-session"
+status: verified
+objective: "Restaurer les données utiles sur les autres valeurs suivies hors séance."
+scope:
+  allowed: ["catalogue et repli", "lecture archives M1", "projection", "diagnostics", "tests fictifs"]
+  excluded: ["ordre authentifié", "clés", "écriture des archives utilisateur", "reconnexion autonome"]
+requirements: ["SR Method 4.1", "portée exacte", "provenance des cours et des notes"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1458 tests", "Qt Windows à 125 %", "lecture SQLite", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Relancer la GUI V2, reconnecter DEMO et vérifier les fiches IG sur le tableau de bord."
+stop_reason: null

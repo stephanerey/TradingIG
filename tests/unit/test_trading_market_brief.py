@@ -16,6 +16,12 @@ from trading_ig_assistant.domain.analysis import DataState, SignalSide
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
+from trading_ig_assistant.domain.market_data import (
+    Candle,
+    CandleSource,
+    ChartPriceBasis,
+    opaque_ig_account_ref,
+)
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_sentiment import (
     MarketSentiment,
@@ -29,7 +35,11 @@ from trading_ig_assistant.domain.market_watch import (
     WatchSourceState,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.repositories import (
+    JournalEventRepository,
+    MarketCandleRepository,
+    MarketCandleScope,
+)
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.technical_research_journal import technical_research_account_ref
 
@@ -37,6 +47,7 @@ _NOW = datetime(2026, 12, 12, 10, tzinfo=UTC)
 _FRANCE = CanonicalUnderlyingId.FRANCE_40
 _GERMANY = CanonicalUnderlyingId.GERMANY_40
 _GOLD = CanonicalUnderlyingId.SPOT_GOLD
+_OIL = CanonicalUnderlyingId.US_CRUDE
 _US_TECH = CanonicalUnderlyingId.US_TECH_100
 _REFERENCE = dict(INITIAL_IG_REFERENCE_EPICS)
 _ACCOUNT = "fixture-dashboard"
@@ -231,6 +242,98 @@ def test_archive_rejects_disagreement_and_nonqualifying_scores(tmp_path: Path):
     )
     assert france.directional_score is None
     assert france.score == Decimal("75")
+
+
+def _append_archive_candles(
+    repository: MarketCandleRepository,
+    market: CanonicalUnderlyingId,
+    closes_at: datetime,
+    price: Decimal,
+    *,
+    size: int = 30,
+    environment: str = "demo",
+    account_id: str = _ACCOUNT,
+    basis: ChartPriceBasis = ChartPriceBasis.BID,
+    source: CandleSource = CandleSource.STREAM,
+    quality: str = "closed",
+    receipt_after: timedelta = timedelta(minutes=1, seconds=2),
+) -> None:
+    scope = MarketCandleScope(
+        environment, opaque_ig_account_ref(account_id), _REFERENCE[market], basis,
+    )
+    for offset in range(size, 0, -1):
+        stamp = closes_at - timedelta(minutes=offset)
+        candle = Candle(stamp, price, price + 1, price - 1, price, Decimal(10))
+        repository.append_closed(
+            scope, candle, source=source, quality=quality, ingested_at_utc=stamp + receipt_after,
+        )
+
+
+def test_missing_market_notes_recover_latest_continuous_bid_archive_without_mixing_origins(
+    tmp_path: Path,
+):
+    store = SQLiteStore(tmp_path / "replay.sqlite")
+    store.initialize()
+    journal, repository = JournalEventRepository(store), MarketCandleRepository(store)
+    friday = _NOW - timedelta(days=1, hours=3)
+    journal.append_many((_archived_event(_FRANCE, "buy", "75", friday),))
+    _append_archive_candles(repository, _FRANCE, friday, Decimal("8250"))
+    _append_archive_candles(repository, _GERMANY, friday, Decimal("23810"))
+    _append_archive_candles(repository, _US_TECH, friday, Decimal("25200"))
+    _append_archive_candles(repository, _OIL, friday, Decimal("64.75"))
+    _append_archive_candles(repository, _US_TECH, friday, Decimal("1"), size=1)
+    _append_archive_candles(repository, _US_TECH, friday + timedelta(hours=1), Decimal("26000"),
+                            size=1)
+
+    notes = load_archived_technical_notes(
+        journal, environment=IGEnvironment.DEMO, account_id=_ACCOUNT, now_utc=_NOW,
+        candle_repository=repository,
+    )
+    brief = project_trading_market_brief(
+        None, empty_scanner_projection(1, _NOW), now_utc=_NOW, archived_technical=notes,
+        followed_markets=(_FRANCE, _GERMANY, _US_TECH, _OIL), stream_status="unavailable",
+    )
+    assert (brief.global_basis, brief.global_score, brief.scored_indices, brief.global_at_utc) == (
+        "technical_archive_replay", 0, 2, friday,
+    )
+    france, germany, us_tech, oil = brief.rows
+    assert (france.technical_basis, france.technical_score, france.archived_close) == (
+        "archive", Decimal(75), None,
+    )
+    assert [row.archived_close for row in (germany, us_tech, oil)] == [
+        Decimal("23810"), Decimal("25200"), Decimal("64.75"),
+    ]
+    for row in (germany, us_tech, oil):
+        assert row.technical_basis == "archive_replay"
+        assert row.technical_score == 50
+        assert row.technical_at_utc == row.archived_close_at_utc == friday
+        assert row.technical_status == "feed_unavailable"
+    assert len(journal.list_events()) == 1
+
+
+def test_archive_reconstruction_respects_exact_scope_gaps_and_receipt_time(tmp_path: Path):
+    store = SQLiteStore(tmp_path / "replay-restricted.sqlite")
+    store.initialize()
+    journal, repository = JournalEventRepository(store), MarketCandleRepository(store)
+    friday, price = _NOW - timedelta(days=1), Decimal(300)
+    _append_archive_candles(repository, _FRANCE, friday, price, environment="live")
+    _append_archive_candles(repository, _FRANCE, friday, price, account_id="another")
+    _append_archive_candles(repository, _FRANCE, friday, price, basis=ChartPriceBasis.ASK)
+    _append_archive_candles(repository, _US_TECH, friday, price, size=20)
+    _append_archive_candles(repository, _US_TECH, friday + timedelta(minutes=21), price, size=20)
+    _append_archive_candles(repository, _OIL, friday, price, source=CandleSource.REST)
+    _append_archive_candles(repository, _GOLD, friday, price, quality="partial")
+    _append_archive_candles(
+        repository, _GERMANY, friday, price, receipt_after=timedelta(days=3),
+    )
+    _append_archive_candles(
+        repository, _GERMANY, friday + timedelta(hours=1), price, receipt_after=timedelta(0),
+    )
+
+    assert not load_archived_technical_notes(
+        journal, environment=IGEnvironment.DEMO, account_id=_ACCOUNT, now_utc=_NOW,
+        candle_repository=repository,
+    )
 
 
 def test_news_day_or_week_basis_keeps_its_horizon_and_background_is_separate():
