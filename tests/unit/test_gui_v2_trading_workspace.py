@@ -1,9 +1,11 @@
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import (
     FollowedMarketRow,
@@ -11,6 +13,7 @@ from trading_ig_assistant.ui.pages.trading_workspace import (
     OpportunityRow,
     TradingWorkspace,
 )
+from trading_ig_assistant.ui.pages.trading_workspace_presenter import render_scanner_readiness
 
 
 @pytest.fixture
@@ -93,6 +96,42 @@ def test_auto_hides_order_selection_and_emits_pause_intent(workspace):
     assert page.opportunities_table.model().rowCount() == 1
     page.set_status(account="IG DEMO", mode="automatic", paused=True)
     assert page.pause_button.isHidden()
+
+
+def test_empty_opportunities_show_readiness_and_account_change_clears_it(workspace):
+    page, _language = workspace
+    page.set_status(account="IG DEMO", mode="read_only", scope="demo-1")
+    page.set_scanner_readiness((
+        "France 40 · Cotation de référence périmée · 0/24 bougies M1 clôturées",
+        "US Tech 100 · En attente d’une cotation de référence · 3/24 bougies M1 clôturées",
+    ))
+    body = page.findChild(QtWidgets.QLabel, "workspaceScannerReadiness")
+    assert body.isVisible() and "3/24 bougies M1 clôturées" in body.text()
+    assert page.opportunities_table.isHidden()
+    assert page._scanner_read_only.isVisible()
+
+    page.set_opportunities((_opportunity(),))
+    assert body.isHidden() or not body.isVisible()
+    assert page.opportunities_table.isVisible()
+
+    page.set_status(account="IG DEMO", mode="read_only", scope="demo-2")
+    assert not body.isVisible() and not body.text()
+
+
+def test_connected_empty_scanner_presenter_explains_missing_data(workspace):
+    page, language = workspace
+    now = datetime(2026, 12, 13, 0, 5, tzinfo=UTC)
+    runtime = TradingRuntime(now_provider=lambda: now)
+    header = replace(
+        runtime.read_account_header(), ig_rest_status="connected", ig_stream_status="live",
+    )
+    scanner, catalogue = runtime.read_scanner(), runtime.read_catalogue()
+    render_scanner_readiness(page, scanner, catalogue, header, language=language, now=now)
+    body = page.findChild(QtWidgets.QLabel, "workspaceScannerReadiness")
+    assert body.isVisible()
+    lines = body.text().splitlines()
+    assert len(lines) == len(scanner.rows)
+    assert all("cotation de référence" in line and "bougies M1 clôturées" in line for line in lines)
 
 
 def test_ledger_keeps_missed_candidates_and_closed_trades_separate(workspace):

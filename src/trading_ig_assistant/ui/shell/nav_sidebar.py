@@ -65,6 +65,10 @@ class NavSidebar(QtWidgets.QWidget):
         button = self._buttons.get(key)
         if button is not None:
             button.setChecked(True)
+        elif self._compact and (previous := self._group.checkedButton()) is not None:
+            self._group.setExclusive(False)
+            previous.setChecked(False)
+            self._group.setExclusive(True)
 
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self._collapsed)

@@ -21,8 +21,13 @@ from trading_ig_assistant.app.qt_market_watch_controller import (
 )
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
-from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
-from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, opaque_ig_account_ref
+from trading_ig_assistant.domain.market_navigation import (
+    INITIAL_IG_REFERENCE_EPICS,
+    IGDisplayReference,
+    resolve_ig_display_reference,
+)
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.trading_preferences import (
@@ -33,6 +38,7 @@ from trading_ig_assistant.domain.trading_preferences import (
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow, TradingWorkspace
 from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
+    render_scanner_readiness,
     render_workflow,
     workflow_status,
 )
@@ -40,6 +46,11 @@ from trading_ig_assistant.utils.money import format_money
 from trading_ig_assistant.utils.redaction import mask_identifier
 
 _PARIS = ZoneInfo("Europe/Paris")
+_HORIZON_LABELS = {
+    SentimentHorizon.INTRADAY: "6 h",
+    SentimentHorizon.DAY: "24 h",
+    SentimentHorizon.WEEK: "7 j",
+}
 
 
 class TradingWorkspaceBinding(QtCore.QObject):
@@ -69,6 +80,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
             for binding in config.product_market_bindings
         }
         self._by_epic.update({epic: market for market, epic in INITIAL_IG_REFERENCE_EPICS})
+        self._display_references: dict[str, IGDisplayReference] = {}
         workspace.submit_requested.connect(self._confirm)
         workspace.pause_requested.connect(self._suspend)
         workspace.stop_requested.connect(self._ask_stop)
@@ -108,7 +120,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
                 x=preferences.x_enabled,
             )
             followed = tuple(dict.fromkeys(
-                self._by_epic[epic] for epic in self._followed if epic in self._by_epic
+                reference.market for reference in self._display_references.values()
             ))
             references = tuple(market for market, _epic in INITIAL_IG_REFERENCE_EPICS)
             markets = tuple(dict.fromkeys((*followed, *references)))
@@ -123,6 +135,12 @@ class TradingWorkspaceBinding(QtCore.QObject):
     def set_followed(self, epics: tuple[str, ...]) -> None:
         if epics != self._followed:
             self._followed = epics
+            self._display_references = {
+                epic: reference for epic in epics
+                if (reference := resolve_ig_display_reference(
+                    epic, self.config.product_market_bindings,
+                )) is not None
+            }
             self._preferences_changed()
 
     def _set_watch(self, value: object) -> None:
@@ -169,9 +187,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             paused=self.controller.paused,
             status=workflow_status(snapshot.status, language=self.language, environment=env),
         )
-        self._render_market(
-            self.runtime.read_scanner(), self.runtime.read_catalogue(), header, now,
-        )
+        scanner, catalogue = self.runtime.read_scanner(), self.runtime.read_catalogue()
+        self._render_market(scanner, catalogue, header, now)
         quote = None
         if connection is not None:
             read_quote = (
@@ -191,59 +208,144 @@ class TradingWorkspaceBinding(QtCore.QObject):
             quote=quote, ai_notes=notes, can_manage=mode is not TradingMode.READ_ONLY,
             environment=env, now=now,
         )
+        watch = self._watched
+        render_scanner_readiness(
+            self.workspace, scanner, catalogue, header, language=self.language, now=now,
+            sentiments=watch.sentiments if watch is not None and not watch.error else (),
+        )
 
     def _render_market(
         self, scanner: ScannerVM, catalogue: CatalogueVM, header: AccountHeaderVM, now: datetime,
     ) -> None:
         followed = tuple(dict.fromkeys(
-            self._by_epic[epic] for epic in self._followed if epic in self._by_epic
+            reference.market for reference in self._display_references.values()
         ))
         brief = project_trading_market_brief(
             self._watched, scanner if scanner.generation_id == header.generation_id else None,
             now_utc=now, followed_markets=followed,
+            archived_technical=self.controller.archived_technical,
+            catalogue=catalogue if catalogue.generation_id == header.generation_id else None,
+            rest_status=header.ig_rest_status, stream_status=header.ig_stream_status,
         )
         notes = {note.market: note for note in brief.rows}
         products = {product.epic: product for product in catalogue.rows}
         rows = []
         for epic in self._followed:
-            product, note = products.get(epic), notes.get(self._by_epic.get(epic))
-            label = product.name if product is not None else (note.name if note else epic)
+            reference = self._display_references.get(epic)
+            product = products.get(epic)
+            note = notes.get(reference.market) if reference is not None else None
+            label = product.name if product is not None else (
+                f"{note.name} · {epic}" if note is not None and epic != reference.reference_epic
+                else (note.name if note is not None else epic)
+            )
             quote = "—"
+            details = []
             if product is not None and product.bid is not None and product.offer is not None:
-                marker = "" if product.provenance.availability is Availability.READY else "≈ "
+                current_quote = (
+                    product.provenance.source == "ig-lightstreamer"
+                    and product.provenance.availability is Availability.READY
+                    and product.provenance.observed_at_utc is not None
+                    and self._fresh_quote(product.provenance.observed_at_utc, now)
+                )
+                marker = "" if current_quote else "≈ "
                 quote = f"{marker}{format_money(product.bid)} / {format_money(product.offer)}"
+                if not current_quote:
+                    details.append(self._text(
+                        "Dernier cours publié du contrat, à titre indicatif.",
+                        "Last reported contract price, indicative.",
+                    ))
+            else:
+                details.append(self._text(
+                    "Cotation du contrat indisponible.", "Contract quote unavailable.",
+                ))
+            relation = ""
+            if reference is not None and note is not None:
+                if not reference.verified:
+                    relation = self._text(
+                        f"Référence indicative · {note.name}",
+                        f"Indicative reference · {note.name}",
+                    )
+                elif epic != reference.reference_epic:
+                    relation = self._text(
+                        f"Marché de référence · {note.name}", f"Reference market · {note.name}",
+                    )
+                if relation:
+                    details.append(f"{relation} ({reference.reference_epic})")
             technical = f"{format_money(note.technical_score)}/100" if (
                 note and note.technical_score is not None
             ) else "—"
-            news = f"{note.news_score:+d}/100" if note and note.news_score is not None else "—"
-            source = ", ".join(note.sources) if note is not None else ""
-            detail = source or self._text("Données non qualifiées.", "No qualified evidence.")
+            if note is not None and note.technical_basis == "archive":
+                technical += self._text(" · archive", " · archive")
+                if note.technical_at_utc is not None:
+                    details.append(self._text(
+                        f"Dernière analyse du {self._local_time(note.technical_at_utc)}.",
+                        f"Last analysis on {self._local_time(note.technical_at_utc)}.",
+                    ))
+            news = "—"
+            if note is not None and note.news_score is not None:
+                horizon = _HORIZON_LABELS.get(note.news_horizon, "")
+                news = f"{note.news_score:+d}/100 · {horizon}"
+            if note is not None and note.background is not None:
+                background = note.background
+                if background.contribution is not None:
+                    value = f"{background.contribution:+d}/100"
+                    if note.news_score is None:
+                        news = self._text(f"Fond {value}", f"Background {value}")
+                    details.append(self._text(
+                        f"Contexte de fond {value} · {background.item.title}",
+                        f"Background {value} · {background.item.title}",
+                    ))
             if note is None:
-                reason = self._text("Hors univers d’analyse", "Outside the analysis universe")
+                reason = self._text("Référence non identifiée", "No reference market identified")
             elif note.next_event is not None:
                 reason = note.next_event.title
+            elif note.technical_status == "warming_up" and note.required_candles > 0:
+                counts = f"{note.observed_candles}/{note.required_candles}"
+                reason = self._text(f"Bougies M1 clôturées {counts}", f"Closed M1 candles {counts}")
             elif note.technical_score is None:
                 reason = self._text("Technique indisponible", "Technical score unavailable")
             elif note.news_score is None:
                 reason = self._text("Actualité directionnelle insuffisante", "Insufficient news")
             else:
-                reason = source
-            if note is not None and note.news_at_utc is not None:
-                detail += f" · {note.news_at_utc:%H:%M} UTC"
-            rows.append(FollowedMarketRow(epic, label, quote, technical, news, reason, detail))
+                reason = ", ".join(note.sources)
+            if note is not None and note.sources:
+                details.append(", ".join(note.sources))
+            rows.append(FollowedMarketRow(
+                epic, label, quote, technical, news,
+                " · ".join(filter(None, (relation, reason))), "\n".join(details),
+            ))
         directions = {
             "bullish": ("Haussière", "Bullish"), "bearish": ("Baissière", "Bearish"),
             "neutral": ("Neutre", "Neutral"), "mixed": ("Mitigée", "Mixed"),
             "unknown": ("Indisponible", "Unavailable"),
         }
         tendency = self._text(*directions.get(brief.global_bias, directions["unknown"]))
+        breadth = f"{brief.scored_indices}/{brief.total_indices} indices"
         if brief.global_score is not None:
-            basis = self._text("technique", "technical") if brief.global_basis == "technical" else (
-                self._text("actualité", "news")
+            if brief.global_basis == "technical_archive":
+                basis = self._text("archive technique", "technical archive")
+                if brief.global_at_utc is not None:
+                    basis += f" · {self._local_time(brief.global_at_utc)}"
+            elif brief.global_basis == "technical":
+                basis = self._text("technique", "technical")
+            else:
+                horizon = _HORIZON_LABELS.get(brief.global_news_horizon, "")
+                basis = self._text(f"actualité {horizon}", f"news {horizon}")
+            tendency += f" · {brief.global_score:+d}/100 · {basis} · {breadth}"
+        elif brief.global_basis == "broker_snapshot":
+            changes = ", ".join(
+                f"{self._short_market(change.market)} {change.percentage_change:+.2f} %"
+                for change in brief.global_changes
             )
-            tendency += (
-                f" · {brief.global_score:+d}/100 · {basis} · "
-                f"{brief.scored_indices}/{brief.total_indices} indices"
+            tendency = self._text(
+                f"Variations IG indicatives · {changes}", f"Indicative IG changes · {changes}",
+            )
+            if brief.global_at_utc is not None:
+                received = self._local_time(brief.global_at_utc)
+                tendency += self._text(f" · relevé {received}", f" · received {received}")
+        else:
+            tendency = self._text(
+                f"Couverture insuffisante · {breadth}", f"Insufficient coverage · {breadth}",
             )
         coverage = self._text(
             f"Veille · {brief.available_sources}/{brief.total_sources} sources",
@@ -258,6 +360,22 @@ class TradingWorkspaceBinding(QtCore.QObject):
         self.workspace.set_market(
             tendency=tendency, upcoming=upcoming, coverage=coverage, followed=tuple(rows),
         )
+
+    @staticmethod
+    def _local_time(stamp: datetime) -> str:
+        return stamp.astimezone(_PARIS).strftime("%d/%m %H:%M")
+
+    @staticmethod
+    def _short_market(market: CanonicalUnderlyingId) -> str:
+        return {
+            CanonicalUnderlyingId.FRANCE_40: "France 40",
+            CanonicalUnderlyingId.GERMANY_40: "Allemagne 40",
+            CanonicalUnderlyingId.US_TECH_100: "US Tech 100",
+        }[market]
+
+    @staticmethod
+    def _fresh_quote(observed: datetime, now: datetime) -> bool:
+        return 0 <= (now - observed).total_seconds() <= QUOTE_FRESHNESS_SECONDS
 
     def _confirm(self, selection: tuple[str, ...]) -> None:
         if not selection or self.controller.busy or self._mode().mode is not TradingMode.MANUAL:

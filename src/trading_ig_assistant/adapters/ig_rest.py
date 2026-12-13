@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,6 +41,8 @@ from trading_ig_assistant.utils.redaction import (
 IG_DEMO_BASE_URL = "https://demo-api.ig.com/gateway/deal"
 IG_LIVE_BASE_URL = "https://api.ig.com/gateway/deal"
 LOGGER = logging.getLogger(__name__)
+_MARKETS_MAX_EPICS = 50
+_MARKETS_EPIC = re.compile(r"[A-Za-z0-9._]{6,30}")
 
 
 class IGAPIError(RuntimeError):
@@ -485,6 +488,38 @@ class IGRestAdapter:
         )
         LOGGER.debug("IG market details success epic=%s name=%r", epic, details.instrument_name)
         return details
+
+    def get_markets_details(self, epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+        """Return one bounded, validated batch of market details in request order."""
+        if not epics:
+            return ()
+        if len(epics) > _MARKETS_MAX_EPICS or any(
+            not isinstance(epic, str) or _MARKETS_EPIC.fullmatch(epic) is None for epic in epics
+        ):
+            raise ValueError("IG market details require at most 50 valid EPICs.")
+        expected = set(epics)
+        if len(expected) != len(epics):
+            raise ValueError("IG market details require distinct EPICs.")
+        query = urllib.parse.urlencode({"epics": ",".join(epics), "filter": "ALL"})
+        response = self._request("GET", f"/markets?{query}", version="2")
+        rows = response.body.get("marketDetails") if isinstance(response.body, dict) else None
+        if not isinstance(rows, list) or len(rows) > len(expected):
+            raise IGAPIError("IG market details returned an invalid list.")
+
+        by_epic: dict[str, MarketDetails] = {}
+        for row in rows:
+            instrument = row.get("instrument") if isinstance(row, dict) else None
+            epic = instrument.get("epic") if isinstance(instrument, dict) else None
+            if (
+                not isinstance(epic, str) or epic not in expected or epic in by_epic
+                or row.get("epic") not in (None, epic)
+            ):
+                raise IGAPIError(
+                    "IG market details returned a missing, unexpected or duplicate EPIC."
+                )
+            name = instrument.get("name") or instrument.get("instrumentName")
+            by_epic[epic] = MarketDetails(epic, name if isinstance(name, str) else "", row)
+        return tuple(by_epic[epic] for epic in epics if epic in by_epic)
 
     def get_prices(
         self,

@@ -196,6 +196,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         if self._trading_binding is not None and trading_controller is not None:
             trading_controller.busy_changed.connect(self._sync_connection_control_busy)
             trading_controller.ready_to_close.connect(self.close)
+            trading_controller.changed.connect(self._show_archived_technical)
         if self._research_reads is not None:
             self._research_reads.dashboard_changed.connect(
                 self.router.set_research_dashboard_snapshot
@@ -299,6 +300,12 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
         controller.busy_changed.connect(self.router.set_catalogue_busy)
         controller.error.connect(self._on_connection_error)
+        if self._trading_binding is not None:
+            controller.followed_details_idle.connect(self.close)
+
+    def _show_archived_technical(self, _snapshot: object) -> None:
+        if self._trading_controller is not None:
+            self.router.set_archived_technical(self._trading_controller.archived_technical)
 
     def _bind_market_stream_controller(self) -> None:
         controller = self._market_stream_controller
@@ -441,6 +448,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_chart_environment(environment.value.upper())
         if self._catalogue_controller is not None:
             self._catalogue_controller.load_cached_inventory(environment)
+            if isinstance(connection, ActiveIGConnection) and self._trading_binding is not None:
+                self._catalogue_controller.load_followed_details(
+                    self._config.followed_epics_for(environment, account_id),
+                )
         if self._paper_session_controller is not None:
             self._paper_session_controller.publish_projection()
         if self._macro_context_controller is not None:
@@ -643,6 +654,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._market_stream_controller.track_epics(normalized)
         if self._trading_binding is not None:
             self._trading_binding.set_followed(normalized)
+            if self._catalogue_controller is not None:
+                self._catalogue_controller.load_followed_details(normalized)
         if self._workspace_persistence and self._watchlist_account_id:
             try:
                 save_config(self._config, self._config_path)
@@ -851,6 +864,12 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
         if self._trading_controller is not None and not self._trading_controller.close():
+            event.ignore()
+            return
+        if (
+            self._trading_binding is not None and self._catalogue_controller is not None
+            and not self._catalogue_controller.close_followed_details()
+        ):
             event.ignore()
             return
         if self._strategy_lab is not None and not self._strategy_lab.close():

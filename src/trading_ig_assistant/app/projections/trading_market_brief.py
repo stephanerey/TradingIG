@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_observation import (
@@ -13,10 +15,18 @@ from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
 )
-from trading_ig_assistant.domain.analysis import SignalSide
-from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.analysis import DataState, ScannerRecommendation, SignalSide
+from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.market_sentiment import (
+    MarketSentiment,
+    SentimentEvidence,
+    SentimentHorizon,
+)
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.services.technical_research_journal import technical_research_account_ref
 
 _EQUITY_INDICES = {
     CanonicalUnderlyingId.FRANCE_40,
@@ -30,6 +40,50 @@ _LABELS = {
     CanonicalUnderlyingId.SPOT_GOLD: "Or Spot",
     CanonicalUnderlyingId.US_CRUDE: "Pétrole US",
 }
+_REFERENCES = dict(INITIAL_IG_REFERENCE_EPICS)
+_ARCHIVE_MAX_AGE = timedelta(days=7)
+_MAX_ARCHIVE_BREADTH_SPAN = timedelta(hours=24)
+_BROKER_SNAPSHOT_MAX_AGE = timedelta(hours=12)
+_BROKER_SNAPSHOT_MAX_SPAN = timedelta(minutes=10)
+_STRATEGY_EVENT = "technical_analysis_evaluated"
+_RECOMMENDATION_RANK = {
+    ScannerRecommendation.CANDIDATE.value: 0,
+    ScannerRecommendation.WATCH.value: 1,
+    ScannerRecommendation.NO_TRADE.value: 2,
+}
+
+
+@dataclass(frozen=True)
+class ArchivedTechnicalNote:
+    """A closed-candle score already observed in a previous Scanner evaluation."""
+
+    market: CanonicalUnderlyingId
+    reference_epic: str
+    score: Decimal
+    evaluated_at_utc: datetime
+    directional_score: int | None
+
+    def available_for_display(self, now_utc: datetime) -> bool:
+        return (
+            self.reference_epic == _REFERENCES.get(self.market)
+            and _is_utc(self.evaluated_at_utc)
+            and _is_utc(now_utc)
+            and timedelta(0) <= now_utc - self.evaluated_at_utc <= _ARCHIVE_MAX_AGE
+            and self.score.is_finite() and 0 <= self.score <= 100
+            and (
+                self.directional_score is None
+                or self.directional_score in {round(self.score), -round(self.score), 0}
+            )
+        )
+
+
+@dataclass(frozen=True)
+class BrokerReferenceChange:
+    """A provider-reported percentage change observed in an exact reference snapshot."""
+
+    market: CanonicalUnderlyingId
+    percentage_change: Decimal
+    received_at_utc: datetime
 
 
 @dataclass(frozen=True)
@@ -44,6 +98,12 @@ class TradingMarketNote:
     news_at_utc: datetime | None
     sources: tuple[str, ...]
     next_event: WatchItem | None
+    technical_basis: str = "unknown"
+    technical_status: str = "unavailable"
+    observed_candles: int = 0
+    required_candles: int = 0
+    news_horizon: SentimentHorizon | None = None
+    background: SentimentEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +119,9 @@ class TradingMarketBrief:
     total_indices: int
     next_event: WatchItem | None
     rows: tuple[TradingMarketNote, ...]
+    global_at_utc: datetime | None = None
+    global_news_horizon: SentimentHorizon | None = None
+    global_changes: tuple[BrokerReferenceChange, ...] = ()
 
 
 def project_trading_market_brief(
@@ -67,37 +130,83 @@ def project_trading_market_brief(
     *,
     now_utc: datetime,
     followed_markets: tuple[CanonicalUnderlyingId, ...] = (),
+    archived_technical: tuple[ArchivedTechnicalNote, ...] = (),
+    catalogue: CatalogueVM | None = None,
+    rest_status: str = "connected",
+    stream_status: str = "live",
 ) -> TradingMarketBrief:
     """Keep the news-based equity summary separate from actionable technical signals."""
-    if now_utc.tzinfo is None or now_utc.utcoffset() != UTC.utcoffset(now_utc):
+    if not _is_utc(now_utc):
         raise ValueError("the market brief requires UTC")
     assessments = {
-        item.market: item
+        (item.market, item.horizon): item
         for item in (watch.sentiments if watch is not None and not watch.error else ())
-        if item.horizon is SentimentHorizon.INTRADAY and item.as_of_utc <= now_utc
+        if _is_utc(item.as_of_utc) and item.as_of_utc <= now_utc
     }
     news_scores = {
-        market: score
-        for market, assessment in assessments.items()
-        if (score := _current_news_score(assessment, now_utc)) is not None
+        key: (assessment, score)
+        for key, assessment in assessments.items()
+        if (score := qualified_news_score(assessment, now_utc)) is not None
     }
-    live = scanner is not None and scanner.availability is Availability.READY and not scanner.paused
     technical = {
         item.underlying_id: item
         for item in project_scanner_observations(
-            scanner, now_utc=now_utc, rest_status="connected", stream_status="live"
+            scanner, now_utc=now_utc, rest_status=rest_status, stream_status=stream_status
         )
-    } if live and scanner is not None else {}
-    indices = tuple(score for market, score in news_scores.items() if market in _EQUITY_INDICES)
+    } if scanner is not None else {}
+    show_live_technical = scanner is not None and scanner.availability is Availability.READY
+    archives = {
+        note.market: note
+        for note in sorted(
+            (note for note in archived_technical if note.available_for_display(now_utc)),
+            key=lambda note: note.evaluated_at_utc,
+        )
+    }
+    news_breadth = {
+        horizon: tuple(
+            (assessment, score) for (market, scope), (assessment, score) in news_scores.items()
+            if market in _EQUITY_INDICES and scope is horizon
+        )
+        for horizon in SentimentHorizon
+    }
+    news_horizon = SentimentHorizon.INTRADAY
+    indices = tuple(score for _, score in news_breadth[news_horizon])
     basis = "news"
+    global_at = min(
+        (assessment.as_of_utc for assessment, _ in news_breadth[news_horizon]), default=None,
+    )
     if len(indices) < 2:
         technical_indices = tuple(
-            score for market in _EQUITY_INDICES
-            if (score := _signed_technical_score(technical.get(market))) is not None
-        )
+            (row.evaluated_at_utc, score) for market in _EQUITY_INDICES
+            if (row := technical.get(market)) is not None
+            and (score := _signed_technical_score(row)) is not None
+            and row.evaluated_at_utc is not None
+        ) if show_live_technical else ()
         if len(technical_indices) >= 2:
-            indices, basis = technical_indices, "technical"
+            indices, basis = tuple(score for _, score in technical_indices), "technical"
+            global_at = min(stamp for stamp, _ in technical_indices)
+    if len(indices) < 2:
+        for horizon in (SentimentHorizon.DAY, SentimentHorizon.WEEK):
+            qualified = news_breadth[horizon]
+            if len(qualified) >= 2:
+                indices = tuple(score for _, score in qualified)
+                news_horizon = horizon
+                global_at = min(assessment.as_of_utc for assessment, _ in qualified)
+                break
+    if len(indices) < 2:
+        archived_indices = _comparable_archived_indices(archives)
+        if len(archived_indices) >= 2:
+            indices = tuple(score for _, score in archived_indices)
+            basis = "technical_archive"
+            global_at = min(stamp for stamp, _ in archived_indices)
     global_score, bias = _global_bias(indices)
+    broker_changes: tuple[BrokerReferenceChange, ...] = ()
+    if global_score is None:
+        broker_changes = _broker_reference_changes(catalogue, now_utc)
+        if len(broker_changes) >= 2:
+            basis = "broker_snapshot"
+            bias = _direction(tuple(change.percentage_change for change in broker_changes))
+            global_at = min(change.received_at_utc for change in broker_changes)
 
     next_event = min(
         (event for assessment in assessments.values()
@@ -123,18 +232,24 @@ def project_trading_market_brief(
         last_received_at_utc=max(available, default=None),
         global_score=global_score,
         global_bias=bias,
-        global_basis=basis if global_score is not None else "unknown",
-        scored_indices=len(indices),
+        global_basis=basis if global_score is not None or len(broker_changes) >= 2 else "unknown",
+        scored_indices=len(broker_changes) if basis == "broker_snapshot" else len(indices),
         total_indices=len(_EQUITY_INDICES),
         next_event=next_event,
         rows=tuple(
             _market_note(
-                market, technical.get(market), assessments.get(market),
-                news_scores.get(market), now_utc,
+                market, technical.get(market), assessments.get((market, SentimentHorizon.INTRADAY)),
+                next((news_scores[(market, horizon)] for horizon in SentimentHorizon
+                      if (market, horizon) in news_scores), None),
+                archives.get(market), now_utc,
+                show_live_technical=show_live_technical,
             )
             for market in dict.fromkeys(followed_markets)
             if market in _LABELS
         ),
+        global_at_utc=global_at if global_score is not None or len(broker_changes) >= 2 else None,
+        global_news_horizon=news_horizon if global_score is not None and basis == "news" else None,
+        global_changes=broker_changes,
     )
 
 
@@ -142,28 +257,236 @@ def _market_note(
     market: CanonicalUnderlyingId,
     technical: ScannerObservationRow | None,
     assessment: MarketSentiment | None,
-    score: int | None,
+    news: tuple[MarketSentiment, int] | None,
+    archive: ArchivedTechnicalNote | None,
     now: datetime,
+    *,
+    show_live_technical: bool,
 ) -> TradingMarketNote:
+    live_score = technical.technical_score if technical and show_live_technical else None
+    live = live_score is not None and live_score.is_finite() and 0 <= live_score <= 100
+    news_assessment, score = news if news is not None else (None, None)
     return TradingMarketNote(
         market=market,
         name=technical.name if technical else _LABELS[market],
-        technical_score=technical.technical_score if technical else None,
+        technical_score=live_score if live else archive.score if archive else None,
         news_score=score,
-        news_bias=assessment.bias.value if assessment and score is not None else "unknown",
-        confidence=assessment.confidence if assessment and score is not None else "unknown",
-        technical_at_utc=technical.evaluated_at_utc if technical else None,
-        news_at_utc=assessment.as_of_utc if assessment and score is not None else None,
+        news_bias=news_assessment.bias.value if news_assessment else "unknown",
+        confidence=news_assessment.confidence if news_assessment else "unknown",
+        technical_at_utc=(
+            technical.evaluated_at_utc if live and technical
+            else archive.evaluated_at_utc if archive else None
+        ),
+        news_at_utc=news_assessment.as_of_utc if news_assessment else None,
         sources=tuple(dict.fromkeys(
-            evidence.item.source for evidence in assessment.evidence
+            evidence.item.source for evidence in news_assessment.evidence
             if evidence.contribution is not None
-        )) if assessment and score is not None else (),
+        )) if news_assessment else (),
         next_event=_upcoming(assessment, now) if assessment else None,
+        technical_basis="live" if live else "archive" if archive else "unknown",
+        technical_status=technical.state.value if technical else "unavailable",
+        observed_candles=technical.observed_candles if technical else 0,
+        required_candles=technical.required_candles if technical else 0,
+        news_horizon=news_assessment.horizon if news_assessment else None,
+        background=_verified_background(assessment, now),
     )
 
 
-def _current_news_score(assessment: MarketSentiment, now: datetime) -> int | None:
-    if assessment.score is None or assessment.contradictory:
+def load_archived_technical_notes(
+    journal: JournalEventRepository,
+    *,
+    environment: IGEnvironment,
+    account_id: str | None,
+    now_utc: datetime,
+) -> tuple[ArchivedTechnicalNote, ...]:
+    """Read recent, exact-scope M1 evidence without writing or reinscribing a signal."""
+    if not _is_utc(now_utc):
+        raise ValueError("the market brief requires UTC")
+    if not account_id:
+        return ()
+    account_ref = technical_research_account_ref(environment, account_id)
+    notes = []
+    for market, epic in INITIAL_IG_REFERENCE_EPICS:
+        eligible = tuple(
+            evidence for event in journal.recent_events_for_instrument(
+                account_ref=account_ref, instrument_id=epic,
+                event_types=(_STRATEGY_EVENT,), limit=24,
+            )
+            if (evidence := _archive_candidate(event, market, epic, environment, now_utc))
+            is not None
+        )
+        if not eligible:
+            continue
+        latest = max(value.stamp for value in eligible)
+        choices = tuple(value for value in eligible if value.stamp == latest)
+        chosen = min(choices, key=lambda value: value.rank)
+        sides = {value.side for value in choices if value.side is not SignalSide.FLAT}
+        direction = (
+            None if sides == {SignalSide.BUY, SignalSide.SELL}
+            else round(chosen.score) if chosen.side is SignalSide.BUY
+            else -round(chosen.score) if chosen.side is SignalSide.SELL
+            else 0
+        )
+        notes.append(ArchivedTechnicalNote(market, epic, chosen.score, latest, direction))
+    return tuple(notes)
+
+
+@dataclass(frozen=True)
+class _ArchiveCandidate:
+    stamp: datetime
+    score: Decimal
+    side: SignalSide
+    rank: tuple[int, Decimal, str]
+
+
+def _archive_candidate(
+    event: JournalEvent,
+    market: CanonicalUnderlyingId,
+    epic: str,
+    environment: IGEnvironment,
+    now: datetime,
+) -> _ArchiveCandidate | None:
+    payload = event.payload
+    if (
+        event.event_type != _STRATEGY_EVENT or event.instrument_id != epic
+        or payload.get("schema_version") != 2 or payload.get("environment") != environment.value
+        or not now - _ARCHIVE_MAX_AGE <= event.timestamp_utc <= now
+        or market not in _REFERENCES
+    ):
+        return None
+    window, signal, scanner = (
+        payload.get("closed_candle_window"), payload.get("signal"), payload.get("scanner")
+    )
+    if not isinstance(window, dict) or not isinstance(signal, dict):
+        return None
+    if not isinstance(scanner, dict):
+        return None
+    size = window.get("used_closed_candles")
+    if (
+        window.get("timeframe") != "M1" or type(size) is not int or size < 2
+        or signal.get("instrument_id") != epic or signal.get("data_state") != DataState.READY.value
+    ):
+        return None
+    generated = _journal_timestamp(signal.get("generated_at_utc"))
+    valid_until = _journal_timestamp(signal.get("valid_until_utc"))
+    signal_id = signal.get("signal_id")
+    recommendation = scanner.get("recommendation")
+    components = scanner.get("components")
+    if (
+        generated is None or valid_until is None
+        or not generated <= event.timestamp_utc < valid_until
+        or not isinstance(signal_id, str) or not signal_id
+        or not isinstance(recommendation, str) or recommendation not in _RECOMMENDATION_RANK
+        or not isinstance(components, list | tuple)
+    ):
+        return None
+    technical = tuple(
+        entry for entry in components
+        if isinstance(entry, dict) and entry.get("name") == "technical"
+    )
+    if len(technical) != 1 or technical[0].get("veto") is not False:
+        return None
+    score = _journal_score(technical[0].get("score"))
+    if score is None:
+        return None
+    try:
+        side = SignalSide(signal.get("side"))
+    except ValueError:
+        return None
+    rank = _journal_score(scanner.get("ranking_score"))
+    return _ArchiveCandidate(
+        event.timestamp_utc, score, side,
+        (
+            _RECOMMENDATION_RANK[recommendation],
+            -rank if rank is not None else Decimal(1),
+            signal_id,
+        ),
+    )
+
+
+def _journal_score(value: object) -> Decimal | None:
+    if not isinstance(value, str) or len(value) > 24:
+        return None
+    try:
+        result = Decimal(value)
+    except InvalidOperation:
+        return None
+    return result if result.is_finite() and 0 <= result <= 100 else None
+
+
+def _journal_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        mark = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return mark if _is_utc(mark) else None
+
+
+def _comparable_archived_indices(
+    archives: dict[CanonicalUnderlyingId, ArchivedTechnicalNote],
+) -> tuple[tuple[datetime, int], ...]:
+    indices = tuple(
+        (note.evaluated_at_utc, note.directional_score)
+        for market, note in archives.items()
+        if market in _EQUITY_INDICES and note.directional_score is not None
+    )
+    newest = max((stamp for stamp, _ in indices), default=None)
+    if newest is None:
+        return ()
+    return tuple(
+        (stamp, score) for stamp, score in indices if newest - stamp <= _MAX_ARCHIVE_BREADTH_SPAN
+    )
+
+
+def _verified_background(
+    assessment: MarketSentiment | None, now: datetime,
+) -> SentimentEvidence | None:
+    proof = assessment.background if assessment is not None else None
+    if (
+        proof is None or proof.contribution is None or proof.valid_until_utc is None
+        or not _is_utc(proof.valid_until_utc) or now >= proof.valid_until_utc
+        or proof.item.verification != "official" or proof.item.gdp_release is None
+    ):
+        return None
+    heard = proof.item.evidence_received_at_utc or proof.item.observed_at_utc
+    return proof if heard <= now else None
+
+
+def _broker_reference_changes(
+    catalogue: CatalogueVM | None, now: datetime,
+) -> tuple[BrokerReferenceChange, ...]:
+    if catalogue is None:
+        return ()
+    by_epic = {row.epic: row for row in catalogue.rows}
+    changes = []
+    for market, epic in INITIAL_IG_REFERENCE_EPICS:
+        row = by_epic.get(epic)
+        if market not in _EQUITY_INDICES or row is None:
+            continue
+        stamp = row.provenance.received_at_utc
+        percent_change = row.percent_change
+        if (
+            row.provenance.source != "ig-rest-market-details" or stamp is None
+            or not timedelta(0) <= now - stamp <= _BROKER_SNAPSHOT_MAX_AGE
+            or percent_change is None or not percent_change.is_finite()
+        ):
+            continue
+        changes.append(BrokerReferenceChange(market, percent_change, stamp))
+    newest = max((change.received_at_utc for change in changes), default=None)
+    if newest is None:
+        return ()
+    return tuple(
+        change for change in changes if newest - change.received_at_utc <= _BROKER_SNAPSHOT_MAX_SPAN
+    )
+
+
+def qualified_news_score(assessment: MarketSentiment, now: datetime) -> int | None:
+    if (
+        assessment.score is None or assessment.contradictory
+        or not _is_utc(assessment.as_of_utc) or assessment.as_of_utc > now
+    ):
         return None
     contributors = tuple(item for item in assessment.evidence if item.contribution is not None)
     if not contributors or any(
@@ -178,13 +501,15 @@ def _current_news_score(assessment: MarketSentiment, now: datetime) -> int | Non
 def _global_bias(indices: tuple[int, ...]) -> tuple[int | None, str]:
     if len(indices) < 2:
         return None, "unknown"
-    score = round(sum(indices) / len(indices))
+    return round(sum(indices) / len(indices)), _direction(indices)
+
+
+def _direction(indices: tuple[int | Decimal, ...]) -> str:
     if any(value > 0 for value in indices) and any(value < 0 for value in indices):
-        return score, "mixed"
-    direction = "bullish" if any(value > 0 for value in indices) else "neutral"
+        return "mixed"
     if any(value < 0 for value in indices):
-        direction = "bearish"
-    return score, direction
+        return "bearish"
+    return "bullish" if any(value > 0 for value in indices) else "neutral"
 
 
 def _signed_technical_score(row: ScannerObservationRow | None) -> int | None:
@@ -216,3 +541,7 @@ def _watch_status(watch: MarketWatchSnapshot | None) -> str:
     if watch.busy:
         return "collecting"
     return "active" if watch.running else "paused"
+
+
+def _is_utc(value: datetime) -> bool:
+    return value.tzinfo is not None and value.utcoffset() == UTC.utcoffset(value)

@@ -144,3 +144,39 @@ class IGProductMarketBinding:
             raise ValueError("product and reference EPICs are required")
         if not self.provenance or any(not item.strip() for item in self.provenance):
             raise ValueError("product market binding provenance is required")
+
+
+@dataclass(frozen=True)
+class IGDisplayReference:
+    """Reference market for an informational watchlist row."""
+
+    market: CanonicalUnderlyingId
+    reference_epic: str
+    verified: bool
+    provenance: tuple[str, ...]
+
+
+# Exact EPICs observed in the DEMO watchlist. The associated reference is
+# indicative and deliberately absent from the technical/execution registry.
+_IG_DISPLAY_ALIASES = {
+    "IX.D.CAC.OPTCALL.IP": CanonicalUnderlyingId.FRANCE_40,
+    "IX.D.NASDAQ.IEN.IP": CanonicalUnderlyingId.US_TECH_100,
+    "CC.D.CL.UME.IP": CanonicalUnderlyingId.US_CRUDE,
+}
+
+
+def resolve_ig_display_reference(
+    epic: str, bindings: tuple[IGProductMarketBinding, ...],
+) -> IGDisplayReference | None:
+    """Use a configured relation, an exact reference, or an informational alias."""
+    for binding in bindings:
+        if binding.product_epic == epic:
+            return IGDisplayReference(
+                binding.canonical_underlying_id, binding.reference_epic, True, binding.provenance,
+            )
+    for market, reference_epic in INITIAL_IG_REFERENCE_EPICS:
+        if epic == reference_epic:
+            return IGDisplayReference(market, reference_epic, True, ("scanner:reference-epic",))
+        if _IG_DISPLAY_ALIASES.get(epic) is market:
+            return IGDisplayReference(market, reference_epic, False, ("display:indicative-alias",))
+    return None

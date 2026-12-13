@@ -17,11 +17,13 @@ from trading_ig_assistant.app.config import (
     save_config,
 )
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
+from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
@@ -164,6 +166,29 @@ def test_switching_accounts_replaces_opportunities_and_session_mode(compact_shel
     assert trading._scope.preferences.mode is TradingMode.READ_ONLY
     assert not page.followed_table.model().rowCount()
     assert "FIXTURE-LIVE-2" not in page._account_label.text()
+
+
+def test_off_session_followed_contract_displays_dated_reference_analysis(compact_shell):
+    shell, _runtime, trading = compact_shell
+    workspace = shell.stack.currentWidget()
+    assert isinstance(workspace, TradingWorkspace)
+    trading.archived_technical = (ArchivedTechnicalNote(
+        CanonicalUnderlyingId.FRANCE_40, PILOT_EPIC, Decimal(75),
+        datetime.now(UTC) - timedelta(days=1), 75,
+    ),)
+    shell._trading_binding.set_followed((
+        "IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP",
+    ))
+    model = workspace.followed_table.model()
+    _wait_for(lambda: model.rowCount() == 3)
+    assert [model.index(index, 0).data().split(" · ")[0] for index in range(3)] == [
+        "France 40", "US Tech 100", "Pétrole US",
+    ]
+    assert model.index(0, 1).data() == "—"
+    assert "75.00/100" in model.index(0, 2).data()
+    assert "archive" in model.index(0, 2).data()
+    assert "Référence indicative" in model.index(0, 4).data()
+    assert workspace.opportunities_table.model().rowCount() == 0
 
 
 def test_real_v2_bootstrap_constructs_compact_workspace_offline(tmp_path, monkeypatch):

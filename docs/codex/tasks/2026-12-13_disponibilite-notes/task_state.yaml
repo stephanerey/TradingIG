@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-13_disponibilite-notes"
+status: verified
+objective: "Restaurer un tableau de bord utile et explicable en présence de données partielles."
+scope:
+  allowed: ["affichage de la veille", "catégorie des références", "lecture locale ciblée", "tests fictifs"]
+  excluded: ["ordre IG", "lecture de secrets", "écriture dans la base utilisateur"]
+requirements: ["SR Method 4.1", "provenance", "isolation du compte"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1444 tests", "Qt Windows à 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Reconnexion par l’utilisateur et vérification des flux pendant la séance."
+stop_reason: null

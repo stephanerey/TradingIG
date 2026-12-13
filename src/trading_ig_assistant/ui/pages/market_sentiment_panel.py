@@ -10,6 +10,10 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import (
+    ArchivedTechnicalNote,
+    qualified_news_score,
+)
 from trading_ig_assistant.domain.market_sentiment import (
     MarketSentiment,
     SentimentEvidence,
@@ -43,12 +47,14 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self._language = language
         self._watch: MarketWatchSnapshot | None = None
         self._scanner: ScannerVM | None = None
+        self._archived_technical: tuple[ArchivedTechnicalNote, ...] = ()
         self._rest_status: str | None = None
         self._stream_status: str | None = None
         self._evidence: tuple[SentimentEvidence | MarketNewsEvidence, ...] = ()
         self._news_states: dict[tuple[str, str], MarketNewsAnalysisState] = {}
         self._news_preview: QtWidgets.QDialog | None = None
         self._active_news: MarketNewsAssessment | None = None
+        self._background_only = False
         self._evidence_from_news = False
         layout = QtWidgets.QVBoxLayout(self)
 
@@ -197,6 +203,11 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self.news_analysis_bar.show()
         self._render()
 
+    def set_background_only(self) -> None:
+        self._background_only = True
+        self.news_analysis_button.hide()
+        self._render()
+
     @QtCore.pyqtSlot(object)
     def set_news_analysis_state(self, state: MarketNewsAnalysisState) -> None:
         self._news_states[state.market, state.horizon] = state
@@ -204,7 +215,10 @@ class MarketSentimentPanel(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot(object)
     def set_news_analysis_preview(self, request: MarketNewsAnalysisRequest) -> None:
-        if (request.market, request.horizon) != self._selection() or not self.isVisible():
+        if (
+            self._background_only or (request.market, request.horizon) != self._selection()
+            or not self.isVisible()
+        ):
             self.news_analysis_discarded.emit(request)
             return
         if self._news_preview is not None:
@@ -240,6 +254,10 @@ class MarketSentimentPanel(QtWidgets.QWidget):
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
         self._scanner = snapshot
+        self._render_technical(self.market_combo.currentData())
+
+    def set_archived_technical(self, notes: tuple[ArchivedTechnicalNote, ...]) -> None:
+        self._archived_technical = notes
         self._render_technical(self.market_combo.currentData())
 
     def set_market_data_status(self, *, rest_status: str, stream_status: str) -> None:
@@ -287,7 +305,7 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         )
         self._active_news = self._render_news_status(market, horizon, assessment)
         self._render_technical(market)
-        self._render_assessment(assessment)
+        self._render_assessment(assessment, news_hint=self._longer_horizon_hint(market, horizon))
         self._render_background(market, assessment.background if assessment is not None else None)
         if self._active_news is not None and self._active_news.evidence:
             self._render_evidence(self._active_news.evidence, from_news=True)
@@ -325,6 +343,8 @@ class MarketSentimentPanel(QtWidgets.QWidget):
                 details += " · " + text("sentiment.news.local_score").format(
                     score=_signed(local.score)
                 )
+        if self._background_only:
+            self.news_analysis_bar.setVisible(news is not None)
         self.news_analysis_status.setText(details)
         return news
 
@@ -337,14 +357,31 @@ class MarketSentimentPanel(QtWidgets.QWidget):
             else None
         )
         metric = self._metrics["technical"]
+        separator = QtCore.QLocale(self._language.locale).decimalPoint()
         if (
             row is None
             or row.technical_score is None
             or self._rest_status in {"disconnected", "connecting"}
         ):
-            metric.set_value(text("sentiment.level.unknown"), self._technical_detail(row))
+            now = datetime.now(UTC)
+            archived = max(
+                (note for note in self._archived_technical
+                 if note.market == market and note.available_for_display(now)),
+                key=lambda note: note.evaluated_at_utc,
+                default=None,
+            )
+            reason = self._technical_detail(row)
+            if archived is None:
+                metric.set_value(text("sentiment.level.unknown"), reason)
+                return
+            score = format(archived.score, "f").replace(".", separator)
+            label = text("sentiment.technical.archived").format(
+                stamp=_stamp(archived.evaluated_at_utc),
+            )
+            metric.set_value(
+                text("sentiment.on_100").format(score=score), f"{label}\n{reason}",
+            )
             return
-        separator = QtCore.QLocale(self._language.locale).decimalPoint()
         score = format(row.technical_score, "f").replace(".", separator)
         value = text("sentiment.on_100").format(score=score)
         metric.set_value(value, self._technical_detail(row))
@@ -376,7 +413,25 @@ class MarketSentimentPanel(QtWidgets.QWidget):
             return text("sentiment.technical.stale").format(direction=direction)
         return f"{direction} · {_stamp(row.evaluated_at_utc)}"
 
-    def _render_assessment(self, assessment: MarketSentiment | None) -> None:
+    def _longer_horizon_hint(self, market: str, horizon: str) -> str:
+        if horizon != SentimentHorizon.INTRADAY or self._watch is None or self._watch.error:
+            return ""
+        now = datetime.now(UTC)
+        longer = next(
+            (scope for scope in (SentimentHorizon.DAY, SentimentHorizon.WEEK)
+             if any(item.market == market and item.horizon == scope
+                    and qualified_news_score(item, now) is not None
+                    for item in self._watch.sentiments)),
+            None,
+        )
+        if longer is None:
+            return ""
+        text = self._language.text
+        return text("sentiment.longer_horizon").format(
+            horizon=text(f"sentiment.horizon.{longer.value}")
+        )
+
+    def _render_assessment(self, assessment: MarketSentiment | None, *, news_hint: str) -> None:
         text = self._language.text
         selected_news = self._active_news
         from_news = selected_news is not None
@@ -404,6 +459,8 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         sentiment_detail = (
             text(f"sentiment.bias.{bias}") if score is not None else text("sentiment.no_direction")
         )
+        if score is None and news_hint:
+            sentiment_detail += f"\n{news_hint}"
         self._metrics["sentiment"].set_value(sentiment_value, sentiment_detail)
         impact = directional.impact if directional is not None else "unknown"
         self._metrics["impact"].set_value(text(f"sentiment.level.{impact}"))

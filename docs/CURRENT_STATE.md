@@ -1,5 +1,20 @@
 # CURRENT_STATE.md — TradingIG
 
+## Données affichées hors séance — 2026-12-13
+
+- À la connexion, la GUI V2 relit les fiches IG des valeurs suivies et
+  les références du Scanner, y compris si le catalogue local est vide.
+  Les cours du relevé restent indicatifs avant réception d’un prix frais.
+- Le Tableau de bord relie une Barrière France 40, les variantes US Tech
+  100 et Pétrole US observées aux marchés analysés, avec la mention
+  **Référence indicative** quand la liaison ne dispose pas d’une
+  qualification métier. Une note technique d’archive affiche sa date.
+- Le Tableau de bord affiche les variations de référence reçues d’IG
+  si elles permettent un aperçu et si une tendance qualifiée manque.
+  La liste vide explique la disponibilité du flux, la fermeture attestée
+  ou le nombre de bougies M1 reçues pour chacun des cinq marchés.
+  [Vérification](codex/tasks/2026-12-13_disponibilite-notes/verification.md)
+
 ## Tableau de bord opérationnel et automatisation — 2026-12-12
 
 - La GUI V2 ouvre directement le **Tableau de bord**. La tendance,

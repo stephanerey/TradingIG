@@ -207,6 +207,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._tendency = self._upcoming = self._coverage = ""
         self._followed: tuple[FollowedMarketRow, ...] = ()
         self._opportunities: tuple[OpportunityRow, ...] = ()
+        self._scanner_readiness: tuple[str, ...] = ()
         self._ledger: tuple[LedgerRow, ...] = ()
         self._ledger_summary = ""
         self._ledger_group = "open"
@@ -300,6 +301,20 @@ class TradingWorkspace(QtWidgets.QWidget):
         self.submit_button.clicked.connect(self._submit_selected)
         toolbar.addWidget(self.submit_button)
         layout.addLayout(toolbar)
+        self._opportunity_empty = _label(muted=True)
+        layout.addWidget(self._opportunity_empty)
+        self._scanner_readiness_panel = QtWidgets.QFrame()
+        self._scanner_readiness_panel.setProperty("role", "panel")
+        status_layout = QtWidgets.QVBoxLayout(self._scanner_readiness_panel)
+        status_layout.setContentsMargins(10, 8, 10, 8)
+        self._scanner_readiness_title = _label(muted=True)
+        status_layout.addWidget(self._scanner_readiness_title)
+        self._scanner_readiness_body = _label()
+        self._scanner_readiness_body.setObjectName("workspaceScannerReadiness")
+        status_layout.addWidget(self._scanner_readiness_body)
+        self._scanner_read_only = _label(muted=True)
+        status_layout.addWidget(self._scanner_read_only)
+        layout.addWidget(self._scanner_readiness_panel)
         self._opportunity_model = _RowsModel(
             self._language, _OPPORTUNITY_COLUMNS, with_checkbox=True
         )
@@ -315,8 +330,8 @@ class TradingWorkspace(QtWidgets.QWidget):
             QtWidgets.QHeaderView.ResizeToContents
         )
         layout.addWidget(self.opportunities_table, 1)
-        self._opportunity_empty = _label(muted=True)
-        layout.addWidget(self._opportunity_empty)
+        self._opportunity_spacer = QtWidgets.QWidget()
+        layout.addWidget(self._opportunity_spacer, 1)
         self.tabs.addTab(page, "")
 
     def _build_ledger(self) -> None:
@@ -389,6 +404,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         if context_changed:
             self._followed = ()
             self._opportunities = ()
+            self._scanner_readiness = ()
             self._ledger = ()
             self._ledger_summary = ""
             self._render_market()
@@ -413,6 +429,11 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._opportunities = rows
         self._render_opportunities()
 
+    def set_scanner_readiness(self, reasons: tuple[str, ...]) -> None:
+        if self._scanner_readiness != reasons:
+            self._scanner_readiness = reasons
+            self._render_opportunities()
+
     def set_submission_busy(self, busy: bool) -> None:
         self._submission_busy = busy
         self._update_submit()
@@ -436,7 +457,8 @@ class TradingWorkspace(QtWidgets.QWidget):
         self.opportunity_filter.setItemText(0, self._text("all_markets"))
         self.opportunity_filter.setItemText(1, self._text("followed"))
         self.submit_button.setText(self._text("review"))
-        self._opportunity_empty.setText(self._text("opportunity_empty"))
+        self._scanner_readiness_title.setText(self._text("scanner.title"))
+        self._scanner_read_only.setText(self._text("scanner.read_only"))
         for group, button in self._ledger_buttons.items():
             button.setText(self._text(group))
         self._detail_close.setToolTip(self._text("close_detail"))
@@ -490,7 +512,17 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._opportunity_count.setText(self._text("counts").format(
             total=len(rows), ready=sum(row.ready for row in rows)
         ))
+        self._opportunity_empty.setText(self._text(
+            "opportunity_empty" if self._opportunities else "scanner.no_proposal"
+        ))
         self._opportunity_empty.setVisible(not rows)
+        self._scanner_readiness_panel.setVisible(not self._opportunities and bool(
+            self._scanner_readiness
+        ))
+        self._scanner_readiness_body.setText("\n".join(self._scanner_readiness))
+        self._scanner_read_only.setVisible(self._mode == "read_only")
+        self.opportunities_table.setVisible(bool(rows))
+        self._opportunity_spacer.setVisible(not rows)
         self._update_submit()
         if self._detail and self._detail[0] == "opportunity":
             self._refresh_detail()

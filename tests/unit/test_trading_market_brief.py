@@ -1,14 +1,22 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
-from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
+from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
 from trading_ig_assistant.app.projections.scanner_projection import empty_scanner_projection
-from trading_ig_assistant.app.projections.trading_market_brief import project_trading_market_brief
+from trading_ig_assistant.app.projections.trading_market_brief import (
+    load_archived_technical_notes,
+    project_trading_market_brief,
+)
 from trading_ig_assistant.domain.analysis import DataState, SignalSide
 from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_sentiment import (
     MarketSentiment,
     SentimentEvidence,
@@ -16,15 +24,22 @@ from trading_ig_assistant.domain.market_sentiment import (
 )
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
+    QuarterlyGdpRelease,
     WatchItem,
     WatchSourceState,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.technical_research_journal import technical_research_account_ref
 
 _NOW = datetime(2026, 12, 12, 10, tzinfo=UTC)
 _FRANCE = CanonicalUnderlyingId.FRANCE_40
 _GERMANY = CanonicalUnderlyingId.GERMANY_40
 _GOLD = CanonicalUnderlyingId.SPOT_GOLD
+_US_TECH = CanonicalUnderlyingId.US_TECH_100
+_REFERENCE = dict(INITIAL_IG_REFERENCE_EPICS)
+_ACCOUNT = "fixture-dashboard"
 
 
 def _sentiment(market, score):
@@ -130,3 +145,146 @@ def test_fresh_m1_signals_supply_a_labelled_equity_breadth_when_news_is_sparse()
     assert brief.rows[0].technical_score == 70
     expired = project_trading_market_brief(None, scanner, now_utc=_NOW + timedelta(minutes=2))
     assert expired.global_basis == "unknown"
+
+
+def _archived_event(
+    market: CanonicalUnderlyingId, side: str, score: str, stamp: datetime,
+    *, environment: IGEnvironment = IGEnvironment.DEMO, account_id: str = _ACCOUNT,
+    identity: str = "",
+) -> JournalEvent:
+    epic = _REFERENCE[market]
+    return JournalEvent(
+        event_id=f"{environment.value}:{account_id}:{market}:{side}:{identity}",
+        timestamp_utc=stamp,
+        event_type="technical_analysis_evaluated",
+        correlation_id="scanner-closed-M1",
+        account_ref=technical_research_account_ref(environment, account_id),
+        instrument_id=epic,
+        payload={
+            "schema_version": 2,
+            "environment": environment.value,
+            "closed_candle_window": {"timeframe": "M1", "used_closed_candles": 30},
+            "scanner": {
+                "recommendation": "candidate",
+                "ranking_score": "79",
+                "components": [{"name": "technical", "score": score, "veto": False}],
+            },
+            "signal": {
+                "instrument_id": epic,
+                "data_state": "ready",
+                "side": side,
+                "signal_id": f"test-signal-{market}-{side}",
+                "generated_at_utc": (stamp - timedelta(minutes=1)).isoformat(),
+                "valid_until_utc": (stamp + timedelta(minutes=1)).isoformat(),
+            },
+        },
+    )
+
+
+def test_archived_m1_is_display_only_and_isolated_by_account_and_environment(tmp_path: Path):
+    store = SQLiteStore(tmp_path / "market-readiness.sqlite")
+    store.initialize()
+    journal = JournalEventRepository(store)
+    last_france = _NOW - timedelta(days=1, hours=3)
+    last_germany = last_france - timedelta(minutes=5)
+    journal.append_many((
+        _archived_event(_FRANCE, "buy", "75", last_france),
+        _archived_event(_GERMANY, "sell", "50", last_germany),
+        _archived_event(_US_TECH, "sell", "100", _NOW - timedelta(days=8)),
+        _archived_event(_FRANCE, "sell", "100", _NOW - timedelta(hours=1),
+                        environment=IGEnvironment.LIVE),
+        _archived_event(_FRANCE, "sell", "100", _NOW - timedelta(hours=1), account_id="other"),
+        _archived_event(_US_TECH, "sell", "100", _NOW + timedelta(days=1), identity="future"),
+    ))
+    notes = load_archived_technical_notes(
+        journal, environment=IGEnvironment.DEMO, account_id=_ACCOUNT, now_utc=_NOW,
+    )
+    brief = project_trading_market_brief(
+        None, empty_scanner_projection(1, _NOW), now_utc=_NOW,
+        followed_markets=(_FRANCE, _US_TECH), archived_technical=notes, stream_status="unavailable",
+    )
+    assert (brief.global_basis, brief.global_bias, brief.global_score) == (
+        "technical_archive", "mixed", 12,
+    )
+    assert brief.global_at_utc == last_germany
+    france, us_tech = brief.rows
+    assert (france.technical_basis, france.technical_score, france.technical_at_utc) == (
+        "archive", Decimal("75"), last_france,
+    )
+    assert us_tech.technical_basis == "unknown"
+    assert france.technical_status == us_tech.technical_status == "feed_unavailable"
+    assert len(journal.list_events()) == 6
+
+
+def test_archive_rejects_disagreement_and_nonqualifying_scores(tmp_path: Path):
+    store = SQLiteStore(tmp_path / "archive-quality.sqlite")
+    store.initialize()
+    journal = JournalEventRepository(store)
+    prior = _NOW - timedelta(days=1)
+    journal.append_many((
+        _archived_event(_FRANCE, "buy", "75", prior),
+        _archived_event(_FRANCE, "sell", "50", prior),
+        _archived_event(_GERMANY, "sell", "NaN", prior),
+    ))
+    (france,) = load_archived_technical_notes(
+        journal, environment=IGEnvironment.DEMO, account_id=_ACCOUNT, now_utc=_NOW,
+    )
+    assert france.directional_score is None
+    assert france.score == Decimal("75")
+
+
+def test_news_day_or_week_basis_keeps_its_horizon_and_background_is_separate():
+    day_france = replace(_sentiment(_FRANCE, 20), horizon=SentimentHorizon.DAY)
+    day_germany = replace(_sentiment(_GERMANY, 10), horizon=SentimentHorizon.DAY)
+    context_item = replace(
+        day_france.evidence[0].item, gdp_release=QuarterlyGdpRelease(2026, 3, Decimal("-0.2")),
+    )
+    intraday = replace(
+        day_france, horizon=SentimentHorizon.INTRADAY, score=None, evidence=(),
+        background=SentimentEvidence(context_item, -10, "gdp", _NOW + timedelta(days=25)),
+    )
+    snapshot = MarketWatchSnapshot(
+        True, False, False, (), (), sentiments=(intraday, day_france, day_germany),
+    )
+    brief = project_trading_market_brief(snapshot, None, now_utc=_NOW, followed_markets=(_FRANCE,))
+    assert (brief.global_basis, brief.global_news_horizon, brief.global_score) == (
+        "news", SentimentHorizon.DAY, 15,
+    )
+    (france,) = brief.rows
+    assert (france.news_score, france.news_horizon) == (20, SentimentHorizon.DAY)
+    assert france.background is not None
+    assert france.background.contribution == -10
+
+
+def _broker_row(
+    market: CanonicalUnderlyingId, percent_change: str, timestamp: datetime,
+    source: str = "ig-rest-market-details",
+) -> ProductRowVM:
+    return ProductRowVM(
+        epic=_REFERENCE[market], name=market.value, product_type="cfd",
+        direction="both", asset_class="indices", status="CLOSED", currency="EUR",
+        bid=None, offer=None, net_change=None, percent_change=Decimal(percent_change),
+        provenance=DataProvenance(source, None, timestamp, "fixture", Availability.STALE),
+    )
+
+
+def test_exact_broker_snapshot_supplies_signed_changes_without_an_invented_score():
+    france_stamp = _NOW - timedelta(minutes=2)
+    catalogue = CatalogueVM(1, None, (
+        _broker_row(_FRANCE, "-0.81", france_stamp),
+        _broker_row(_GERMANY, "0.12", _NOW - timedelta(minutes=1)),
+        _broker_row(_US_TECH, "40", _NOW, source="stream"),
+        _broker_row(_GOLD, "100", _NOW),
+    ), Availability.READY, _NOW)
+    brief = project_trading_market_brief(None, None, now_utc=_NOW, catalogue=catalogue)
+    assert (brief.global_basis, brief.global_score, brief.global_bias, brief.global_at_utc) == (
+        "broker_snapshot", None, "mixed", france_stamp,
+    )
+    assert [(change.market, change.percentage_change) for change in brief.global_changes] == [
+        (_FRANCE, Decimal("-0.81")), (_GERMANY, Decimal("0.12")),
+    ]
+    assert brief.scored_indices == 2
+    expired = project_trading_market_brief(
+        None, None, now_utc=_NOW + timedelta(hours=13), catalogue=catalogue,
+    )
+    assert expired.global_basis == "unknown" and not expired.global_changes

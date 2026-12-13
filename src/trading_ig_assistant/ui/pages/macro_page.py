@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.macro import MacroVM
 from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.market_sentiment_panel import MarketSentimentPanel
 from trading_ig_assistant.ui.pages.market_watch_panel import MarketWatchController, MarketWatchPanel
@@ -25,7 +26,11 @@ class MacroPage(QtWidgets.QWidget):
         if self.market_watch_panel is not None:
             self.market_watch_panel.set_background_only()
         if self.sentiment_panel is not None:
-            self.sentiment_panel.news_analysis_button.hide()
+            self.sentiment_panel.set_background_only()
+
+    def set_archived_technical(self, notes: tuple[ArchivedTechnicalNote, ...]) -> None:
+        if self.sentiment_panel is not None:
+            self.sentiment_panel.set_archived_technical(notes)
 
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()

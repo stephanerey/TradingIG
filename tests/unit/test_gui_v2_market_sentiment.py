@@ -6,8 +6,10 @@ from PyQt5 import QtGui, QtWidgets
 
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias
+from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_sentiment import MarketNewsAnalysisState, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
@@ -373,6 +375,72 @@ def test_technical_note_uses_transport_status_to_explain_wait_for_candles():
     app.processEvents()
 
 
+def test_archived_technical_score_is_dated_and_replaced_by_a_live_note() -> None:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    scanner = _scanner()
+    waiting = replace(scanner.rows[0], observed_candles=0, technical_score=None)
+    panel.set_scanner_snapshot(replace(scanner, rows=(waiting,)))
+    stamp = datetime.now(UTC) - timedelta(days=1)
+    archive = ArchivedTechnicalNote(
+        GOLD, dict(INITIAL_IG_REFERENCE_EPICS)[GOLD], Decimal("75"), stamp, 75,
+    )
+    try:
+        panel.set_archived_technical((archive,))
+        technical = panel._metrics["technical"]
+        assert technical.value.text() == "75 / 100"
+        assert f"Calcul M1 archivé · {stamp:%Y-%m-%d %H:%M} UTC" in technical.detail.text()
+        assert "0/60 bougies clôturées" in technical.detail.text()
+        too_old = replace(archive, evaluated_at_utc=stamp - timedelta(days=8))
+        panel.set_archived_technical((too_old,))
+        assert technical.value.text() == "Inconnu"
+        panel.set_archived_technical((archive,))
+        panel.set_scanner_snapshot(scanner)
+        assert technical.value.text() == "58,2 / 100"
+        assert "archivé" not in technical.detail.text()
+    finally:
+        panel.close()
+        language.close()
+        app.processEvents()
+
+
+def test_intraday_screen_points_to_a_qualified_longer_horizon_without_switching_it() -> None:
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    language = LanguageManager("fr_FR")
+    panel = MarketSentimentPanel(language)
+    panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    now = datetime.now(UTC)
+    release = replace(
+        _watch().events[0], observed_at_utc=now - timedelta(hours=7),
+        published_at_utc=now - timedelta(hours=8),
+    )
+    assessments = tuple(
+        score_market_sentiment(GOLD, (release,), as_of_utc=now, horizon=scope)
+        for scope in SentimentHorizon
+    )
+    try:
+        panel.enable_news_analysis()
+        panel.set_background_only()
+        panel.set_watch_snapshot(MarketWatchSnapshot(
+            True, False, False, (release,), (), sentiments=assessments,
+        ))
+        sentiment = panel._metrics["sentiment"]
+        assert panel.news_analysis_bar.isHidden()
+        assert panel.news_analysis_button.isHidden()
+        assert panel.horizon_combo.currentData() == SentimentHorizon.INTRADAY.value
+        assert sentiment.value.text() == "Inconnu"
+        assert "Note disponible sur « Journée · 24 h »" in sentiment.detail.text()
+        panel.horizon_combo.setCurrentIndex(panel.horizon_combo.findData(SentimentHorizon.DAY.value))
+        assert sentiment.value.text() != "Inconnu"
+        assert "24 h" not in sentiment.detail.text()
+    finally:
+        panel.close()
+        language.close()
+        app.processEvents()
+
+
 def _news_preview() -> MarketNewsAnalysisRequest:
     item = WatchItem(
         "fr-growth",
@@ -491,6 +559,9 @@ def test_news_assessment_updates_the_primary_cards_without_leaking_to_another_sc
     assert panel.evidence_table.item(0, 3).text() == "+15"
     assert proof.fact_excerpt in panel.detail.text()
     assert "Activité et croissance" in panel.evidence_table.item(0, 4).text()
+    panel.set_background_only()
+    assert panel.news_analysis_button.isHidden()
+    assert not panel.news_analysis_bar.isHidden()
     opened = []
     monkeypatch.setattr(
         QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toString())
@@ -499,9 +570,11 @@ def test_news_assessment_updates_the_primary_cards_without_leaking_to_another_sc
     assert opened == [proof.item.source_url]
 
     panel.market_combo.setCurrentIndex(panel.market_combo.findData(GOLD.value))
+    assert panel.news_analysis_bar.isHidden()
     assert panel._metrics["sentiment"].title.text() == "Note d’actualité"
     assert panel._metrics["sentiment"].value.text() != "+15 / 100"
     panel.market_combo.setCurrentIndex(panel.market_combo.findData(FRANCE.value))
+    assert not panel.news_analysis_bar.isHidden()
     assert panel._metrics["sentiment"].value.text() == "+15 / 100"
 
     contradictory = replace(

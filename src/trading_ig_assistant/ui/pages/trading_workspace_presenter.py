@@ -13,7 +13,15 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoPosition,
     DemoWorkingOrder,
 )
+from trading_ig_assistant.app.projections.account import AccountHeaderVM
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM
+from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
+    ScannerReadiness,
+    project_scanner_readiness,
+)
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.services.manual_demo_execution import (
     CONFIRMATION_LIFETIME,
     PILOT_EUROS_PER_POINT,
@@ -57,6 +65,51 @@ _SENTIMENT_REASONS = frozenset({
 _REVIEW_STATES = frozenset({
     "candidate", "waiting", "ready", "blocked", "reconcile", "sent", "rejected", "missed"
 })
+_SCANNER_QUOTE_ISSUES = frozenset({
+    "await_quote", "quote_stale", "quote_unverified", "quote_delayed",
+})
+
+
+def render_scanner_readiness(
+    workspace: TradingWorkspace,
+    scanner: ScannerVM,
+    catalogue: CatalogueVM,
+    header: AccountHeaderVM,
+    *,
+    language: LanguageManager,
+    now: datetime | None = None,
+    sentiments: tuple[MarketSentiment, ...] = (),
+) -> None:
+    rows = project_scanner_readiness(
+        scanner, catalogue, header,
+        now_utc=now if now is not None else datetime.now(UTC), sentiments=sentiments,
+    )
+    workspace.set_scanner_readiness(tuple(_scanner_reason(row, language) for row in rows))
+
+
+def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
+    group = (
+        "workspace.scanner"
+        if row.state in _SCANNER_QUOTE_ISSUES or row.state in {"market_closed", "warming_up"}
+        else "monitor.scanner.reason"
+    )
+    quote_at = _time(row.quote_at_utc, language)
+    closed_at = _time(row.status_at_utc, language)
+    reason = language.text(f"{group}.{row.state}").format(
+        observed=row.observed_candles, required=row.required_candles, time=closed_at,
+    )
+    parts = [reason]
+    if row.state in _SCANNER_QUOTE_ISSUES:
+        parts.append(language.text("workspace.scanner.candle_count").format(
+            observed=row.observed_candles, required=row.required_candles,
+        ))
+        if closed_at:
+            parts.append(language.text("workspace.scanner.last_closed").format(time=closed_at))
+        elif quote_at and row.state == "quote_stale":
+            parts.append(language.text("workspace.scanner.quote_at").format(time=quote_at))
+    elif row.state == "candidate" and row.reason:
+        parts.append(workflow_status(row.reason, language=language))
+    return f"{row.name} · " + " · ".join(filter(None, parts))
 
 
 def render_workflow(

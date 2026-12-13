@@ -19,6 +19,7 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
     ResearchExperimentVM,
 )
 from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
@@ -94,6 +95,7 @@ class PageRouter(QtCore.QObject):
         self._dashboard_snapshot: DashboardVM | None = None
         self._catalogue_snapshot: CatalogueVM | None = None
         self._scanner_snapshot: ScannerVM | None = None
+        self._archived_technical: tuple[ArchivedTechnicalNote, ...] = ()
         self._health_snapshot: tuple[HealthServiceVM, ...] = ()
         self._data_quality_snapshot: tuple[MarketSeriesHealthVM, ...] = ()
         self._research_snapshot: tuple[ResearchExperimentVM, ...] = ()
@@ -253,6 +255,7 @@ class PageRouter(QtCore.QObject):
                 macro.set_ai_key_present(self._macro_ai_key_present)
                 if self._trading_workspace is not None:
                     macro.set_background_only()
+                    macro.set_archived_technical(self._archived_technical)
                 page = macro
             elif key == "settings":
                 settings = SettingsPage(
@@ -296,6 +299,13 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("settings")
         if isinstance(page, SettingsPage):
             page.set_trading_account(*scope)
+
+    def set_archived_technical(self, notes: tuple[ArchivedTechnicalNote, ...]) -> None:
+        if notes != self._archived_technical:
+            self._archived_technical = notes
+            page = self._pages.get("macro")
+            if isinstance(page, MacroPage):
+                page.set_archived_technical(notes)
 
     def open_product_catalogue(self) -> None:
         self.open_page("scanner")

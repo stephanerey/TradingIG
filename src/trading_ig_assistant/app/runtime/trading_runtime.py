@@ -326,8 +326,17 @@ class TradingRuntime:
         return True
 
     def publish_catalogue(self, snapshot: CatalogueVM) -> bool:
+        return self.update_catalogue(snapshot.generation_id, lambda _current: snapshot)
+
+    def update_catalogue(
+        self, generation_id: int, transform: Callable[[CatalogueVM], CatalogueVM | None],
+    ) -> bool:
+        """Merge a scoped catalogue update without losing intervening quote updates."""
         with self._lock:
-            if snapshot.generation_id != self._generation_id:
+            if generation_id != self._generation_id:
+                return False
+            snapshot = transform(self._catalogue)
+            if snapshot is None or snapshot.generation_id != generation_id:
                 return False
             self._catalogue = snapshot
             scanner = build_scanner_projection(

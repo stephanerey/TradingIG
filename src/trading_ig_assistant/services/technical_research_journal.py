@@ -117,7 +117,7 @@ class TechnicalResearchRecorder:
                 account_id=account_id,
             )
         )
-        account_ref = _account_ref(environment, account_id)
+        account_ref = technical_research_account_ref(environment, account_id)
         evaluated_at = result.batch.evaluated_at_utc
         correlation_id = _stable_id(
             "technical-batch",
@@ -191,7 +191,7 @@ def _strategy_evaluations_for_result(
     environment: IGEnvironment,
     account_id: str | None,
 ) -> tuple[StrategyEvaluationRecord, ...]:
-    account_ref = _account_ref(environment, account_id)
+    account_ref = technical_research_account_ref(environment, account_id)
     evaluated_at = result.batch.evaluated_at_utc
     records: list[StrategyEvaluationRecord] = []
     for item in result.batch.items:
@@ -258,7 +258,7 @@ def _evaluation_events_for_result(
     account_id: str | None,
 ) -> tuple[JournalEvent, ...]:
     evaluated_at = result.batch.evaluated_at_utc
-    account_ref = _account_ref(environment, account_id)
+    account_ref = technical_research_account_ref(environment, account_id)
     correlation_id = _stable_id(
         "technical-batch",
         environment.value,
@@ -382,7 +382,7 @@ def _failure_event_type(reason: str) -> str:
     return "technical_analysis_failed"
 
 
-def _account_ref(environment: IGEnvironment, account_id: str | None) -> str:
+def technical_research_account_ref(environment: IGEnvironment, account_id: str | None) -> str:
     material = f"{environment.value}:{account_id or 'unselected'}"
     fingerprint = sha256(material.encode("utf-8")).hexdigest()[:16]
     return f"ig-{environment.value}:{fingerprint}"

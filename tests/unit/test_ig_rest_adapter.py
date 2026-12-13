@@ -1,8 +1,11 @@
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 
 from trading_ig_assistant.adapters.credentials import IGCredentials
 from trading_ig_assistant.adapters.ig_rest import (
     HttpResponse,
+    IGAPIError,
     IGRestAdapter,
     LiveTradingDisabledError,
     build_historical_fallback_ladder,
@@ -152,6 +155,85 @@ def test_login_and_read_only_calls_use_demo_base_url() -> None:
         request["url"].startswith("https://demo-api.ig.com") for request in http_client.requests
     )
     assert http_client.requests[-1]["headers"]["VERSION"] == "2"
+
+
+class BatchDetailsClient(FakeHttpClient):
+    def __init__(self, response_body) -> None:
+        super().__init__()
+        self.response_body = response_body
+
+    def request(self, method, url, *, headers, json_body=None, timeout):
+        if "/markets?epics=" not in url:
+            return super().request(
+                method, url, headers=headers, json_body=json_body, timeout=timeout,
+            )
+        self.requests.append({"method": method, "url": url, "headers": headers})
+        return HttpResponse(status_code=200, headers={}, body=self.response_body)
+
+
+_REQUESTED_EPICS = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP")
+
+
+def _batch_row(epic: str, name: str = "Fixture market") -> dict:
+    return {
+        "instrument": {"epic": epic, "name": name},
+        "snapshot": {"marketStatus": "CLOSED", "bid": 200, "offer": 201},
+    }
+
+
+def test_market_details_batch_is_bounded_read_only_and_returns_only_requested_rows() -> None:
+    barrier = _batch_row(_REQUESTED_EPICS[0], "France 40 Barrières Achat")
+    oil = _batch_row(_REQUESTED_EPICS[2], "Fixture oil")
+    http_client = BatchDetailsClient({"marketDetails": [oil, barrier]})
+    adapter = IGRestAdapter(environment=IGEnvironment.DEMO, http_client=http_client)
+    adapter.login(IGCredentials("demo-user", "fake-password", "fake-api-key"))
+
+    details = adapter.get_markets_details(_REQUESTED_EPICS)
+
+    assert tuple(item.epic for item in details) == (_REQUESTED_EPICS[0], _REQUESTED_EPICS[2])
+    assert details[0].instrument_name == barrier["instrument"]["name"]
+    assert details[0].raw == barrier
+    assert len(http_client.requests) == 2
+    request = http_client.requests[-1]
+    assert request["method"] == "GET"
+    assert request["headers"]["VERSION"] == "2"
+    url = urlsplit(request["url"])
+    assert url.netloc == "demo-api.ig.com" and url.path.endswith("/markets")
+    assert parse_qs(url.query) == {"epics": [",".join(_REQUESTED_EPICS)], "filter": ["ALL"]}
+
+
+@pytest.mark.parametrize(
+    "epics", (
+        ("bad&path",),
+        (_REQUESTED_EPICS[0],) * 2,
+        tuple(f"IX.PILOT.{index:02d}.IP" for index in range(51)),
+    ),
+)
+def test_market_details_batch_rejects_bad_requests_without_http(epics) -> None:
+    http_client = FakeHttpClient()
+    adapter = IGRestAdapter(environment=IGEnvironment.DEMO, http_client=http_client)
+    assert adapter.get_markets_details(()) == ()
+    with pytest.raises(ValueError):
+        adapter.get_markets_details(epics)
+    assert http_client.requests == []
+
+
+@pytest.mark.parametrize(
+    "body", (
+        {},
+        {"marketDetails": {}},
+        {"marketDetails": [_batch_row("FIXTURE.OTHER.IP")]},
+        {"marketDetails": [_batch_row(_REQUESTED_EPICS[0])] * 2},
+        {"marketDetails": [{"epic": _REQUESTED_EPICS[0], "instrument": {}}]},
+        {"marketDetails": [{**_batch_row(_REQUESTED_EPICS[0]), "epic": "FIXTURE.OTHER.IP"}]},
+    ),
+)
+def test_market_details_batch_rejects_unattested_provider_identities(body) -> None:
+    http_client = BatchDetailsClient(body)
+    adapter = IGRestAdapter(environment=IGEnvironment.DEMO, http_client=http_client)
+    adapter.login(IGCredentials("demo-user", "fake-password", "fake-api-key"))
+    with pytest.raises(IGAPIError, match="IG market details"):
+        adapter.get_markets_details(_REQUESTED_EPICS)
 
 
 def test_order_execution_methods_are_hard_blocked_in_p00() -> None:

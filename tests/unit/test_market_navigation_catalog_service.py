@@ -12,6 +12,7 @@ from trading_ig_assistant.domain.market_navigation import (
     IGProductMarketBinding,
     IGReferenceMarketDefinition,
     initial_ig_reference_epics,
+    resolve_ig_display_reference,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_navigation_catalog_service import (
@@ -22,6 +23,49 @@ from trading_ig_assistant.services.market_navigation_catalog_service import (
     LazyMarketNavigationCatalog,
     MarketNavigationCatalogError,
 )
+
+
+@pytest.mark.parametrize(
+    ("epic", "market", "reference_epic"),
+    (
+        ("IX.D.CAC.OPTCALL.IP", CanonicalUnderlyingId.FRANCE_40, "IX.D.CAC.IMF.IP"),
+        ("IX.D.NASDAQ.IEN.IP", CanonicalUnderlyingId.US_TECH_100, "IX.D.NASDAQ.IFD.IP"),
+        ("CC.D.CL.UME.IP", CanonicalUnderlyingId.US_CRUDE, "CC.D.CL.UEF.IP"),
+    ),
+)
+def test_observed_aliases_give_display_context_without_a_scanner_binding(
+    epic: str, market: CanonicalUnderlyingId, reference_epic: str,
+) -> None:
+    reference = resolve_ig_display_reference(epic, ())
+    assert reference is not None
+    assert reference.market is market
+    assert reference.reference_epic == reference_epic
+    assert reference.verified is False
+    assert reference.provenance == ("display:indicative-alias",)
+
+    registry = IGProductMarketBindingRegistry(())
+    with pytest.raises(MarketNavigationCatalogError, match="no explicit"):
+        registry.resolve(epic)
+
+
+def test_exact_configured_binding_overrides_the_indicative_reference() -> None:
+    explicit = IGProductMarketBinding(
+        "IX.D.NASDAQ.IEN.IP", CanonicalUnderlyingId.US_TECH_100, "FIXTURE.REFERENCE",
+        ("fixture:exact-broker-metadata",),
+    )
+    reference = resolve_ig_display_reference(explicit.product_epic, (explicit,))
+    assert reference is not None
+    assert reference.reference_epic == explicit.reference_epic
+    assert reference.provenance == explicit.provenance
+    assert reference.verified is True
+
+
+def test_known_self_reference_is_exact_but_similar_unattested_epic_is_unknown() -> None:
+    reference = resolve_ig_display_reference("IX.D.CAC.IMF.IP", ())
+    assert reference is not None
+    assert reference.market is CanonicalUnderlyingId.FRANCE_40
+    assert reference.verified is True
+    assert resolve_ig_display_reference("IX.D.NASDAQ.IEN.WRONG", ()) is None
 
 
 class SyntheticIGNavigationAdapter:

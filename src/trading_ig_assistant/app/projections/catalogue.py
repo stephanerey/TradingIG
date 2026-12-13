@@ -16,6 +16,13 @@ from trading_ig_assistant.domain.products import TradableProduct
 
 
 @dataclass(frozen=True)
+class MarketStatusEvidence:
+    status: str
+    source: str
+    received_at_utc: datetime
+
+
+@dataclass(frozen=True)
 class ProductRowVM:
     epic: str
     name: str
@@ -36,6 +43,7 @@ class ProductRowVM:
     strike: Decimal | None = None
     metadata_source: str | None = None
     demo_barrier: DemoBarrierObservation | None = None
+    status_provenance: MarketStatusEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +108,10 @@ def build_catalogue_projection(
                 ko_level=_decimal(product.ko_level),
                 strike=_decimal(product.strike),
                 metadata_source=source,
+                status_provenance=(
+                    MarketStatusEvidence(product.status, source, generated_at_utc)
+                    if product.status and source == "ig-rest-search-markets" else None
+                ),
             )
             for product in products
         ),
@@ -144,6 +156,8 @@ def merge_catalogue_product_details(
     *,
     product: TradableProduct,
     demo_barrier: DemoBarrierObservation | None = None,
+    market_status: str | None = None,
+    status_received_at_utc: datetime | None = None,
 ) -> CatalogueVM | None:
     """Merge one explicit REST details lookup without replacing live quote evidence."""
 
@@ -154,6 +168,13 @@ def merge_catalogue_product_details(
             rows.append(row)
             continue
         matched = True
+        status_evidence = row.status_provenance
+        if market_status and status_received_at_utc is not None and (
+            status_evidence is None or status_received_at_utc >= status_evidence.received_at_utc
+        ):
+            status_evidence = MarketStatusEvidence(
+                market_status, "ig-rest-market-details", status_received_at_utc,
+            )
         rows.append(
             replace(
                 row,
@@ -170,7 +191,10 @@ def merge_catalogue_product_details(
                 asset_class=(
                     row.asset_class if row.asset_class != "other" else product.asset_class.value
                 ),
-                status=row.status or product.status,
+                status=(
+                    market_status if status_evidence is not row.status_provenance
+                    else row.status or product.status
+                ),
                 currency=product.currency or row.currency,
                 min_size=_decimal(product.min_size),
                 max_size=_decimal(product.max_size),
@@ -179,6 +203,7 @@ def merge_catalogue_product_details(
                 strike=_decimal(product.strike),
                 metadata_source="ig-rest-market-details",
                 demo_barrier=demo_barrier,
+                status_provenance=status_evidence,
             )
         )
     return replace(snapshot, rows=tuple(rows)) if matched else None
@@ -212,6 +237,12 @@ def mark_stream_rows_stale(
                     availability=Availability.STALE,
                     reason_codes=tuple(dict.fromkeys((*row.provenance.reason_codes, reason_code))),
                 ),
+                status_provenance=(
+                    None if (
+                        row.status_provenance and row.status_provenance.source == "ig-lightstreamer"
+                    )
+                    else row.status_provenance
+                ),
             )
         )
     return replace(snapshot, rows=tuple(rows)) if changed else None
@@ -234,6 +265,10 @@ def merge_live_quote(
     availability = Availability.STALE if quote.delayed is True else Availability.READY
     if quote.delayed is True:
         reason_codes += ("BROKER_DELAYED",)
+    flag = quote.raw.get("DLG_FLAG")
+    market_state = (
+        quote.market_state or (flag.strip() if isinstance(flag, str) else "")
+    ).strip()
     rows: list[ProductRowVM] = []
     matched = False
     for row in snapshot.rows:
@@ -257,6 +292,10 @@ def merge_live_quote(
                     else row.percent_change
                 ),
                 status=quote.market_state or row.status,
+                status_provenance=(
+                    MarketStatusEvidence(market_state, "ig-lightstreamer", received_at_utc)
+                    if market_state and quote.delayed is not True else row.status_provenance
+                ),
                 demo_barrier=merge_demo_barrier_quote(
                     row.demo_barrier,
                     quote=quote,

@@ -3,26 +3,36 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from PyQt5 import QtCore
 
+from trading_ig_assistant.adapters.ig_rest import IGAPIError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.barrier_demo import build_demo_barrier_observation
 from trading_ig_assistant.app.projections.catalogue import (
+    CatalogueVM,
     ProductRowVM,
     build_catalogue_projection,
     merge_catalogue_product_details,
     merge_catalogue_snapshots,
 )
+from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
-from trading_ig_assistant.domain.instruments import MarketSummary
+from trading_ig_assistant.domain.instruments import MarketDetails, MarketSummary
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryService,
     read_discovery_report,
 )
+
+_FOLLOWED_BATCH_LIMIT = 50
+_MISSING_EPIC_RETRY_LIMIT = 8
+_DETAILS_SOURCE = "ig-rest-market-details"
 
 
 class _CatalogueSearchWorker(QtCore.QObject):
@@ -106,6 +116,8 @@ class _CatalogueDetailsWorker(QtCore.QObject):
             )
             snapshot = merge_catalogue_product_details(
                 current, product=product, demo_barrier=barrier,
+                market_status=_reported_status(details),
+                status_received_at_utc=received_at,
             )
             if snapshot is None:
                 raise RuntimeError("catalogue.product_changed")
@@ -119,10 +131,45 @@ class _CatalogueDetailsWorker(QtCore.QObject):
             self.finished.emit()
 
 
+class _FollowedDetailsJob(QtCore.QThread):
+    def __init__(
+        self, owner: CatalogueSearchController, connection: ActiveIGConnection,
+        generation: int, epics: tuple[str, ...],
+    ) -> None:
+        super().__init__(owner)
+        self.connection = connection
+        self.generation = generation
+        self.epics = epics
+        self.details: tuple[MarketDetails, ...] = ()
+        self.received_at: datetime | None = None
+
+    def run(self) -> None:
+        adapter = self.connection.adapter
+        try:
+            self.details = adapter.get_markets_details(self.epics)
+        except (IGAPIError, OSError, ValueError) as exc:
+            # A retired EPIC can make the complete request fail.
+            if isinstance(exc, IGAPIError) and "epic-not-found" in str(exc):
+                matched = []
+                for epic in self.epics[:_MISSING_EPIC_RETRY_LIMIT]:
+                    if self.isInterruptionRequested():
+                        return
+                    try:
+                        details = adapter.get_market_details(epic)
+                    except (IGAPIError, OSError, ValueError):
+                        continue
+                    instrument = details.raw.get("instrument")
+                    if isinstance(instrument, dict) and instrument.get("epic") == epic:
+                        matched.append(details)
+                self.details = tuple(matched)
+        self.received_at = datetime.now(UTC)
+
+
 class CatalogueSearchController(QtCore.QObject):
     busy_changed = QtCore.pyqtSignal(bool)
     details_busy_changed = QtCore.pyqtSignal(bool)
     error = QtCore.pyqtSignal(str)
+    followed_details_idle = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -137,6 +184,62 @@ class CatalogueSearchController(QtCore.QObject):
         self._worker: _CatalogueSearchWorker | None = None
         self._details_thread: QtCore.QThread | None = None
         self._details_worker: _CatalogueDetailsWorker | None = None
+        self._followed_job: _FollowedDetailsJob | None = None
+        self._followed_connection: ActiveIGConnection | None = None
+        self._followed_generation = -1
+        self._followed_epics: tuple[str, ...] = ()
+        self._followed_requested: set[str] = set()
+        self._closing_followed = False
+
+    def load_followed_details(self, epics: tuple[str, ...]) -> None:
+        """Read followed contracts and Scanner references once for this connection."""
+        self._followed_epics = epics
+        self._start_followed_details()
+
+    def close_followed_details(self) -> bool:
+        self._closing_followed = True
+        if self._followed_job is None:
+            return True
+        self._followed_job.requestInterruption()
+        return False
+
+    def _start_followed_details(self) -> None:
+        connection = self._runtime.active_ig_connection
+        if self._closing_followed or self._followed_job is not None or connection is None:
+            return
+        generation = self._runtime.generation_id
+        if connection is not self._followed_connection or generation != self._followed_generation:
+            self._followed_connection = connection
+            self._followed_generation = generation
+            self._followed_requested.clear()
+        epics = tuple(dict.fromkeys((*self._followed_epics, *initial_ig_reference_epics())))
+        scoped = tuple(epic for epic in epics if epic not in self._followed_requested)
+        if not scoped:
+            return
+        batch = scoped[:_FOLLOWED_BATCH_LIMIT]
+        self._followed_requested.update(batch)
+        job = _FollowedDetailsJob(self, connection, generation, batch)
+        self._followed_job = job
+        job.finished.connect(self._finish_followed_details, type=QtCore.Qt.QueuedConnection)
+        job.start()
+
+    def _finish_followed_details(self) -> None:
+        job = self._followed_job
+        assert job is not None
+        self._followed_job = None
+        if (
+            not self._closing_followed and job.received_at is not None
+            and self._runtime.active_ig_connection is job.connection
+            and self._runtime.generation_id == job.generation and job.details
+        ):
+            self._runtime.update_catalogue(
+                job.generation, lambda current: _merge_followed_details(current, job),
+            )
+        job.deleteLater()
+        if self._closing_followed:
+            self.followed_details_idle.emit()
+        else:
+            self._start_followed_details()
 
     @property
     def busy(self) -> bool:
@@ -237,3 +340,60 @@ class CatalogueSearchController(QtCore.QObject):
 
 def default_discovery_cache_path(environment: IGEnvironment) -> Path:
     return Path.home() / ".trading_ig_assistant" / f"product_discovery_{environment.value}.json"
+
+
+def _reported_status(details: MarketDetails) -> str | None:
+    snapshot = details.raw.get("snapshot")
+    status = snapshot.get("marketStatus") if isinstance(snapshot, dict) else None
+    return status if isinstance(status, str) else None
+
+
+def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> CatalogueVM:
+    assert job.received_at is not None
+    service = ProductDiscoveryService(job.connection.adapter)
+    for details in job.details:
+        previous = next((row for row in current.rows if row.epic == details.epic), None)
+        market_status = _reported_status(details)
+        product = service.classify_product(
+            MarketSummary(
+                epic=details.epic,
+                instrument_name=details.instrument_name or (previous.name if previous else ""),
+                market_status=market_status,
+            ),
+            details,
+        )
+        addition = build_catalogue_projection(
+            generation_id=job.generation, query=None, products=(product,),
+            generated_at_utc=job.received_at, source=_DETAILS_SOURCE,
+        )
+        (row,) = addition.rows
+        indicative = replace(
+            row, provenance=replace(
+                row.provenance, availability=Availability.STALE,
+                reason_codes=("BROKER_SNAPSHOT", "NO_QUOTE_TIMESTAMP"),
+            ),
+        )
+        if previous is None:
+            current = merge_catalogue_snapshots(current, replace(addition, rows=(indicative,)))
+        elif previous.provenance.source != "ig-lightstreamer":
+            current = replace(current, rows=tuple(
+                replace(
+                    item, bid=indicative.bid, offer=indicative.offer,
+                    net_change=indicative.net_change, percent_change=indicative.percent_change,
+                    provenance=indicative.provenance,
+                ) if item.epic == details.epic else item
+                for item in current.rows
+            ))
+        barrier = build_demo_barrier_observation(
+            details, expected_epic=details.epic, direction=product.direction,
+            received_at=job.received_at,
+            account_ref=opaque_ig_account_ref(job.connection.current_account_id),
+            environment=job.connection.environment,
+        ) if job.connection.current_account_id else None
+        existing_barrier = previous.demo_barrier if previous is not None else None
+        current = merge_catalogue_product_details(
+            current, product=product,
+            demo_barrier=barrier if barrier is not None else existing_barrier,
+            market_status=market_status, status_received_at_utc=job.received_at,
+        ) or current
+    return current

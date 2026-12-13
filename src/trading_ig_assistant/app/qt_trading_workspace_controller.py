@@ -17,6 +17,10 @@ from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
 )
+from trading_ig_assistant.app.projections.trading_market_brief import (
+    ArchivedTechnicalNote,
+    load_archived_technical_notes,
+)
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
@@ -57,9 +61,12 @@ class _WorkspaceWorker(QtCore.QThread):
         self.submissions = submissions
         self.refresh_ledger = refresh_ledger
         self.refresh_history = refresh_history
+        self.archived_technical: tuple[ArchivedTechnicalNote, ...] | None = None
         self.result = WorkflowSnapshot(status="unavailable")
 
     def run(self) -> None:
+        if self.refresh_history:
+            self.archived_technical = self.owner.read_technical_archive(self.scope)
         self.result = self.owner.run_operation(self)
 
 
@@ -84,6 +91,7 @@ class TradingWorkspaceController(QtCore.QObject):
         self._next_ledger = 0.0
         self._next_history = 0.0
         self.snapshot = WorkflowSnapshot()
+        self.archived_technical: tuple[ArchivedTechnicalNote, ...] = ()
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
@@ -129,7 +137,17 @@ class TradingWorkspaceController(QtCore.QObject):
             self._suspended_accounts.discard(self._account_key(current))
         self._next_refresh = self._next_ledger = self._next_history = 0
         self.snapshot = WorkflowSnapshot()
+        self.archived_technical = ()
         self.changed.emit(self.snapshot)
+
+    def read_technical_archive(self, scope: WorkspaceScope) -> tuple[ArchivedTechnicalNote, ...]:
+        try:
+            return load_archived_technical_notes(
+                self._journal, environment=scope.connection.environment,
+                account_id=scope.connection.current_account_id, now_utc=datetime.now(UTC),
+            )
+        except (OSError, ValueError, sqlite3.Error):
+            return ()
 
     def set_evidence(
         self, header: AccountHeaderVM, scanner: ScannerVM, sentiments: tuple[MarketSentiment, ...],
@@ -182,7 +200,7 @@ class TradingWorkspaceController(QtCore.QObject):
         if (
             self._closing or self.busy or scope is None or header is None
             or header.generation_id != scope.generation or header.ig_rest_status != "connected"
-            or header.product_account_type != "CFD"
+            or header.product_account_type != "CFD" and not refresh_history
         ):
             return
         started = monotonic()
@@ -206,6 +224,8 @@ class TradingWorkspaceController(QtCore.QObject):
         self._worker = None
         self.busy_changed.emit(False)
         if worker.scope is self._scope:
+            if worker.archived_technical is not None:
+                self.archived_technical = worker.archived_technical
             new = worker.result
             if not worker.refresh_ledger and not worker.submissions:
                 new = replace(new, ledger=self.snapshot.ledger)
@@ -258,6 +278,8 @@ class TradingWorkspaceController(QtCore.QObject):
         account_id = connection.current_account_id
         if not account_id or not self._scope_current(scope):
             return WorkflowSnapshot(status="context_changed")
+        if self._header is None or self._header.product_account_type != "CFD":
+            return WorkflowSnapshot()
         session = self._runtime.manual_live_session if live else self._runtime.manual_demo_session
         read_quote = (
             self._runtime.read_manual_live_quote if live else self._runtime.read_manual_demo_quote

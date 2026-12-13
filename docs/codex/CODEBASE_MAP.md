@@ -30,6 +30,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
   autorisation par compte, plafond du nombre d’engagements ou du notionnel.
 - `app/projections/trading_market_brief.py`, `services/market_news_automation.py` :
   observation agrégée, provenance de tendance et réservation bornée de l’IA.
+  La projection relit les dernières évaluations techniques du compte pour
+  l’affichage et distingue les variations indicatives reçues d’IG.
 - `ui/main_window.py` : coordonne encore les workers Qt, le streaming et Paper; la session REST read-only est désormais déléguée au runtime, qui reçoit aussi les projections legacy.
 - `app/runtime/trading_runtime.py` : session IG REST en lecture seule et snapshots GUI immuables. Les cotations du ticket LIVE sont liées au propriétaire de connexion et à la génération active.
 - `app/runtime/ig_session_runtime.py` : cycle login/compte/logout pour l’adaptateur `read_only=True`. Les opérations manuelles DEMO et LIVE réservent chacune leur portée de compte et de session.
@@ -38,7 +40,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
   environnement et aucune commande d’ordre.
 - `app/qt_ig_profiles_controller.py`, `ui/pages/ig_profile_form.py` : édition des profils V2
   dans le même coffre keyring que le contrôleur de connexion et test REST isolé sur demande.
-- `app/qt_catalogue_controller.py` : charge l'inventaire local complet sans réseau, permet un complément manuel `search_markets` et résout au double-clic les métadonnées d'un seul produit configuré via `get_market_details`, sans crawl de détails.
+- `app/qt_catalogue_controller.py` : inventaire local, recherche
+  et lecture groupée des EPICs suivis et des références à la connexion
+  V2. Une lecture exacte unique sert aussi au détail ouvert par l’utilisateur.
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
 - `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.
 - `app/qt_paper_session_controller.py` : propriétaire V2 de la session Paper locale, ouverture confirmée et réévaluée, sauvegarde/restauration explicites, publication dashboard/journal/santé SQLite; aucun chemin d'ordre IG.

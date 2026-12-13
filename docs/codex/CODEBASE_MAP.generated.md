@@ -79,6 +79,7 @@
 - `src/trading_ig_assistant/app/projections/scanner_projection.py`
 - `src/trading_ig_assistant/app/projections/scanner_ticket_review.py`
 - `src/trading_ig_assistant/app/projections/trading_market_brief.py`
+- `src/trading_ig_assistant/app/projections/workspace_scanner_readiness.py`
 - `src/trading_ig_assistant/app/qt_api_credentials_controller.py`
 - `src/trading_ig_assistant/app/qt_catalogue_controller.py`
 - `src/trading_ig_assistant/app/qt_connection_controller.py`

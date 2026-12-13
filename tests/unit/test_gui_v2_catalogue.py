@@ -2,15 +2,17 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtTest, QtWidgets
 
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
+from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.qt_catalogue_controller import CatalogueSearchController
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import Account, MarketDetails, MarketSummary
 from trading_ig_assistant.domain.market_data import Quote, opaque_ig_account_ref
+from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
 from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryResult,
@@ -120,6 +122,44 @@ def test_catalogue_search_requires_connection_and_valid_query() -> None:
     controller.search("x")
     assert errors == ["catalogue.invalid_query"]
     assert adapter.queries == []
+
+
+def test_connected_dashboard_restores_exact_followed_products_without_a_catalogue_cache() -> None:
+    class FollowedAdapter(FakeSearchAdapter):
+        requests: list[tuple[str, ...]] = []
+
+        def get_markets_details(self, epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            self.requests.append(epics)
+            return tuple(MarketDetails(epic, f"Contrat {epic}", {
+                "instrument": {"epic": epic, "name": f"Contrat {epic}", "type": "INDICES"},
+                "snapshot": {
+                    "marketStatus": "CLOSED", "bid": 8110, "offer": 8112, "percentageChange": 0.4,
+                },
+            }) for epic in epics)
+
+    app = _application()
+    adapter = FollowedAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    epics = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP")
+    controller.load_followed_details(epics)
+    for _ in range(100):
+        if controller._followed_job is None:
+            break
+        QtTest.QTest.qWait(20)
+    app.processEvents()
+    assert adapter.requests == [(*epics, *initial_ig_reference_epics())]
+    snapshot = runtime.read_catalogue()
+    assert {row.epic for row in snapshot.rows} == set((*epics, *initial_ig_reference_epics()))
+    row = next(item for item in snapshot.rows if item.epic == epics[1])
+    assert row.name == f"Contrat {epics[1]}"
+    assert row.provenance.source == "ig-rest-market-details"
+    assert row.provenance.availability is Availability.STALE and row.bid is not None
+    assert row.status_provenance is not None and row.status_provenance.status == "CLOSED"
+    assert runtime.read_manual_demo_quote(runtime.generation_id) is None
+    controller.load_followed_details(epics)
+    assert len(adapter.requests) == 1
+    assert controller.close_followed_details()
 
 
 def test_selected_product_details_enrich_metadata_without_replacing_live_quote() -> None:
