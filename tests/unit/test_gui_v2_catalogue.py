@@ -250,7 +250,7 @@ def test_automatic_catalogue_recovers_other_rows_after_market_endpoint_error(
     }
 
 
-def test_automatic_catalogue_probes_reference_before_bounded_recovery_from_batch_500() -> None:
+def test_automatic_catalogue_prioritizes_references_in_bounded_recovery_from_batch_500() -> None:
     watched = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP", "IX.D.SUNNAS.IEN.IP")
     references = initial_ig_reference_epics()
 
@@ -270,15 +270,66 @@ def test_automatic_catalogue_probes_reference_before_bounded_recovery_from_batch
     _wait_followed(controller)
     app.processEvents()
 
-    expected = [references[0], *watched, *references[1:-1]]
+    expected = [*references, *watched[:-1]]
     assert adapter.details_calls == expected
-    assert adapter.queries == ["US Crude"]
+    assert adapter.queries == []
     assert set(row.epic for row in runtime.read_catalogue().rows) == set(expected)
     assert runtime.read_manual_demo_quote(runtime.generation_id) is None
 
 
-def test_automatic_catalogue_stops_recovery_if_batch_500_also_affects_single_lookup() -> None:
-    probe = initial_ig_reference_epics()[0]
+@pytest.mark.parametrize(("failed_index", "term"), [
+    (0, "US Tech 100"), (1, "France 40"), (5, "France 40"),
+])
+def test_automatic_catalogue_recovers_other_rows_after_an_individual_500(
+    failed_index: int, term: str,
+) -> None:
+    watched = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP")
+    ordered = (*initial_ig_reference_epics(), *watched)
+    failed_epic = ordered[failed_index]
+
+    class IsolatedErrorAdapter(FakeSearchAdapter):
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            if epic == failed_epic:
+                raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+            return _closed_market_details(epic)
+
+        def search_markets(self, query: str) -> list[MarketSummary]:
+            return [*super().search_markets(query), MarketSummary(
+                failed_epic, "Produit exact", "INDICES", raw={"bid": 8120.5, "offer": 8121.5},
+            )]
+
+    app = _application()
+    adapter = IsolatedErrorAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details(watched)
+    _wait_followed(controller)
+    app.processEvents()
+
+    rows = {row.epic: row for row in runtime.read_catalogue().rows}
+    assert adapter.details_calls == list(ordered)
+    assert adapter.queries == [term]
+    assert set(rows) == set(ordered)
+    assert rows[failed_epic].provenance.source == "ig-rest-search-markets"
+    assert rows[failed_epic].provenance.availability is Availability.STALE
+    assert rows[failed_epic].status_provenance is None
+    assert runtime.read_manual_demo_quote(runtime.generation_id) is None
+
+
+@pytest.mark.parametrize(("detail_error", "maximum_attempts"), [
+    (IGHTTPError(500, {"errorCode": "system.error"}, "fixture"), 2),
+    (IGHTTPError(503, {"errorCode": "system.error"}, "fixture"), 1),
+    (IGHTTPError(403, {"errorCode": "error.public-api.exceeded-account-allowance"}, "fixture"), 1),
+    (OSError("fixture"), 1),
+])
+def test_automatic_catalogue_stops_recovery_after_repeated_500_or_incompatible_error(
+    detail_error: Exception, maximum_attempts: int,
+) -> None:
+    probes = initial_ig_reference_epics()[:2]
 
     class OutageAdapter(FakeSearchAdapter):
         batch_calls = 0
@@ -289,20 +340,20 @@ def test_automatic_catalogue_stops_recovery_if_batch_500_also_affects_single_loo
 
         def get_market_details(self, epic: str) -> MarketDetails:
             self.details_calls.append(epic)
-            raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+            raise detail_error
 
     app = _application()
     adapter = OutageAdapter()
     runtime = _connected_runtime(adapter)
     controller = CatalogueSearchController(runtime)
     controller.load_followed_details((
-        "IX.D.CAC.OPTCALL.IP", probe, *(f"TEST.MARKET.{number:02d}" for number in range(60)),
+        "IX.D.CAC.OPTCALL.IP", *probes, *(f"TEST.MARKET.{number:02d}" for number in range(60)),
     ))
     _wait_followed(controller)
     app.processEvents()
 
     assert adapter.batch_calls == 1
-    assert adapter.details_calls == [probe]
+    assert adapter.details_calls == list(probes[:maximum_attempts])
     assert adapter.queries == []
     assert runtime.read_catalogue().rows == ()
 

@@ -17,8 +17,10 @@ from trading_ig_assistant.services.market_sentiment_replay_service import (
 )
 from trading_ig_assistant.services.market_sentiment_service import (
     FED_HOLD_BEFORE,
+    qualified_news_score,
     score_market_sentiment,
 )
+from trading_ig_assistant.services.scanner_component_service import ScannerWatchEvidence
 
 if TYPE_CHECKING:
     from trading_ig_assistant.app.projections.scanner_observation import ScannerObservationRow
@@ -125,6 +127,62 @@ def current_scanner_assessment(
                 evidence=(),
             )
     return current, min(deadlines)
+
+
+def scanner_watch_evidence(
+    assessment: MarketSentiment, now: datetime,
+) -> ScannerWatchEvidence | None:
+    current, _ = current_scanner_assessment(assessment, assessment.market, now)
+    if current is None:
+        return None
+    score = qualified_news_score(current, now)
+    contributing = tuple(proof for proof in current.evidence if proof.contribution)
+    news_provenance: tuple[str, ...] = ()
+    market = f"market_watch_market:{current.market.value}"
+    if score and contributing and (
+        current.bias is (DirectionalBias.BULLISH if score > 0 else DirectionalBias.BEARISH)
+    ):
+        news_provenance = (
+            market, f"market_watch_news_score:{score:+d}",
+            f"market_watch_news_at:{current.as_of_utc.isoformat()}",
+            *(f"market_watch_proof:{proof.item.item_id}" for proof in contributing),
+        )
+    else:
+        score = None
+
+    risk = EventRisk.UNKNOWN
+    calendar_provenance: tuple[str, ...] = ()
+    event = current.next_event
+    if (
+        current.calendar_covered and current.event_risk is EventRisk.LOW
+        and current.timing == "clear" and event is None and current.hold_until_utc is None
+    ):
+        risk = EventRisk.LOW
+        calendar_provenance = (market, "market_watch_calendar:covered_clear")
+    elif (
+        event is not None and event.verification == "official"
+        and event.scheduled_at_utc is not None
+        and (event.evidence_received_at_utc or event.observed_at_utc) <= current.as_of_utc
+    ):
+        if (
+            current.event_risk is EventRisk.HIGH and current.timing == "hold"
+            and current.hold_until_utc is not None and now < current.hold_until_utc
+        ) or (
+            current.event_risk is EventRisk.MEDIUM and current.timing == "upcoming"
+            and current.calendar_covered and now < event.scheduled_at_utc
+        ):
+            risk = current.event_risk
+            calendar_provenance = (
+                market, f"market_watch_calendar:{current.timing}",
+                f"market_watch_event:{event.item_id}",
+            )
+
+    if score is None and risk is EventRisk.UNKNOWN:
+        return None
+    return ScannerWatchEvidence(
+        observed_at_utc=current.as_of_utc, news_score=score, news_confidence=current.confidence,
+        news_provenance=news_provenance, event_risk=risk, calendar_provenance=calendar_provenance,
+    )
 
 
 def _calendar_change(assessment: MarketSentiment) -> datetime | None:

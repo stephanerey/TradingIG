@@ -9,6 +9,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
+from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.qt_market_stream_controller import (
     CatalogueMarketStreamController,
 )
@@ -554,7 +555,7 @@ def test_account_stream_tick_updates_header_and_dashboard() -> None:
     assert dashboard.account_profit_loss == header.account_profit_loss
 
 
-def test_reference_chart_items_share_budget_and_feed_catalogue_quote() -> None:
+def test_reference_chart_items_share_budget_without_creating_an_exact_catalogue_price() -> None:
     app = _application()
     runtime = _runtime_with_catalogue(include_priority=True)
     adapters: list[FakeStreamAdapter] = []
@@ -577,6 +578,7 @@ def test_reference_chart_items_share_budget_and_feed_catalogue_quote() -> None:
 
     assert adapters[0].chart_subscriptions == [(["IX.D.NASDAQ.IFD.IP"], "1MINUTE")]
     assert "IX.D.NASDAQ.IFD.IP" not in adapters[0].subscriptions[-1]
+    original_catalogue = runtime.read_catalogue()
     update = ChartCandleUpdate(
         epic="IX.D.NASDAQ.IFD.IP",
         interval="1MINUTE",
@@ -592,14 +594,54 @@ def test_reference_chart_items_share_budget_and_feed_catalogue_quote() -> None:
     adapters[0].sink.on_chart(update)
     app.processEvents()
 
-    row = next(row for row in runtime.read_catalogue().rows if row.epic == "IX.D.NASDAQ.IFD.IP")
+    assert runtime.read_catalogue() == original_catalogue
+    row = next(
+        row for row in runtime.read_scanner().rows if row.reference_epic == "IX.D.NASDAQ.IFD.IP"
+    )
     assert str(row.bid) == "25010.0"
     assert str(row.offer) == "25012.0"
     assert str(row.net_change) == "198.5"
     assert str(row.percent_change) == "0.8"
+    assert row.reference_chart_provenance is not None
     assert chart_updates == [update]
-    assert len(quotes) == 1
-    assert quotes[0].net_change == 198.5
+    assert quotes == []
+
+    adapters[0].sink.on_chart(replace(update, raw={"BID_CLOSE": "25300"}))
+    app.processEvents()
+    single_side = next(
+        row for row in runtime.read_scanner().rows if row.reference_epic == update.epic
+    )
+    assert single_side.bid == Decimal("25300.0") and single_side.offer is None
+
+    exact_price = Quote(update.epic, 25110.0, 25112.0, timestamp_ms=update.timestamp_ms)
+    assert runtime.publish_live_catalogue_quote(
+        generation_id=runtime.generation_id, quote=exact_price,
+        received_at_utc=datetime(2026, 11, 9, 14, 3, tzinfo=UTC),
+    )
+    catalogue = runtime.read_catalogue()
+    adapters[0].sink.on_chart(replace(update, raw={"BID_CLOSE": "25300"}))
+    app.processEvents()
+    assert runtime.read_catalogue() == catalogue
+    after_reference = next(
+        row for row in runtime.read_scanner().rows if row.reference_epic == update.epic
+    )
+    assert after_reference.bid == Decimal("25110.0")
+    assert after_reference.offer == Decimal("25112.0")
+    assert after_reference.quote_provenance.scope == f"ig-stream:{update.epic}"
+    assert after_reference.reference_chart_provenance is not None
+    assert quotes == []
+
+    assert runtime.mark_catalogue_stream_stale(
+        generation_id=runtime.generation_id, epics=frozenset({update.epic}),
+        received_at_utc=datetime(2026, 11, 9, 14, 3, tzinfo=UTC),
+        reason_code="STREAM_SCOPE_RELEASED",
+    )
+    assert runtime.publish_catalogue(original_catalogue)
+    released = next(
+        row for row in runtime.read_scanner().rows if row.reference_epic == update.epic
+    )
+    assert released.bid == Decimal("25110.0")
+    assert released.quote_provenance.availability is Availability.STALE
 
 
 def test_reference_chart_updates_scanner_when_live_catalogue_has_no_reference_product() -> None:

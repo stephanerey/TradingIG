@@ -528,7 +528,15 @@ class TradingRuntime:
             if snapshot is None:
                 return True
             self._catalogue = snapshot
+            scanner = build_scanner_projection(
+                generation_id=generation_id,
+                catalogue=snapshot,
+                generated_at_utc=received_at_utc,
+                previous=self._scanner,
+            )
+            self._scanner = scanner
         self._notify("catalogue", snapshot)
+        self._notify("scanner", scanner)
         return True
 
     def publish_stream_status(

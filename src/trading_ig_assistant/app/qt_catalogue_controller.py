@@ -191,24 +191,25 @@ class _FollowedDetailsJob(QtCore.QThread):
                 if details.epic in expected and _is_exact_market_details(details, details.epic):
                     self.details[details.epic] = details
         except (IGAPIError, OSError, ValueError) as exc:
-            batch_internal_error = isinstance(exc, IGHTTPError) and exc.status_code == 500
-            self._record_failure(exc, "batch", batch=True)
+            batch_internal_error = _is_http_500(exc)
+            self._record_failure(exc, "batch")
 
         missing = tuple(epic for epic in self.epics if epic not in self.details)
         if batch_internal_error:
-            # Check a known reference on the single-market route before probing other EPICs.
-            reference = next(
-                (epic for epic in initial_ig_reference_epics() if epic in missing), None,
-            )
-            if reference is not None:
-                missing = (reference, *(epic for epic in missing if epic != reference))
+            # Prioritize the Scanner references when the batch cannot supply any contracts.
+            references = tuple(epic for epic in initial_ig_reference_epics() if epic in missing)
+            missing = (*references, *(epic for epic in missing if epic not in references))
+        allow_individual_500 = batch_internal_error
         for epic in missing[:_FOLLOWED_INDIVIDUAL_LIMIT]:
             if not self._may_continue():
                 return
             try:
                 details = adapter.get_market_details(epic)
             except (IGAPIError, OSError, ValueError) as exc:
-                self._record_failure(exc, "details")
+                isolated_500 = allow_individual_500 and _is_http_500(exc)
+                self._record_failure(exc, "details", recoverable=isolated_500)
+                if isolated_500:
+                    allow_individual_500 = False
                 continue
             if _is_exact_market_details(details, epic):
                 self.details[epic] = details
@@ -227,8 +228,8 @@ class _FollowedDetailsJob(QtCore.QThread):
             except (IGAPIError, OSError, ValueError) as exc:
                 self._record_failure(exc, "search")
 
-    def _record_failure(self, exc: Exception, step: str, *, batch: bool = False) -> None:
-        self.blocked = not _may_fallback_catalogue_read(exc, batch=batch)
+    def _record_failure(self, exc: Exception, step: str, *, recoverable: bool = False) -> None:
+        self.blocked = not (recoverable or _may_fallback_catalogue_read(exc, batch=step == "batch"))
         LOGGER.warning(
             "Automatic IG catalogue step=%s error=%s status=%s blocked=%s",
             step, type(exc).__name__, exc.status_code if isinstance(exc, IGHTTPError) else None,
@@ -242,6 +243,10 @@ def _is_exact_market_details(details: MarketDetails, epic: str) -> bool:
         details.epic == epic and isinstance(instrument, dict) and instrument.get("epic") == epic
         and details.raw.get("epic") in (None, epic)
     )
+
+
+def _is_http_500(exc: Exception) -> bool:
+    return isinstance(exc, IGHTTPError) and exc.status_code == 500
 
 
 def _may_fallback_catalogue_read(exc: Exception, *, batch: bool) -> bool:

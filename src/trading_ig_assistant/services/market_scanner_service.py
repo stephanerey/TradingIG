@@ -15,8 +15,15 @@ from trading_ig_assistant.domain.analysis import (
 )
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
 from trading_ig_assistant.domain.market_data import ChartCandleSeries
-from trading_ig_assistant.domain.products import TradableProduct
-from trading_ig_assistant.services.scanner_component_service import ScannerComponentService
+from trading_ig_assistant.domain.products import ProductDirection, ProductType, TradableProduct
+from trading_ig_assistant.services.product_context_projection_service import (
+    ProductContextProjection,
+    build_context_score_component,
+)
+from trading_ig_assistant.services.scanner_component_service import (
+    ScannerComponentService,
+    ScannerWatchEvidence,
+)
 from trading_ig_assistant.services.scanner_preview_service import (
     ScannerPreview,
     ScannerStrategyProfile,
@@ -43,6 +50,7 @@ class MarketScannerInput:
     execution_price_scale_verified: bool = False
     strategy_profile: ScannerStrategyProfile | None = None
     resolved_strategy_profiles: tuple[ResolvedScannerStrategyProfile, ...] = ()
+    watch_evidence: ScannerWatchEvidence | None = None
 
     def __post_init__(self) -> None:
         if self.candle_series.selected_product_epic != self.product.epic:
@@ -60,6 +68,7 @@ class MarketScannerItem:
     preview: ScannerPreview
     results: tuple[ScannerResult, ...]
     resolved_strategy_profiles: tuple[ResolvedScannerStrategyProfile, ...] = ()
+    signal_contexts: tuple[tuple[str, ProductContextProjection], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,7 +105,7 @@ class MarketScannerService:
             raise ValueError("scanner batch product epics must be unique")
 
         component_service = ScannerComponentService()
-        market_risk = component_service.market_risk_from_macro(macro_state)
+        macro_risk = component_service.market_risk_from_macro(macro_state)
         items: list[MarketScannerItem] = []
         failures: list[MarketScannerFailure] = []
         all_results: list[ScannerResult] = []
@@ -108,6 +117,22 @@ class MarketScannerService:
                 last_closed_at = (
                     series.candles[-2].timestamp + interval if preview.used_closed_candles else None
                 )
+                market_risk = component_service.market_risk_with_watch(
+                    macro_risk, item.watch_evidence,
+                )
+                signal_contexts: tuple[tuple[str, ProductContextProjection], ...] = ()
+                if (
+                    item.watch_evidence is not None
+                    and item.product.product_type is ProductType.CASH_OR_DFB
+                    and item.product.direction is ProductDirection.UNKNOWN
+                ):
+                    signal_contexts = tuple(
+                        (signal.signal_id, context)
+                        for signal in preview.consensus.signals
+                        if (context := component_service.context_from_watch(
+                            signal, item.context_component, market_risk, item.watch_evidence,
+                        )) is not None
+                    )
                 results = component_service.score_signals(
                     preview.consensus,
                     item.context_component,
@@ -120,6 +145,12 @@ class MarketScannerService:
                     component_weights=component_weights,
                     candidate_threshold=candidate_threshold,
                     watch_threshold=watch_threshold,
+                    context_by_signal={
+                        signal_id: build_context_score_component(
+                            context, weight=item.context_component.weight,
+                        )
+                        for signal_id, context in signal_contexts
+                    },
                 )
             except ValueError as exc:
                 failures.append(
@@ -134,6 +165,7 @@ class MarketScannerService:
                 preview=preview,
                 results=results,
                 resolved_strategy_profiles=item.resolved_strategy_profiles,
+                signal_contexts=signal_contexts,
             )
             items.append(market_item)
             all_results.extend(results)

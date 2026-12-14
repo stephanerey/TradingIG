@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from decimal import Decimal
 
 from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import SecretValue
-from trading_ig_assistant.app.config import AppConfig, IGEnvironment
+from trading_ig_assistant.app.config import AppConfig, IGEnvironment, ScannerExecutionCostConfig
 from trading_ig_assistant.app.qt_api_credentials_controller import ApiCredentialsController
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.domain.api_credentials import (
@@ -20,6 +22,87 @@ from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.automation_settings_panel import AutomationSettingsPanel
 from trading_ig_assistant.ui.pages.ig_profile_form import IGProfileForm, SecretField
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+
+
+class _ScannerExecutionCostsPanel(QtWidgets.QWidget):
+    _FEE_TYPES = ("cash_or_dfb", "barrier", "option", "unknown")
+
+    def __init__(
+        self,
+        language: LanguageManager,
+        config: ScannerExecutionCostConfig,
+        save: Callable[[ScannerExecutionCostConfig], None],
+    ) -> None:
+        super().__init__()
+        self._language = language
+        self._save = save
+        self._status_key = ""
+        layout = QtWidgets.QVBoxLayout(self)
+        self._explanation = QtWidgets.QLabel()
+        self._explanation.setWordWrap(True)
+        layout.addWidget(self._explanation)
+        form = QtWidgets.QFormLayout()
+        self.fields: dict[str, QtWidgets.QLineEdit] = {}
+        self._labels: dict[str, QtWidgets.QLabel] = {}
+        for fee_type in self._FEE_TYPES:
+            value = getattr(config, f"{fee_type}_fee_per_unit_per_side")
+            edit = QtWidgets.QLineEdit(self._display_fee(value))
+            edit.setClearButtonEnabled(True)
+            edit.textChanged.connect(lambda _draft: self._set_status(""))
+            label = QtWidgets.QLabel()
+            label.setBuddy(edit)
+            self.fields[fee_type] = edit
+            self._labels[fee_type] = label
+            form.addRow(label, edit)
+        layout.addLayout(form)
+        self.save = QtWidgets.QPushButton()
+        self.save.clicked.connect(self._submit)
+        layout.addWidget(self.save, alignment=QtCore.Qt.AlignLeft)
+        self.status = QtWidgets.QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        layout.addStretch(1)
+
+    def retranslate(self) -> None:
+        self._explanation.setText(self._text("explanation"))
+        for fee_type, edit in self.fields.items():
+            self._labels[fee_type].setText(self._text(fee_type))
+            edit.setPlaceholderText(self._text("placeholder"))
+        self.save.setText(self._text("save"))
+        self._set_status(self._status_key)
+
+    @QtCore.pyqtSlot()
+    def _submit(self) -> None:
+        fees: dict[str, Decimal | None] = {}
+        for fee_type, edit in self.fields.items():
+            text = edit.text().strip().replace(",", ".")
+            if text and re.fullmatch(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+", text) is None:
+                self._set_status("invalid")
+                edit.setFocus()
+                return
+            fees[f"{fee_type}_fee_per_unit_per_side"] = Decimal(text) if text else None
+        try:
+            self._save(ScannerExecutionCostConfig(**fees, defaults_initialized=True))
+        except (OSError, ValueError):
+            self._set_status("save_failed")
+            return
+        for fee_type, edit in self.fields.items():
+            edit.setText(self._display_fee(fees[f"{fee_type}_fee_per_unit_per_side"]))
+        self._set_status("saved")
+
+    def _display_fee(self, value: Decimal | None) -> str:
+        if value is None:
+            return ""
+        whole, _, fractional = format(value, "f").partition(".")
+        point = QtCore.QLocale(self._language.locale).decimalPoint()
+        return f"{whole}{point}{fractional.rstrip('0').ljust(2, '0')}"
+
+    def _set_status(self, key: str) -> None:
+        self._status_key = key
+        self.status.setText(self._text(key) if key else "")
+
+    def _text(self, key: str) -> str:
+        return self._language.text(f"settings.scanner_costs.{key}")
 
 
 class _ProviderRow(QtWidgets.QGroupBox):
@@ -137,6 +220,7 @@ class SettingsPage(QtWidgets.QWidget):
         ig_profiles_controller: IGProfilesController | None = None,
         *,
         save_trading_preferences: Callable[[TradingPreferences], None] | None = None,
+        save_scanner_execution_costs: Callable[[ScannerExecutionCostConfig], None] | None = None,
     ) -> None:
         super().__init__()
         self._language = language
@@ -145,6 +229,7 @@ class SettingsPage(QtWidgets.QWidget):
         self._ig_controller = ig_profiles_controller
         self._save_trading_preferences = save_trading_preferences
         self.automation: AutomationSettingsPanel | None = None
+        self.scanner_costs: _ScannerExecutionCostsPanel | None = None
         self._provider_rows: dict[str, _ProviderRow] = {}
         self._ig_forms: dict[IGEnvironment, IGProfileForm] = {}
         self._visible_secret: SecretField | None = None
@@ -168,11 +253,18 @@ class SettingsPage(QtWidgets.QWidget):
         self._tab_keys = PAGE_SPEC_BY_KEY["settings"].tab_keys
         if self._save_trading_preferences is not None:
             self._tab_keys = ("tab.automation", "tab.connections", "tab.interface")
+        if save_scanner_execution_costs is not None:
+            self._tab_keys = (*self._tab_keys, "tab.scanner_costs")
         for key in self._tab_keys:
             if key == "tab.automation":
                 self.automation = AutomationSettingsPanel(language, config.trading_preferences)
                 self.automation.save_requested.connect(self._save_automation)
                 panel = self.automation
+            elif key == "tab.scanner_costs" and save_scanner_execution_costs is not None:
+                self.scanner_costs = _ScannerExecutionCostsPanel(
+                    language, config.scanner_execution_costs, save_scanner_execution_costs,
+                )
+                panel = self.scanner_costs
             elif key == "tab.connections" and (
                 api_credentials_controller is not None or ig_profiles_controller is not None
             ):
@@ -276,6 +368,8 @@ class SettingsPage(QtWidgets.QWidget):
             self.tabs.setTabText(index, self._language.text(key))
         if self.automation is not None:
             self.automation.retranslate()
+        if self.scanner_costs is not None:
+            self.scanner_costs.retranslate()
         self.locale_label.setText(self._language.text("settings.language"))
         self.theme_label.setText(self._language.text("settings.theme"))
         if hasattr(self, "_provider_notice"):

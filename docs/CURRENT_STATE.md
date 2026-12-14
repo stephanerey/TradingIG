@@ -1,5 +1,19 @@
 # CURRENT_STATE.md — TradingIG
 
+## Stabilité du Scanner en séance — 2026-12-14
+
+- **Valeurs suivies** conserve les largeurs de Cours, Technique et
+  Actualité pendant les mises à jour. La note technique déjà valide
+  reste visible pendant les nouvelles réceptions de graphique.
+- Les réceptions de référence et les prix exacts du contrat ont des
+  provenances distinctes. En cas de HTTP 500 sur le lot de catalogue,
+  le repli priorise les références et isole un échec individuel.
+- **Paramètres → Frais du Scanner** enregistre les frais estimés.
+  Le Scanner peut exploiter le contexte intrajournalier qualifié de
+  la veille pour le marché évalué. Les preuves manquantes restent
+  visibles parmi les causes de blocage.
+  [Vérification](codex/tasks/2026-12-14_stabilisation-scanner/verification.md)
+
 ## Préférences et reprise du Scanner — 2026-12-14
 
 - **Paramètres → Automatisation** indique le compte IG concerné par

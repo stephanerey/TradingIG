@@ -59,6 +59,7 @@ def project_scanner_observations(
     rest_status: str,
     stream_status: str,
     sentiments: tuple[MarketSentiment, ...] = (),
+    retain_current_during_evaluation: bool = False,
 ) -> tuple[ScannerObservationRow, ...]:
     if not _is_utc(now_utc):
         raise ValueError("scanner observation timestamps must use UTC")
@@ -76,7 +77,8 @@ def project_scanner_observations(
     }
     return tuple(
         _with_context(
-            _observation(row, now_utc, state), assessments.get(row.underlying_id), now_utc
+            _observation(row, now_utc, state, retain_current_during_evaluation),
+            assessments.get(row.underlying_id), now_utc,
         )
         for row in snapshot.rows
     )
@@ -99,6 +101,7 @@ def _observation(
     row: ScannerMarketRowVM,
     now_utc: datetime,
     inactive_state: ScannerObservationState | None,
+    retain_current_during_evaluation: bool,
 ) -> ScannerObservationRow:
     evaluated_at = row.evaluated_at_utc
     if evaluated_at is not None and (not _is_utc(evaluated_at) or evaluated_at > now_utc):
@@ -116,7 +119,9 @@ def _observation(
     )
     if inactive_state is not None:
         return replace(result, state=inactive_state, reason_codes=())
-    if "ANALYSIS_PENDING" in row.reason_codes:
+    if "ANALYSIS_PENDING" in row.reason_codes and (
+        not retain_current_during_evaluation or evaluated_at is None
+    ):
         return replace(result, state=ScannerObservationState.EVALUATING)
     if row.quote_provenance.availability in (Availability.STALE, Availability.DATA_GAP):
         return replace(result, reason_codes=row.quote_provenance.reason_codes or row.reason_codes)

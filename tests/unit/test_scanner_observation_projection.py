@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from trading_ig_assistant.app.projections.catalogue import empty_catalogue_projection
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerSignalVM
 from trading_ig_assistant.app.projections.scanner_context import SCANNER_CONTEXT_MAX_AGE
@@ -12,6 +13,7 @@ from trading_ig_assistant.app.projections.scanner_observation import (
     project_scanner_observations,
 )
 from trading_ig_assistant.app.projections.scanner_projection import (
+    build_scanner_projection,
     empty_scanner_projection,
     merge_scanner_candle_progress,
     merge_scanner_reference_quote,
@@ -129,12 +131,56 @@ def test_fresh_score_stays_tied_to_its_exact_signal_and_expires_at_deadline():
         quote=Quote(epic=MARKET.reference_epic, bid=8100, offer=8101),
         received_at_utc=DEADLINE,
     )
-    assert new_quote is not None and new_quote.availability is Availability.WARMING_UP
+    assert new_quote is not None and new_quote.availability is Availability.READY
     assert new_quote.rows[0].evaluated_at_utc == NOW
     expired = _project(new_quote.rows[0], time=DEADLINE)
     assert expired.state is ScannerObservationState.EXPIRED
     assert expired.signal is None
     assert expired.technical_score is None
+
+
+def test_quote_and_unrelated_warmup_preserve_evaluated_market_until_generation_changes():
+    other = next(row for row in SNAPSHOT.rows if row.reference_epic != MARKET.reference_epic)
+    scoped = replace(SNAPSHOT, rows=(_analyzed(), other), availability=Availability.READY)
+    with_quote = merge_scanner_reference_quote(
+        scoped, quote=Quote(MARKET.reference_epic, 8100, 8101), received_at_utc=NOW,
+    )
+    assert with_quote is not None and with_quote.availability is Availability.READY
+    pending = merge_scanner_candle_progress(
+        with_quote, reference_epic=other.reference_epic, observed_candles=2,
+        required_candles=other.required_candles, generated_at_utc=NOW,
+    )
+    assert pending is not None and pending.availability is Availability.READY
+    current = build_scanner_projection(
+        generation_id=1, catalogue=empty_catalogue_projection(1, NOW),
+        generated_at_utc=NOW, previous=replace(pending, paused=True),
+    )
+    assert current.availability is Availability.READY and current.paused
+    row = next(row for row in current.rows if row.reference_epic == MARKET.reference_epic)
+    assert row.strategy_signals == (SIGNAL,)
+    assert row.reference_chart_provenance is not None
+    assert _project(row).state is ScannerObservationState.CANDIDATE
+
+    reset = build_scanner_projection(
+        generation_id=2, catalogue=empty_catalogue_projection(1, NOW),
+        generated_at_utc=NOW, previous=current,
+    )
+    assert reset.availability is Availability.UNAVAILABLE and not reset.paused
+    row = next(row for row in reset.rows if row.reference_epic == MARKET.reference_epic)
+    assert not row.strategy_signals
+    assert row.reference_chart_provenance is None
+
+
+def test_a_current_window_drop_invalidates_old_analysis():
+    dropped = merge_scanner_candle_progress(
+        replace(SNAPSHOT, rows=(_analyzed(),), availability=Availability.READY),
+        reference_epic=MARKET.reference_epic, observed_candles=2,
+        required_candles=MARKET.required_candles, generated_at_utc=NOW,
+    )
+    assert dropped is not None and dropped.availability is Availability.WARMING_UP
+    assert dropped.rows[0].evaluated_at_utc is None
+    assert dropped.rows[0].technical_score is None
+    assert _project(dropped.rows[0]).state is ScannerObservationState.WARMING_UP
 
 
 def test_contradictory_current_strategies_suppress_direction_until_opposite_signal_expires():

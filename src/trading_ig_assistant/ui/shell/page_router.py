@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from PyQt5 import QtCore, QtWidgets
 
-from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.app.config import AppConfig, ScannerExecutionCostConfig
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
 from trading_ig_assistant.app.projections.dashboard import DashboardVM
 from trading_ig_assistant.app.projections.health import HealthServiceVM
@@ -77,6 +77,7 @@ class PageRouter(QtCore.QObject):
         strategy_lab_controller: StrategyLabController | None = None,
         trading_workspace: TradingWorkspace | None = None,
         save_trading_preferences: Callable[[TradingPreferences], None] | None = None,
+        save_scanner_execution_costs: Callable[[ScannerExecutionCostConfig], None] | None = None,
     ) -> None:
         super().__init__(stack)
         self._stack = stack
@@ -89,6 +90,7 @@ class PageRouter(QtCore.QObject):
         self._strategy_lab_controller = strategy_lab_controller
         self._trading_workspace = trading_workspace
         self._save_trading_preferences = save_trading_preferences
+        self._save_scanner_execution_costs = save_scanner_execution_costs
         self._trading_account: tuple[str, str | None, str | None] = ("demo", None, None)
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
@@ -271,6 +273,7 @@ class PageRouter(QtCore.QObject):
                     self._api_credentials_controller,
                     self._ig_profiles_controller,
                     save_trading_preferences=self._save_trading_preferences,
+                    save_scanner_execution_costs=self._save_scanner_execution_costs,
                 )
                 settings.locale_requested.connect(self.locale_requested)
                 if self._save_trading_preferences is not None:

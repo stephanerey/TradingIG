@@ -8,7 +8,6 @@ from decimal import Decimal, InvalidOperation
 
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
-from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.health import public_watch_receptions
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_observation import (
@@ -38,6 +37,9 @@ from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
     MarketCandleRepository,
     MarketCandleScope,
+)
+from trading_ig_assistant.services.market_sentiment_service import (
+    qualified_news_score as qualified_news_score,
 )
 from trading_ig_assistant.services.scanner_component_service import ScannerComponentService
 from trading_ig_assistant.services.scanner_preview_service import (
@@ -184,10 +186,10 @@ def project_trading_market_brief(
     technical = {
         item.underlying_id: item
         for item in project_scanner_observations(
-            scanner, now_utc=now_utc, rest_status=rest_status, stream_status=stream_status
+            scanner, now_utc=now_utc, rest_status=rest_status, stream_status=stream_status,
+            retain_current_during_evaluation=True,
         )
     } if scanner is not None else {}
-    show_live_technical = scanner is not None and scanner.availability is Availability.READY
     archives = {
         note.market: note
         for note in sorted(
@@ -214,7 +216,7 @@ def project_trading_market_brief(
             if (row := technical.get(market)) is not None
             and (score := _signed_technical_score(row)) is not None
             and row.evaluated_at_utc is not None
-        ) if show_live_technical else ()
+        )
         if len(technical_indices) >= 2:
             indices, basis = tuple(score for _, score in technical_indices), "technical"
             global_at = min(stamp for stamp, _ in technical_indices)
@@ -269,7 +271,6 @@ def project_trading_market_brief(
                 next((news_scores[(market, horizon)] for horizon in SentimentHorizon
                       if (market, horizon) in news_scores), None),
                 archives.get(market), now_utc,
-                show_live_technical=show_live_technical,
             )
             for market in dict.fromkeys(followed_markets)
             if market in _LABELS
@@ -287,10 +288,8 @@ def _market_note(
     news: tuple[MarketSentiment, int] | None,
     archive: ArchivedTechnicalNote | None,
     now: datetime,
-    *,
-    show_live_technical: bool,
 ) -> TradingMarketNote:
-    live_score = technical.technical_score if technical and show_live_technical else None
+    live_score = technical.technical_score if technical is not None else None
     live = live_score is not None and live_score.is_finite() and 0 <= live_score <= 100
     news_assessment, score = news if news is not None else (None, None)
     archive_basis = (
@@ -616,22 +615,6 @@ def _broker_reference_changes(
     return tuple(
         change for change in changes if newest - change.received_at_utc <= _BROKER_SNAPSHOT_MAX_SPAN
     )
-
-
-def qualified_news_score(assessment: MarketSentiment, now: datetime) -> int | None:
-    if (
-        assessment.score is None or assessment.contradictory
-        or not _is_utc(assessment.as_of_utc) or assessment.as_of_utc > now
-    ):
-        return None
-    contributors = tuple(item for item in assessment.evidence if item.contribution is not None)
-    if not contributors or any(
-        item.valid_until_utc is None or now >= item.valid_until_utc
-        or (item.item.evidence_received_at_utc or item.item.observed_at_utc) > now
-        for item in contributors
-    ):
-        return None
-    return assessment.score
 
 
 def _global_bias(indices: tuple[int, ...]) -> tuple[int | None, str]:

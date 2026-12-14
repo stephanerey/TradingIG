@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from PyQt5 import QtCore
 
 from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import (
@@ -22,6 +23,7 @@ from trading_ig_assistant.domain.market_navigation import (
     INITIAL_IG_REFERENCE_EPICS,
     IGProductMarketBinding,
 )
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import (
     AssetClass,
@@ -106,6 +108,13 @@ class ScannerSessionController(QtCore.QObject):
         )
         self._unavailable_reference_epics: set[str] = set()
         self._last_analyzed_counts: dict[tuple[str | None, str], int] = {}
+        self._market_watch_snapshot: MarketWatchSnapshot | None = None
+
+    @QtCore.pyqtSlot(object)
+    def set_market_watch_snapshot(self, snapshot: object) -> None:
+        self._market_watch_snapshot = (
+            snapshot if isinstance(snapshot, MarketWatchSnapshot) else None
+        )
 
     @QtCore.pyqtSlot()
     def reset_context(self) -> None:
@@ -259,6 +268,7 @@ class ScannerSessionController(QtCore.QObject):
         connection = self._runtime.active_ig_connection
         if connection is None:
             return
+        generation = self._runtime.generation_id
         now = self._now_provider()
         products = tuple(_product_from_row(row) for row in self._runtime.read_catalogue().rows)
         if not products:
@@ -282,6 +292,12 @@ class ScannerSessionController(QtCore.QObject):
             ScoreComponentName(name): weight for name, weight in scoring.component_weights().items()
         }
         ai_snapshot = self._runtime.read_market_context()
+        watch = self._market_watch_snapshot
+        watch_by_market = {
+            assessment.market: evidence
+            for assessment in watch.sentiments
+            if (evidence := scanner_watch_evidence(assessment, now)) is not None
+        } if watch is not None and watch.running and not watch.error else {}
         macro = (
             ai_snapshot.macro_state
             if ai_snapshot is not None
@@ -313,6 +329,7 @@ class ScannerSessionController(QtCore.QObject):
                 component_weights=weights,
                 candidate_threshold=scoring.candidate_threshold,
                 watch_threshold=scoring.watch_threshold,
+                watch_by_market=watch_by_market,
             )
         except ValueError as exc:
             self.error.emit(str(exc))
@@ -344,13 +361,15 @@ class ScannerSessionController(QtCore.QObject):
                     ),
                 ),
             )
-        self._runtime.publish_scanner_analysis(
-            generation_id=self._runtime.generation_id,
+        if self._runtime.active_ig_connection is not connection:
+            return
+        published = self._runtime.publish_scanner_analysis(
+            generation_id=generation,
             result=result,
             binding_registry=binding_registry or self._bindings,
             generated_at_utc=now,
         )
-        if self._research_recorder is not None:
+        if published and self._research_recorder is not None:
             try:
                 self._research_recorder.record(
                     result,

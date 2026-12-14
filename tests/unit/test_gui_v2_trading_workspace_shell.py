@@ -14,12 +14,15 @@ from trading_ig_assistant.app.config import (
     AppConfig,
     IGEnvironment,
     WorkspaceState,
+    load_config,
     save_config,
 )
+from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
 from trading_ig_assistant.app.projections.health import HealthServiceVM
 from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
@@ -27,9 +30,13 @@ from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchSourceState
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.products import ProductType, TradableProduct
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.market_navigation_catalog_service import (
+    IGProductMarketBindingRegistry,
+)
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
 from trading_ig_assistant.services.trading_workflow import (
     TradingIdea,
@@ -123,6 +130,85 @@ def test_daily_shell_routes_tools_and_keeps_settings_separate(compact_shell):
     assert settings.automation is not None
     shell.sidebar._buttons["dashboard"].click()
     assert shell.stack.currentWidget() is page
+
+
+def test_scanner_fee_settings_persist_and_reach_the_next_scan(compact_shell, tmp_path, monkeypatch):
+    shell, runtime, _trading = compact_shell
+    config = shell._config
+    config.api_providers["openai"] = ApiProviderConfig(enabled=True)
+    config.trading_preferences = config.trading_preferences.with_account(
+        "demo", "FIXTURE-DEMO-1", AccountTradingPreferences(mode=TradingMode.MANUAL),
+    )
+    expected_unchanged = config.to_file_dict()
+    expected_unchanged.pop("scanner_execution_costs")
+
+    shell.router.open_page("settings")
+    settings = shell.stack.currentWidget()
+    assert isinstance(settings, SettingsPage)
+    panel = settings.scanner_costs
+    assert panel is not None
+    settings.tabs.setCurrentWidget(panel)
+    assert settings.tabs.tabText(settings.tabs.currentIndex()) == "Frais du Scanner"
+    assert all(not field.text() for field in panel.fields.values())
+    panel.fields["cash_or_dfb"].setText("0")
+    panel.fields["barrier"].setText("0,125")
+    panel.save.click()
+    assert panel.status.text() == shell.language.text("settings.scanner_costs.saved")
+    assert panel.fields["cash_or_dfb"].text() == "0,00"
+    assert panel.fields["barrier"].text() == "0,125"
+    assert panel.fields["option"].text() == ""
+
+    loaded = load_config(tmp_path / "settings.json")
+    saved = loaded.to_file_dict()
+    saved.pop("scanner_execution_costs")
+    assert saved == expected_unchanged
+    costs = loaded.scanner_execution_costs
+    assert config.scanner_execution_costs == costs
+    assert costs.cash_or_dfb_fee_per_unit_per_side == Decimal(0)
+    assert costs.barrier_fee_per_unit_per_side == Decimal("0.125")
+    assert costs.option_fee_per_unit_per_side is None
+
+    adapter = IGRestAdapter(
+        environment=IGEnvironment.DEMO, read_only=True, http_client=_NoTransport(),
+    )
+    connection = ActiveIGConnection(IGEnvironment.DEMO, "FIXTURE-DEMO-1", [], adapter)
+    runtime.replace_ig_connection_for_legacy_migration(connection)
+    scanner = ScannerSessionController(
+        runtime, IGProductMarketBindingRegistry(config.product_market_bindings), config,
+        reference_epics=(PILOT_EPIC,),
+    )
+    assert runtime.publish_catalogue(build_catalogue_projection(
+        generation_id=runtime.generation_id, query=None, generated_at_utc=datetime.now(UTC),
+        products=(TradableProduct(PILOT_EPIC, "France 40", ProductType.CASH_OR_DFB),),
+    ))
+    scanner_fees = []
+    original_scan = scanner._scanner.scan
+
+    def capture_fees(**kwargs):
+        scanner_fees.append(kwargs["fee_per_unit_per_side"][PILOT_EPIC])
+        return original_scan(**kwargs)
+
+    monkeypatch.setattr(scanner._scanner, "scan", capture_fees)
+    scanner._run_analysis()
+    assert scanner_fees == [Decimal(0)]
+    assert runtime.active_ig_connection is connection
+
+    panel.fields["cash_or_dfb"].setText("-1")
+    panel.save.click()
+    assert panel.status.text() == shell.language.text("settings.scanner_costs.invalid")
+    assert config.scanner_execution_costs == costs
+    assert load_config(tmp_path / "settings.json").scanner_execution_costs == costs
+
+    def failed_save(*_args):
+        raise OSError("fixture disk write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main_window_v2, "save_config", failed_save)
+        panel.fields["cash_or_dfb"].setText("1,20")
+        panel.save.click()
+    assert panel.status.text() == shell.language.text("settings.scanner_costs.save_failed")
+    assert config.scanner_execution_costs == costs
+    assert load_config(tmp_path / "settings.json").scanner_execution_costs == costs
 
 
 def _publish_account(shell, runtime, environment: IGEnvironment, account_id: str) -> None:

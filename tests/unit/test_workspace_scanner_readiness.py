@@ -184,15 +184,61 @@ def test_diagnostics_respect_closure_freshness_and_signal_scope():
     flat = _scanner_with_evaluation(catalogue, side="flat")
     for row, state in (
         (_france_40(_readiness(closed, scanner=evaluation)), "market_closed"),
-        (_france_40(_readiness(catalogue, at=late, scanner=evaluation)), "quote_stale"),
         (_france_40(_readiness(catalogue, scanner=expired)), "expired"),
         (_france_40(_readiness(catalogue, scanner=flat)), "wait"),
     ):
         assert row.state == state
         assert row.blockers == ()
 
+    active = _france_40(_readiness(catalogue, at=late, scanner=evaluation))
+    assert active.state == "restricted" and active.price_state is None
+    assert active.quote_at_utc is None and active.reference_received_at_utc == _NOW
+    stale_reference = _france_40(_readiness(
+        catalogue, at=_NOW + timedelta(minutes=2, seconds=1), scanner=evaluation,
+    ))
+    assert stale_reference.state == "restricted"
+    assert stale_reference.price_state == "reference_reception_stale"
+    assert stale_reference.blockers == active.blockers
+
     header = TradingRuntime(now_provider=lambda: _NOW).read_account_header()
     assert _readiness(catalogue, scanner=evaluation, header=replace(header, generation_id=1)) == ()
+
+
+def test_current_reference_receipt_does_not_make_an_exact_broker_price_fresh():
+    stale_observation = int((_NOW - timedelta(seconds=31)).timestamp() * 1000)
+    catalogue = merge_live_quote(
+        _catalogue(_product()), quote=Quote(_FRANCE_40, 8000, 8002, timestamp_ms=stale_observation),
+        received_at_utc=_NOW,
+    )
+    assert catalogue is not None
+    evaluation = _scanner_with_evaluation(catalogue)
+    row = _france_40(_readiness(catalogue, scanner=evaluation))
+    assert row.state == "restricted" and row.price_state == "quote_stale"
+    assert row.quote_at_utc == _NOW - timedelta(seconds=31)
+    assert row.reference_received_at_utc == _NOW
+
+
+def test_old_reference_and_snapshot_cannot_qualify_the_reference_reception():
+    catalogue = _catalogue(_product())
+    fresh = Quote(_FRANCE_40, 8000, 8002, timestamp_ms=int(_NOW.timestamp() * 1000))
+    scanner = build_scanner_projection(
+        generation_id=catalogue.generation_id, catalogue=catalogue, generated_at_utc=_NOW,
+    )
+    baseline = _france_40(_readiness(catalogue, scanner=scanner))
+    assert merge_scanner_reference_quote(
+        scanner, quote=replace(fresh, snapshot=True), received_at_utc=_NOW,
+    ) is None
+    assert baseline.reference_received_at_utc is None
+
+    old = _NOW - timedelta(minutes=3)
+    chart = merge_scanner_reference_quote(
+        scanner, quote=replace(fresh, timestamp_ms=int(old.timestamp() * 1000)),
+        received_at_utc=_NOW,
+    )
+    assert chart is not None
+    status = _france_40(_readiness(catalogue, scanner=chart))
+    assert status.state == "reference_reception_stale"
+    assert status.quote_at_utc is None
 
 
 def test_reference_fiche_requires_ready_candles_and_same_generation_catalogue():

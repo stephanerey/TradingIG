@@ -177,6 +177,23 @@ def score_market_sentiment(
     )
 
 
+def qualified_news_score(assessment: MarketSentiment, now: datetime) -> int | None:
+    if (
+        assessment.score is None or assessment.contradictory
+        or assessment.as_of_utc.tzinfo is None or assessment.as_of_utc.utcoffset() != timedelta(0)
+        or assessment.as_of_utc > now
+    ):
+        return None
+    contributors = tuple(item for item in assessment.evidence if item.contribution is not None)
+    if not contributors or any(
+        item.valid_until_utc is None or now >= item.valid_until_utc
+        or (item.item.evidence_received_at_utc or item.item.observed_at_utc) > now
+        for item in contributors
+    ):
+        return None
+    return assessment.score
+
+
 def _quarterly_gdp_background(
     market: CanonicalUnderlyingId, items: tuple[WatchItem, ...], now: datetime
 ) -> SentimentEvidence | None:

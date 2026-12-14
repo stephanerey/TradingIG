@@ -1891,6 +1891,22 @@ CATALOGS: dict[str, dict[str, str]] = {
         "tab.incidents": "Incidents",
         "tab.logs": "Journaux",
         "tab.connections": "Connexions et API",
+        "tab.scanner_costs": "Frais du Scanner",
+        "settings.scanner_costs.explanation": (
+            "Frais estimés dans la devise du produit, par unité et par côté "
+            "(ouverture ou clôture). Le Scanner évalue le spread séparément. "
+            "Laisse le champ vide si le tarif est inconnu. Saisis 0 si aucun frais "
+            "supplémentaire ne s’applique."
+        ),
+        "settings.scanner_costs.cash_or_dfb": "CFD / DFB (hors actions)",
+        "settings.scanner_costs.barrier": "Barrières",
+        "settings.scanner_costs.option": "Options",
+        "settings.scanner_costs.unknown": "Type inconnu",
+        "settings.scanner_costs.placeholder": "Inconnu",
+        "settings.scanner_costs.save": "Enregistrer les frais",
+        "settings.scanner_costs.saved": "Frais du Scanner enregistrés.",
+        "settings.scanner_costs.invalid": "Saisis un montant positif ou nul, ou laisse vide.",
+        "settings.scanner_costs.save_failed": "L’enregistrement des frais a échoué.",
         "tab.automation": "Automatisation",
         "settings.automation.account": "Ordres du compte IG connecté",
         "settings.automation.connect_account": (
@@ -1984,6 +2000,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.scanner.quote_unverified": "Heure de cotation non confirmée",
         "workspace.scanner.quote_delayed": "Cotation de référence différée",
         "workspace.scanner.quote_at": "Dernière cotation le {time}",
+        "workspace.scanner.reference_reception_stale": "Graphique de référence sans mise à jour",
+        "workspace.scanner.reference_reception_unverified": "Réception du graphique non attestée",
+        "workspace.scanner.reference_reception_delayed": "Graphique de référence différé",
+        "workspace.scanner.reference_received_at": "Dernière réception du graphique le {time}",
         "workspace.scanner.candle_count": "{observed}/{required} bougies M1 clôturées",
         "workspace.scanner.warming_up": "Préchauffage · {observed}/{required} bougies M1 clôturées",
         "workspace.open": "Positions ouvertes",
@@ -3891,6 +3911,21 @@ CATALOGS: dict[str, dict[str, str]] = {
         "tab.incidents": "Incidents",
         "tab.logs": "Logs",
         "tab.connections": "Connections and APIs",
+        "tab.scanner_costs": "Scanner fees",
+        "settings.scanner_costs.explanation": (
+            "Estimated fees in the product currency, per unit and per side "
+            "(opening or closing). The Scanner assesses the spread separately. "
+            "Leave the field blank if the fee is unknown. Enter 0 if no additional fee applies."
+        ),
+        "settings.scanner_costs.cash_or_dfb": "CFD / DFB (excluding shares)",
+        "settings.scanner_costs.barrier": "Barriers",
+        "settings.scanner_costs.option": "Options",
+        "settings.scanner_costs.unknown": "Unknown product type",
+        "settings.scanner_costs.placeholder": "Unknown",
+        "settings.scanner_costs.save": "Save fees",
+        "settings.scanner_costs.saved": "Scanner fees saved.",
+        "settings.scanner_costs.invalid": "Enter a nonnegative amount or leave the field blank.",
+        "settings.scanner_costs.save_failed": "Could not save fees.",
         "tab.automation": "Automation",
         "settings.automation.account": "Orders for the connected IG account",
         "settings.automation.connect_account": (
@@ -3982,6 +4017,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.scanner.quote_unverified": "Quote time could not be verified",
         "workspace.scanner.quote_delayed": "Delayed reference quote",
         "workspace.scanner.quote_at": "Last quote at {time}",
+        "workspace.scanner.reference_reception_stale": "Reference chart awaiting an update",
+        "workspace.scanner.reference_reception_unverified": "Reference chart reception unverified",
+        "workspace.scanner.reference_reception_delayed": "Delayed reference chart",
+        "workspace.scanner.reference_received_at": "Last chart update received at {time}",
         "workspace.scanner.candle_count": "{observed}/{required} closed M1 candles",
         "workspace.scanner.warming_up": "Warming up · {observed}/{required} closed M1 candles",
         "workspace.open": "Open positions",

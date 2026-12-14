@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -20,6 +20,10 @@ from trading_ig_assistant.domain.analysis import (
     StrategySignal,
 )
 from trading_ig_assistant.domain.macro_context import EventRisk, MacroRibbonState
+from trading_ig_assistant.services.product_context_projection_service import (
+    ProductContextLevel,
+    ProductContextProjection,
+)
 from trading_ig_assistant.services.setup_scoring_service import (
     SetupScoringService,
     build_banded_score_component,
@@ -32,6 +36,24 @@ class MarketRiskState(StrEnum):
     ELEVATED = "elevated"
     CRITICAL = "critical"
     UNKNOWN = "unknown"
+
+
+_EVENT_RISK_STATES = {
+    EventRisk.HIGH: MarketRiskState.CRITICAL,
+    EventRisk.MEDIUM: MarketRiskState.ELEVATED,
+    EventRisk.LOW: MarketRiskState.NORMAL,
+    EventRisk.UNKNOWN: MarketRiskState.UNKNOWN,
+}
+
+
+@dataclass(frozen=True)
+class ScannerWatchEvidence:
+    observed_at_utc: datetime
+    news_score: int | None
+    news_confidence: str
+    news_provenance: tuple[str, ...]
+    event_risk: EventRisk
+    calendar_provenance: tuple[str, ...]
 
 
 class ScannerComponentService:
@@ -267,20 +289,58 @@ class ScannerComponentService:
                 MarketRiskState.UNKNOWN,
                 provenance=("macro_state:unavailable",),
             )
-        normalized = {
-            EventRisk.HIGH: MarketRiskState.CRITICAL,
-            EventRisk.MEDIUM: MarketRiskState.ELEVATED,
-            EventRisk.LOW: MarketRiskState.NORMAL,
-            EventRisk.UNKNOWN: MarketRiskState.UNKNOWN,
-        }[state.event_risk]
         return self.market_risk(
-            normalized,
+            _EVENT_RISK_STATES[state.event_risk],
             observed_at_utc=state.generated_at_utc,
             provenance=(
                 "market_risk_proxy:event_risk",
                 f"macro_event_risk:{state.event_risk.value}",
                 *state.provenance,
             ),
+        )
+
+    def market_risk_with_watch(
+        self, macro_risk: ScoreComponent, watch: ScannerWatchEvidence | None,
+    ) -> ScoreComponent:
+        if watch is None or watch.event_risk is EventRisk.UNKNOWN:
+            return macro_risk
+        watch_risk = self.market_risk(
+            _EVENT_RISK_STATES[watch.event_risk], observed_at_utc=watch.observed_at_utc,
+            provenance=watch.calendar_provenance,
+        )
+        if macro_risk.score is not None and (
+            watch_risk.score is None or macro_risk.score <= watch_risk.score
+        ):
+            return macro_risk
+        return watch_risk
+
+    def context_from_watch(
+        self, signal: StrategySignal, context: ScoreComponent, risk: ScoreComponent,
+        watch: ScannerWatchEvidence,
+    ) -> ProductContextProjection | None:
+        score = watch.news_score
+        if score is None or score == 0 or signal.side is SignalSide.FLAT or context.veto:
+            return None
+        aligned = (score > 0) == (signal.side is SignalSide.BUY)
+        if aligned and context.score is not None:
+            return None
+        if not aligned:
+            level = ProductContextLevel.UNFAVORABLE
+            reason = "NEWS_OPPOSES_TECHNICAL"
+        elif (
+            risk.band not in (ScoreBand.FAVORABLE, ScoreBand.EXCEPTIONAL)
+            or watch.news_confidence not in {"medium", "high"}
+        ):
+            level = ProductContextLevel.CAUTION
+            reason = "NEWS_CONFIRMS_TECHNICAL_CAUTION"
+        else:
+            level = ProductContextLevel.ALIGNED
+            reason = "NEWS_CONFIRMS_TECHNICAL"
+        return ProductContextProjection(
+            level=level,
+            components=(f"veille: {score:+d}/100 ({watch.news_confidence})",),
+            reason_codes=(reason,),
+            provenance=watch.news_provenance,
         )
 
     def score_signals(
@@ -298,6 +358,7 @@ class ScannerComponentService:
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
         watch_threshold: Decimal = Decimal("60"),
+        context_by_signal: Mapping[str, ScoreComponent] | None = None,
     ) -> tuple[ScannerResult, ...]:
         """Build honest per-signal results; unavailable components keep totals unavailable."""
 
@@ -315,6 +376,7 @@ class ScannerComponentService:
             watch_threshold=watch_threshold,
         )
         results = []
+        selected_contexts = context_by_signal or {}
         for signal in consensus.signals:
             execution_cost = self._signal_execution_cost(
                 signal,
@@ -331,7 +393,7 @@ class ScannerComponentService:
             )
             components = (
                 technical,
-                context_component,
+                selected_contexts.get(signal.signal_id, context_component),
                 self.reward_risk(signal),
                 market_risk,
                 execution_cost,

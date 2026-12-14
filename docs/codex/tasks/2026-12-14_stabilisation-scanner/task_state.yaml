@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-14_stabilisation-scanner"
+status: verified
+objective: "Stabiliser les observations en séance et corriger les blocages confirmés."
+scope:
+  allowed: ["projections Scanner", "catalogue lecture seule", "frais et contexte Scanner", "tests fictifs"]
+  excluded: ["changement des réglages réels", "ordre IG", "relance authentifiée", "clés"]
+requirements: ["SR Method 4.1", "péremption et portée exactes", "coût et risque attestés"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1497 tests", "Qt Windows à 125 %", "lecture SQLite", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Relancer la GUI V2 et vérifier le catalogue, les notes et les états de proposition."
+stop_reason: null

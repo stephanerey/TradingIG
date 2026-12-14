@@ -122,6 +122,29 @@ def test_empty_opportunities_show_readiness_and_account_change_clears_it(workspa
     assert not body.isVisible() and not body.text()
 
 
+def test_followed_prices_and_scores_keep_their_width_during_refresh(workspace):
+    page, _language = workspace
+    followed = FollowedMarketRow("fr", "France 40", "Réf. 8000.00", "75.00/100", "Non notée")
+    sections = (1, 2, 3)
+    table = page.followed_table
+    page.set_market(followed=(followed,))
+    QtWidgets.QApplication.processEvents()
+    widths = tuple(table.columnWidth(section) for section in sections)
+
+    page.set_scanner_readiness(("France 40 · Évaluation en cours",))
+    page.set_market(followed=(replace(
+        followed, quote="≈ 100000.00 / 100001.00", technical="100.00/100 · recalcul M1",
+        news="+100/100 · 24 h",
+    ),))
+    QtWidgets.QApplication.processEvents()
+    assert tuple(table.columnWidth(section) for section in sections) == widths
+
+    table.setColumnWidth(3, widths[2] + 30)
+    page.set_market(followed=(followed,))
+    QtWidgets.QApplication.processEvents()
+    assert table.columnWidth(3) == widths[2] + 30
+
+
 def test_connected_empty_scanner_presenter_explains_missing_data(workspace):
     page, language = workspace
     now = datetime(2026, 12, 13, 0, 5, tzinfo=UTC)
@@ -136,6 +159,21 @@ def test_connected_empty_scanner_presenter_explains_missing_data(workspace):
     lines = body.text().splitlines()
     assert len(lines) == len(scanner.rows)
     assert all("cotation de référence" in line and "bougies M1 clôturées" in line for line in lines)
+
+
+def test_scanner_readiness_distinguishes_chart_reception_from_quote_freshness(workspace):
+    _page, language = workspace
+    now = datetime(2026, 12, 14, 12, 15, tzinfo=UTC)
+    row = ScannerReadiness(
+        "US Tech 100", "restricted", None, 25, 24,
+        blockers=("execution_cost_input_missing",),
+        price_state="reference_reception_stale", reference_received_at_utc=now,
+    )
+    label = _scanner_reason(row, language)
+    assert "Graphique de référence sans mise à jour" in label
+    assert "Dernière réception du graphique" in label
+    assert "Coûts d’exécution indisponibles" in label
+    assert "Cotation de référence périmée" not in label
 
 
 def test_scanner_readiness_translates_multiple_blockers_with_the_main_state(workspace):

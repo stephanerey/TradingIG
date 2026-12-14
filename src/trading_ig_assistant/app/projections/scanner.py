@@ -70,6 +70,7 @@ class ScannerMarketRowVM:
     context_safety_veto: bool = False
     indicators: tuple[ScannerIndicatorVM, ...] = ()
     selected_signal_id: str | None = None
+    reference_chart_provenance: DataProvenance | None = None
 
 
 @dataclass(frozen=True)

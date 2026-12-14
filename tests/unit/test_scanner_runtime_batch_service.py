@@ -11,7 +11,12 @@ from trading_ig_assistant.app.projections.scanner_projection import (
     empty_scanner_projection,
     merge_scanner_analysis,
 )
-from trading_ig_assistant.domain.analysis import DataState, SignalSide
+from trading_ig_assistant.domain.analysis import (
+    DataState,
+    ScoreBand,
+    ScoreComponentName,
+    SignalSide,
+)
 from trading_ig_assistant.domain.macro_context import (
     ContextSeverity,
     ContextSignal,
@@ -37,6 +42,7 @@ from trading_ig_assistant.services.market_navigation_catalog_service import (
 from trading_ig_assistant.services.multi_market_session_candle_service import (
     MultiMarketSessionCandleService,
 )
+from trading_ig_assistant.services.scanner_component_service import ScannerWatchEvidence
 from trading_ig_assistant.services.scanner_preview_service import (
     default_scanner_strategy_profile,
     required_closed_candles,
@@ -171,6 +177,46 @@ def test_demo_france_reference_scans_its_own_session_candles() -> None:
     assert len(result.batch.items) == 1
     assert result.batch.items[0].product.epic == epic
     assert len(result.batch.items[0].results) == 3
+
+
+def test_runtime_scanner_scores_and_displays_only_the_exact_market_watch_context() -> None:
+    epic = "IX.D.CAC.IMF.IP"
+    registry = IGProductMarketBindingRegistry(AppConfig().product_market_bindings)
+    service = ScannerRuntimeBatchService(registry, _session_service(registry, epic))
+    product = TradableProduct(
+        epic, "France 40 CFD", ProductType.CASH_OR_DFB, asset_class=AssetClass.INDICES,
+    )
+    unknown = MacroRibbonState(
+        schema_version=1, regime=MarketRegime.UNKNOWN, index_bias=DirectionalBias.UNKNOWN,
+        gold_bias=DirectionalBias.UNKNOWN, event_risk=EventRisk.UNKNOWN, signals=(),
+        generated_at_utc=NOW, reason_codes=(), provenance=("test:macro",),
+    )
+    result = service.scan(
+        products=(product,), environment=IGEnvironment.DEMO, account_id="DEMO-ACCOUNT",
+        resolution_seconds=60, price_basis=ChartPriceBasis.MID, macro_state=unknown,
+        evaluated_at_utc=NOW, profile_catalog=ScannerProfileCatalog(),
+        watch_by_market={
+            CanonicalUnderlyingId.FRANCE_40: ScannerWatchEvidence(
+                NOW, 35, "medium", ("test:france-news",), EventRisk.LOW, ("test:france-calendar",),
+            ),
+            CanonicalUnderlyingId.US_TECH_100: ScannerWatchEvidence(
+                NOW, -35, "medium", ("test:other-news",), EventRisk.HIGH, ("test:other-calendar",),
+            ),
+        },
+    )
+    (market,) = result.batch.items
+    buys = {signal.signal_id for signal in market.preview.signals if signal.side is SignalSide.BUY}
+    assert buys
+    assert result.context_for(epic).score_band is ScoreBand.UNKNOWN
+    for scored in market.results:
+        if scored.signal_id in buys:
+            projection = result.context_for(epic, scored.signal_id)
+            components = {component.name: component for component in scored.components}
+            assert projection.score_band is components[ScoreComponentName.CONTEXT].band
+            assert projection.score_band is ScoreBand.FAVORABLE
+            assert "test:france-news" in projection.provenance
+            assert "test:france-calendar" in components[ScoreComponentName.MARKET_RISK].provenance
+            assert not components[ScoreComponentName.MARKET_RISK].veto
 
 
 def test_runtime_batch_scans_only_exact_bound_products_and_preserves_context() -> None:

@@ -261,6 +261,17 @@ class TradingWorkspace(QtWidgets.QWidget):
         layout.addLayout(market_tools)
         self._followed_model = _RowsModel(language, _VALUE_COLUMNS)
         self.followed_table = _table(self._followed_model, "workspaceFollowed")
+        followed_header = self.followed_table.horizontalHeader()
+        metrics = self.followed_table.fontMetrics()
+        sample_widths = {
+            "quote": "≈ 000000.00 / 000000.00",
+            "technical": "100.00/100 · recalcul M1",
+            "news": "+100/100 · 24 h",
+        }
+        for column, sample in sample_widths.items():
+            section = _VALUE_COLUMNS.index(column)
+            followed_header.setSectionResizeMode(section, QtWidgets.QHeaderView.Interactive)
+            self.followed_table.setColumnWidth(section, metrics.horizontalAdvance(sample) + 22)
         self.followed_table.clicked.connect(self._open_followed)
         self.followed_table.activated.connect(self._open_followed)
         layout.addWidget(self.followed_table)

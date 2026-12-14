@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
@@ -12,6 +12,7 @@ from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
 from trading_ig_assistant.domain.market_data import ChartPriceBasis
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import TradableProduct
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.services.macro_context_service import MacroContextService
@@ -29,6 +30,7 @@ from trading_ig_assistant.services.multi_market_session_candle_service import (
 from trading_ig_assistant.services.product_context_projection_service import (
     ProductContextProjection,
 )
+from trading_ig_assistant.services.scanner_component_service import ScannerWatchEvidence
 from trading_ig_assistant.services.scanner_market_input_service import (
     ScannerMarketInputService,
 )
@@ -42,11 +44,18 @@ class ScannerRuntimeBatchResult:
     contexts: tuple[tuple[str, ProductContextProjection], ...]
     configured_product_epics: tuple[str, ...]
 
-    def context_for(self, product_epic: str) -> ProductContextProjection:
+    def context_for(
+        self, product_epic: str, signal_id: str | None = None,
+    ) -> ProductContextProjection:
         try:
-            return dict(self.contexts)[product_epic]
+            base = dict(self.contexts)[product_epic]
         except KeyError as exc:
             raise KeyError(f"Scanner context is unavailable for {product_epic}") from exc
+        if signal_id is not None:
+            for item in self.batch.items:
+                if item.product.epic == product_epic:
+                    return dict(item.signal_contexts).get(signal_id, base)
+        return base
 
 
 class ScannerRuntimeBatchService:
@@ -82,11 +91,13 @@ class ScannerRuntimeBatchService:
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
         watch_threshold: Decimal = Decimal("60"),
+        watch_by_market: Mapping[CanonicalUnderlyingId, ScannerWatchEvidence] | None = None,
     ) -> ScannerRuntimeBatchResult:
         macro_state = MacroContextService().revalidate_state(macro_state, evaluated_at_utc)
         product_by_epic = _index_products(products)
         spreads = product_spreads or {}
         fees = fee_per_unit_per_side or {}
+        watch = watch_by_market or {}
         inputs = []
         contexts: list[tuple[str, ProductContextProjection]] = []
         preparation_failures: list[MarketScannerFailure] = []
@@ -126,7 +137,9 @@ class ScannerRuntimeBatchService:
                     MarketScannerFailure(product_epic=product.epic, reason=str(exc))
                 )
                 continue
-            inputs.append(prepared.scanner_input)
+            inputs.append(replace(
+                prepared.scanner_input, watch_evidence=watch.get(binding.canonical_underlying_id),
+            ))
             contexts.append((product.epic, prepared.context))
 
         batch = self._scanner.scan(

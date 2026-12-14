@@ -36,6 +36,7 @@ from trading_ig_assistant.adapters.tavily_news import TavilyNewsConfig, TavilyNe
 from trading_ig_assistant.app.config import (
     ApiProviderConfig,
     AppConfig,
+    ScannerExecutionCostConfig,
     WorkspaceState,
     default_config_path,
     default_paper_database_path,
@@ -227,6 +228,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._market_watch_controller.snapshot_changed.connect(
                 self.router.set_market_watch_snapshot
             )
+            if self._scanner_session_controller is not None:
+                self._market_watch_controller.snapshot_changed.connect(
+                    self._scanner_session_controller.set_market_watch_snapshot
+                )
             self._market_watch_controller.publish_current()
         self._bind_api_credentials_controller()
         self._restore_workspace_state()
@@ -526,6 +531,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             strategy_lab_controller=self._strategy_lab,
             trading_workspace=workspace,
             save_trading_preferences=self._save_trading_preferences if compact else None,
+            save_scanner_execution_costs=self._save_scanner_execution_costs if compact else None,
         )
         if (
             workspace is not None and self._trading_controller is not None
@@ -555,6 +561,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         save_config(updated, self._config_path)
         self._config.trading_preferences = value
         self._sync_manual_workspace_tools()
+
+    def _save_scanner_execution_costs(self, value: ScannerExecutionCostConfig) -> None:
+        updated = replace(self._config, scanner_execution_costs=value)
+        save_config(updated, self._config_path)
+        self._config.scanner_execution_costs = value
 
     def _sync_manual_workspace_tools(self) -> None:
         if self._trading_binding is None or self._trading_runtime is None:

@@ -65,9 +65,12 @@ _SENTIMENT_REASONS = frozenset({
 _REVIEW_STATES = frozenset({
     "candidate", "waiting", "ready", "blocked", "reconcile", "sent", "rejected", "missed"
 })
-_SCANNER_QUOTE_ISSUES = frozenset({
-    "await_quote", "quote_stale", "quote_unverified", "quote_delayed",
+_SCANNER_REFERENCE_ISSUES = frozenset({
+    "reference_reception_stale", "reference_reception_unverified", "reference_reception_delayed",
 })
+_SCANNER_QUOTE_ISSUES = _SCANNER_REFERENCE_ISSUES | {
+    "await_quote", "quote_stale", "quote_unverified", "quote_delayed",
+}
 _WORKSPACE_SCANNER_STATES = _SCANNER_QUOTE_ISSUES | {
     "market_closed", "reference_missing", "warming_up",
 }
@@ -102,16 +105,25 @@ def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
         observed=row.observed_candles, required=row.required_candles, time=closed_at,
     )
     parts = [reason]
-    if row.state in _SCANNER_QUOTE_ISSUES:
-        parts.append(language.text("workspace.scanner.candle_count").format(
-            observed=row.observed_candles, required=row.required_candles,
-        ))
+    if row.state == "candidate" and row.reason:
+        parts.append(workflow_status(row.reason, language=language))
+    price_state = row.price_state or row.state
+    if price_state in _SCANNER_QUOTE_ISSUES:
+        if price_state != row.state:
+            parts.append(language.text(f"workspace.scanner.{price_state}"))
+        if row.state != "warming_up":
+            parts.append(language.text("workspace.scanner.candle_count").format(
+                observed=row.observed_candles, required=row.required_candles,
+            ))
+        received_at = _time(row.reference_received_at_utc, language)
         if closed_at:
             parts.append(language.text("workspace.scanner.last_closed").format(time=closed_at))
-        elif quote_at and row.state == "quote_stale":
+        elif received_at and price_state in _SCANNER_REFERENCE_ISSUES:
+            parts.append(language.text("workspace.scanner.reference_received_at").format(
+                time=received_at,
+            ))
+        elif quote_at and price_state == "quote_stale":
             parts.append(language.text("workspace.scanner.quote_at").format(time=quote_at))
-    elif row.state == "candidate" and row.reason:
-        parts.append(workflow_status(row.reason, language=language))
     parts.extend(language.text(f"monitor.scanner.reason.{blocker}") for blocker in row.blockers)
     return f"{row.name} · " + " · ".join(filter(None, parts))
 

@@ -149,11 +149,16 @@ def test_fresh_m1_signals_supply_a_labelled_equity_breadth_when_news_is_sparse()
         )
 
     scanner = replace(
-        initial, availability=Availability.READY, rows=tuple(map(qualify, initial.rows))
+        initial, availability=Availability.WARMING_UP, rows=tuple(
+            replace(qualify(row), reason_codes=("ANALYSIS_PENDING",))
+            if row.underlying_id == _FRANCE else qualify(row)
+            for row in initial.rows
+        ),
     )
     brief = project_trading_market_brief(None, scanner, now_utc=_NOW, followed_markets=(_FRANCE,))
     assert (brief.global_basis, brief.global_bias, brief.global_score) == ("technical", "mixed", 10)
     assert brief.rows[0].technical_score == 70
+    assert brief.rows[0].technical_basis == "live"
     expired = project_trading_market_brief(None, scanner, now_utc=_NOW + timedelta(minutes=2))
     assert expired.global_basis == "unknown"
 

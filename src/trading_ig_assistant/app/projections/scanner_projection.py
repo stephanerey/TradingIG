@@ -37,6 +37,7 @@ from trading_ig_assistant.services.scanner_runtime_batch_service import ScannerR
 _DEFAULT_REQUIRED_CLOSED_CANDLES = required_closed_candles(
     default_scanner_strategy_profile()
 )
+_REFERENCE_CHART = "LIVE_REFERENCE_CHART_QUOTE"
 
 _MARKET_NAMES = {
     CanonicalUnderlyingId.US_TECH_100: "US Tech 100",
@@ -63,12 +64,14 @@ def build_scanner_projection(
     previous: ScannerVM | None = None,
 ) -> ScannerVM:
     """Keep all configured markets visible while analysis is still warming up."""
-    products = {row.epic: row for row in catalogue.rows}
-    preserve_previous = previous is not None and previous.generation_id == generation_id
+    products = {row.epic: row for row in catalogue.rows} if (
+        catalogue.generation_id == generation_id
+    ) else {}
+    scoped_previous = (
+        previous if previous is not None and previous.generation_id == generation_id else None
+    )
     previous_by_id = (
-        {}
-        if not preserve_previous
-        else {row.underlying_id: row for row in previous.rows}
+        {row.underlying_id: row for row in scoped_previous.rows} if scoped_previous else {}
     )
     rows = tuple(
         _row(
@@ -83,16 +86,9 @@ def build_scanner_projection(
     return ScannerVM(
         generation_id=generation_id,
         rows=rows,
-        availability=(
-            previous.availability
-            if preserve_previous and previous.availability is Availability.READY
-            else (
-                Availability.WARMING_UP
-                if any(row.bid is not None or row.offer is not None for row in rows)
-                else Availability.UNAVAILABLE
-            )
-        ),
+        availability=_availability(rows),
         generated_at_utc=generated_at_utc,
+        paused=scoped_previous.paused if scoped_previous else False,
     )
 
 
@@ -118,44 +114,54 @@ def merge_scanner_reference_quote(
     received_at_utc: datetime,
 ) -> ScannerVM | None:
     """Merge an attested reference CHART quote without inventing a catalogue product."""
+    if quote.snapshot:
+        return None
     rows: list[ScannerMarketRowVM] = []
     matched = False
     for row in snapshot.rows:
         if row.reference_epic != quote.epic:
             rows.append(row)
             continue
+        delayed = quote.delayed is True
+        observed_at = _quote_observed_at_utc(quote.timestamp_ms)
+        previous_chart = row.reference_chart_provenance
+        if (
+            previous_chart is not None and previous_chart.observed_at_utc is not None
+            and observed_at is not None and observed_at < previous_chart.observed_at_utc
+        ):
+            rows.append(row)
+            continue
         matched = True
-        rows.append(
-            replace(
-                row,
-                bid=Decimal(str(quote.bid)) if quote.bid is not None else row.bid,
-                offer=Decimal(str(quote.offer)) if quote.offer is not None else row.offer,
-                net_change=(
-                    Decimal(str(quote.net_change))
-                    if quote.net_change is not None
-                    else row.net_change
-                ),
-                percent_change=(
-                    Decimal(str(quote.percent_change))
-                    if quote.percent_change is not None
-                    else row.percent_change
-                ),
-                quote_provenance=DataProvenance(
-                    source="ig-lightstreamer",
-                    observed_at_utc=_quote_observed_at_utc(quote.timestamp_ms),
-                    received_at_utc=received_at_utc,
-                    scope=f"ig-chart:{quote.epic}",
-                    availability=Availability.READY,
-                    reason_codes=("LIVE_REFERENCE_CHART_QUOTE",),
-                ),
-            )
+        provenance = DataProvenance(
+            source="ig-lightstreamer",
+            observed_at_utc=observed_at,
+            received_at_utc=received_at_utc,
+            scope=f"ig-chart:{quote.epic}",
+            availability=Availability.STALE if delayed else Availability.READY,
+            reason_codes=(_REFERENCE_CHART, *(("BROKER_DELAYED",) if delayed else ())),
         )
+        if row.quote_provenance.scope == f"ig-stream:{quote.epic}":
+            # The exact PRICE channel owns its own data and freshness, even when stale.
+            rows.append(replace(row, reference_chart_provenance=provenance))
+            continue
+        rows.append(replace(
+            row,
+            bid=Decimal(str(quote.bid)) if quote.bid is not None else None,
+            offer=Decimal(str(quote.offer)) if quote.offer is not None else None,
+            net_change=Decimal(str(quote.net_change)) if quote.net_change is not None else None,
+            percent_change=(
+                Decimal(str(quote.percent_change)) if quote.percent_change is not None else None
+            ),
+            quote_provenance=provenance,
+            reference_chart_provenance=provenance,
+        ))
     if not matched:
         return None
+    updated = tuple(rows)
     return replace(
         snapshot,
-        rows=tuple(rows),
-        availability=Availability.WARMING_UP,
+        rows=updated,
+        availability=_availability(updated),
         generated_at_utc=received_at_utc,
     )
 
@@ -178,52 +184,39 @@ def _row(
     generated_at_utc: datetime,
     previous: ScannerMarketRowVM | None,
 ) -> ScannerMarketRowVM:
-    retained_reference_quote = (
-        product is None
+    exact_scope = f"ig-stream:{reference_epic}"
+    retained_stream_quote = (
+        (product is None or product.provenance.scope != exact_scope)
         and previous is not None
         and previous.quote_provenance.source == "ig-lightstreamer"
-        and "LIVE_REFERENCE_CHART_QUOTE" in previous.quote_provenance.reason_codes
+        and (
+            _REFERENCE_CHART in previous.quote_provenance.reason_codes
+            or (product is not None and previous.quote_provenance.scope == exact_scope)
+        )
     )
-    if product is None:
-        provenance = (
-            previous.quote_provenance
-            if retained_reference_quote
-            else DataProvenance(
-                source="scanner-configured-universe",
-                observed_at_utc=None,
-                received_at_utc=generated_at_utc,
-                scope=f"ig-reference:{reference_epic}",
-                availability=Availability.UNAVAILABLE,
-                reason_codes=("REFERENCE_QUOTE_UNAVAILABLE",),
-            )
+    if retained_stream_quote:
+        provenance = previous.quote_provenance
+    elif product is None:
+        provenance = DataProvenance(
+            source="scanner-configured-universe",
+            observed_at_utc=None,
+            received_at_utc=generated_at_utc,
+            scope=f"ig-reference:{reference_epic}",
+            availability=Availability.UNAVAILABLE,
+            reason_codes=("REFERENCE_QUOTE_UNAVAILABLE",),
         )
     else:
         provenance = product.provenance
+    priced = previous if retained_stream_quote else product
     return ScannerMarketRowVM(
         underlying_id=underlying_id.value,
         reference_epic=reference_epic,
         name=_MARKET_NAMES[underlying_id],
         asset_class=_ASSET_CLASSES[underlying_id],
-        bid=(
-            product.bid
-            if product is not None
-            else previous.bid if retained_reference_quote else None
-        ),
-        offer=(
-            product.offer
-            if product is not None
-            else previous.offer if retained_reference_quote else None
-        ),
-        net_change=(
-            product.net_change
-            if product is not None
-            else previous.net_change if retained_reference_quote else None
-        ),
-        percent_change=(
-            product.percent_change
-            if product is not None
-            else previous.percent_change if retained_reference_quote else None
-        ),
+        bid=priced.bid if priced is not None else None,
+        offer=priced.offer if priced is not None else None,
+        net_change=priced.net_change if priced is not None else None,
+        percent_change=priced.percent_change if priced is not None else None,
         quote_provenance=provenance,
         technical_score=previous.technical_score if previous is not None else None,
         context_score=previous.context_score if previous is not None else None,
@@ -247,6 +240,7 @@ def _row(
         context_safety_veto=previous.context_safety_veto if previous is not None else False,
         indicators=previous.indicators if previous is not None else (),
         selected_signal_id=previous.selected_signal_id if previous is not None else None,
+        reference_chart_provenance=previous.reference_chart_provenance if previous else None,
     )
 
 
@@ -283,7 +277,10 @@ def merge_scanner_candle_progress(
             context_safety_veto=False if warming else row.context_safety_veto,
             signal_direction="unknown" if warming else row.signal_direction,
             recommendation="unavailable" if warming else row.recommendation,
-            reason_codes=(reason,),
+            reason_codes=(
+                tuple(dict.fromkeys((*row.reason_codes, reason)))
+                if not warming and row.evaluated_at_utc is not None else (reason,)
+            ),
             evaluated_at_utc=None if warming else row.evaluated_at_utc,
             strategy_signals=() if warming else row.strategy_signals,
             indicators=() if warming else row.indicators,
@@ -293,10 +290,11 @@ def merge_scanner_candle_progress(
         changed = updated != row
     if not changed:
         return None
+    updated = tuple(rows)
     return replace(
         snapshot,
-        rows=tuple(rows),
-        availability=Availability.WARMING_UP,
+        rows=updated,
+        availability=_availability(updated),
         generated_at_utc=generated_at_utc,
     )
 
@@ -327,7 +325,6 @@ def merge_scanner_analysis(
                 )
 
     rows = []
-    evaluated_any = False
     for row in snapshot.rows:
         choices = candidates.get(row.underlying_id, [])
         if not choices:
@@ -338,7 +335,9 @@ def merge_scanner_analysis(
         technical = components.get(ScoreComponentName.TECHNICAL)
         context = components.get(ScoreComponentName.CONTEXT)
         try:
-            context_projection = result.context_for(selected_signal.instrument_id)
+            context_projection = result.context_for(
+                selected_signal.instrument_id, selected_signal.signal_id,
+            )
         except KeyError:
             context_projection = None
         rows.append(
@@ -382,13 +381,29 @@ def merge_scanner_analysis(
                 selected_signal_id=selected_signal.signal_id,
             )
         )
-        evaluated_any = True
+    updated = tuple(rows)
     return replace(
         snapshot,
-        rows=tuple(rows),
-        availability=Availability.READY if evaluated_any else snapshot.availability,
+        rows=updated,
+        availability=_availability(updated),
         generated_at_utc=generated_at_utc,
     )
+
+
+def _availability(rows: tuple[ScannerMarketRowVM, ...]) -> Availability:
+    if any(
+        row.evaluated_at_utc is not None
+        and any(signal.data_state == DataState.READY for signal in row.strategy_signals)
+        for row in rows
+    ):
+        return Availability.READY
+    if any(
+        row.observed_candles > 0 or row.quote_provenance.availability is Availability.READY
+        or row.bid is not None or row.offer is not None
+        for row in rows
+    ):
+        return Availability.WARMING_UP
+    return Availability.UNAVAILABLE
 
 
 def _analysis_sort_key(choice: tuple[object, object]) -> tuple[int, Decimal, str]:

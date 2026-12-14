@@ -45,11 +45,15 @@ docs/prd/                              # PRD produit et addendum GUI V2
   dans le même coffre keyring que le contrôleur de connexion et test REST isolé sur demande.
 - `app/qt_catalogue_controller.py` : inventaire local, recherche
   et lecture groupée des EPICs suivis et des références à la connexion
-  V2. Des lectures exactes et recherches bornées complètent les lots partiels
-  ou réagissent à un HTTP 500 du lot par une première fiche de référence.
+  V2. Des lectures exactes et recherches bornées complètent les lots partiels.
+  Après un HTTP 500 du lot, les références sont prioritaires et un échec
+  HTTP 500 individuel peut être isolé.
   Une lecture exacte unique sert aussi au détail ouvert par l’utilisateur.
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
-- `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.
+- `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute pour les cinq
+  références, suivi du préchauffage et réévaluation du Scanner à chaque bougie.
+  Le contexte intrajournalier qualifié est associé au sous-jacent du contrat.
+  Les prix exacts du flux PRICE sont distincts des réceptions CHART.
 - `app/qt_paper_session_controller.py` : propriétaire V2 de la session Paper locale, ouverture confirmée et réévaluée, sauvegarde/restauration explicites, publication dashboard/journal/santé SQLite; aucun chemin d'ordre IG.
 - `app/qt_research_read_model_controller.py`, `services/research_read_model_service.py` :
   lectures de supervision, diagnostics et Strategy Lab en arrière-plan.
@@ -69,8 +73,9 @@ docs/prd/                              # PRD produit et addendum GUI V2
 - `app/projections/scanner_observation.py` : état avant soumission pour le
   tableau de bord, construit avec le signal exact, sa validité et le flux
   actif. Le routeur impose la génération courante du compte.
-- `app/projections/scanner_context.py` : lecture intrajournalière des
-  preuves de la veille appliquées aux filtres consultatifs du replay.
+- `app/projections/scanner_context.py` : validation intrajournalière des
+  preuves de la veille pour le classement du Scanner et les contrôles
+  d’actualité de la proposition.
 - `app/projections/scanner_ticket_review.py` : échéance de la temporisation
   et réévaluation du candidat exact après la fenêtre. `ui/shell/page_router.py`
   transmet les notes de la veille à `ui/pages/watchlist_page.py`, qui suit

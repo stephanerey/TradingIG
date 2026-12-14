@@ -10,7 +10,7 @@ from trading_ig_assistant.app.projections.catalogue import (
     CatalogueVM,
     MarketStatusEvidence,
 )
-from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
@@ -25,6 +25,9 @@ _ANALYSIS_BLOCKERS = (
     ("missing_context", {"MISSING_CONTEXT"}),
     ("missing_market_risk", {"MARKET_RISK_UNKNOWN", "MISSING_MARKET_RISK"}),
 )
+# A reference CHART publishes M1 observations. The receipt monitor tolerates one
+# additional interval. PRICE freshness still uses QUOTE_FRESHNESS_SECONDS.
+_REFERENCE_RECEPTION_MAX_AGE = timedelta(minutes=2)
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,8 @@ class ScannerReadiness:
     quote_at_utc: datetime | None = None
     status_at_utc: datetime | None = None
     blockers: tuple[str, ...] = ()
+    price_state: str | None = None
+    reference_received_at_utc: datetime | None = None
 
 
 def project_scanner_readiness(
@@ -54,6 +59,7 @@ def project_scanner_readiness(
     observations = project_scanner_observations(
         scanner, now_utc=now_utc, rest_status=header.ig_rest_status,
         stream_status=header.ig_stream_status, sentiments=sentiments,
+        retain_current_during_evaluation=True,
     )
     result = []
     for market, observation in zip(scanner.rows, observations, strict=True):
@@ -61,6 +67,10 @@ def project_scanner_readiness(
         reason = None
         status_at = None
         blockers = ()
+        price_state = None
+        provenance = market.quote_provenance
+        chart_only = provenance.scope == f"ig-chart:{market.reference_epic}"
+        reference = market.reference_chart_provenance or (provenance if chart_only else None)
         if observation.state not in (
             ScannerObservationState.DISCONNECTED, ScannerObservationState.PAUSED,
         ):
@@ -72,10 +82,14 @@ def project_scanner_readiness(
                 if now_utc - status_at <= timedelta(seconds=QUOTE_FRESHNESS_SECONDS):
                     state = "market_closed"
             if state not in ("market_closed", "feed_unavailable"):
-                quote_issue = _quote_issue(market, now_utc)
-                if quote_issue:
+                quote_issue = (
+                    _reference_reception_issue(reference, now_utc)
+                    if chart_only and reference is not None else _quote_issue(market, now_utc)
+                )
+                if quote_issue and observation.signal is None:
                     state = quote_issue
                 elif observation.state is not ScannerObservationState.WARMING_UP:
+                    price_state = quote_issue
                     codes = frozenset(observation.reason_codes)
                     if observation.context is not None:
                         reason = observation.context.news_reason
@@ -97,8 +111,11 @@ def project_scanner_readiness(
                         state = "reference_missing"
         result.append(ScannerReadiness(
             market.name, state, reason, observation.observed_candles, observation.required_candles,
-            quote_at_utc=market.quote_provenance.observed_at_utc, status_at_utc=status_at,
+            quote_at_utc=None if chart_only else provenance.observed_at_utc,
+            status_at_utc=status_at,
             blockers=blockers,
+            price_state=price_state,
+            reference_received_at_utc=reference.received_at_utc if reference else None,
         ))
     return tuple(result)
 
@@ -123,13 +140,27 @@ def _quote_issue(market: ScannerMarketRowVM, now: datetime) -> str | None:
     if provenance.availability is Availability.DATA_GAP:
         return "data_discontinuous"
     observed_at = provenance.observed_at_utc
-    if observed_at is None:
+    if observed_at is None or observed_at > now:
         return "quote_unverified"
     if (
         provenance.availability is Availability.STALE
         or now - observed_at > timedelta(seconds=QUOTE_FRESHNESS_SECONDS)
     ):
         return "quote_stale"
-    if observed_at > now:
-        return "quote_unverified"
+    return None
+
+
+def _reference_reception_issue(provenance: DataProvenance, now: datetime) -> str | None:
+    if "BROKER_DELAYED" in provenance.reason_codes:
+        return "reference_reception_delayed"
+    received_at = provenance.received_at_utc
+    observed_at = provenance.observed_at_utc
+    if received_at is None or observed_at is None or not observed_at <= received_at <= now:
+        return "reference_reception_unverified"
+    if (
+        provenance.availability is not Availability.READY
+        or now - received_at > _REFERENCE_RECEPTION_MAX_AGE
+        or now - observed_at > _REFERENCE_RECEPTION_MAX_AGE
+    ):
+        return "reference_reception_stale"
     return None

@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_sentiment import SENTIMENT_POLICY_VERSION, SentimentHorizon
@@ -75,6 +76,50 @@ def test_sentiment_weights_a_qualified_oil_claim_by_publication_age_and_duration
     assert evidence.reason_code == "oil_supply_drop"
     assert evidence.valid_until_utc == NOW + timedelta(hours=3)
     assert _score(TECH, item).score is None
+
+
+def test_scanner_watch_requires_current_signed_intraday_evidence() -> None:
+    assessment = _score(OIL, _oil())
+    evidence = scanner_watch_evidence(assessment, NOW)
+    assert evidence is not None
+    assert evidence.news_score == 50
+    assert evidence.event_risk is EventRisk.UNKNOWN
+    assert "market_watch_proof:crude" in evidence.news_provenance
+    assert scanner_watch_evidence(assessment, NOW - timedelta(seconds=1)) is None
+    assert scanner_watch_evidence(assessment, NOW + timedelta(seconds=30)) is None
+    assert scanner_watch_evidence(_score(OIL, _oil(), horizon=SentimentHorizon.DAY), NOW) is None
+    resumed = _oil("resumed", title="U.S. crude oil production resumed")
+    assert scanner_watch_evidence(_score(OIL, _oil(), resumed), NOW) is None
+    assert scanner_watch_evidence(_score(OIL, _oil(verification="original_link")), NOW) is None
+
+
+def test_scanner_watch_requires_covered_clear_calendar_or_an_official_timed_hold() -> None:
+    clear = _score(TECH, calendar_covered=True)
+    evidence = scanner_watch_evidence(clear, NOW)
+    assert evidence is not None and evidence.event_risk is EventRisk.LOW
+    assert evidence.news_score is None
+    assert scanner_watch_evidence(replace(clear, calendar_covered=False), NOW) is None
+
+    scheduled = _fed(NOW + timedelta(hours=1))
+    incomplete = _score(TECH, scheduled)
+    assert incomplete.event_risk is EventRisk.MEDIUM
+    assert scanner_watch_evidence(incomplete, NOW) is None
+    covered = scanner_watch_evidence(_score(TECH, scheduled, calendar_covered=True), NOW)
+    assert covered is not None and covered.event_risk is EventRisk.MEDIUM
+
+    date_only = WatchItem(
+        "hicp", "Inflation (HICP)", "Eurostat",
+        "https://ec.europa.eu/eurostat/web/main/news/release-calendar",
+        ContextCategory.INFLATION, NOW, markets=(FRANCE,), scheduled_date=NOW.date(),
+    )
+    assert scanner_watch_evidence(_score(FRANCE, date_only, calendar_covered=True), NOW) is None
+
+    hold = _score(TECH, _fed(NOW + timedelta(minutes=10)))
+    held = scanner_watch_evidence(hold, NOW)
+    assert held is not None and held.event_risk is EventRisk.HIGH
+    assert hold.next_event is not None
+    unverified = replace(hold, next_event=replace(hold.next_event, verification="original_link"))
+    assert scanner_watch_evidence(unverified, NOW) is None
 
 
 def test_sentiment_sees_neither_future_receipt_nor_expired_publication():

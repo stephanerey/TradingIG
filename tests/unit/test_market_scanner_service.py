@@ -8,6 +8,7 @@ from trading_ig_assistant.domain.analysis import (
     ScannerRecommendation,
     ScoreBand,
     ScoreComponentName,
+    SignalSide,
     StrategyId,
 )
 from trading_ig_assistant.domain.macro_context import (
@@ -32,6 +33,7 @@ from trading_ig_assistant.services.market_scanner_service import (
     MarketScannerInput,
     MarketScannerService,
 )
+from trading_ig_assistant.services.scanner_component_service import ScannerWatchEvidence
 from trading_ig_assistant.services.scanner_preview_service import (
     ScannerStrategyProfile,
     default_scanner_strategy_profile,
@@ -122,6 +124,85 @@ def test_multi_market_scan_is_deterministic_and_keeps_per_market_results() -> No
     assert len(batch.ranked_results) == sum(len(item.results) for item in batch.items)
     assert batch.failures == ()
     assert batch.evaluated_at_utc == NOW
+
+
+def _watch(
+    score: int | None, risk: EventRisk = EventRisk.LOW, *, confidence: str = "medium",
+) -> ScannerWatchEvidence:
+    return ScannerWatchEvidence(
+        NOW, score, confidence, ("test:watch-news",), risk, ("test:watch-calendar",),
+    )
+
+
+@pytest.mark.parametrize(("side", "score", "confidence", "expected"), [
+    (SignalSide.BUY, 35, "medium", ScoreBand.FAVORABLE),
+    (SignalSide.BUY, -35, "medium", ScoreBand.UNFAVORABLE),
+    (SignalSide.SELL, -35, "medium", ScoreBand.FAVORABLE),
+    (SignalSide.SELL, 35, "medium", ScoreBand.UNFAVORABLE),
+    (SignalSide.BUY, 4, "low", ScoreBand.CAUTION),
+])
+def test_watch_scoring_uses_the_cfd_signal_side(
+    side: SignalSide, score: int, confidence: str, expected: ScoreBand,
+):
+    item = _input("EXACT.CFD")
+    if side is SignalSide.SELL:
+        series = item.candle_series
+        mirrored = tuple(replace(
+            candle, open=250 - candle.open, high=250 - candle.low,
+            low=250 - candle.high, close=250 - candle.close,
+        ) for candle in series.candles)
+        item = replace(item, candle_series=replace(series, candles=mirrored))
+    unknown = build_banded_score_component(ScoreComponentName.CONTEXT, ScoreBand.UNKNOWN)
+    watch = _watch(score, confidence=confidence)
+    batch = MarketScannerService().scan(
+        (replace(item, context_component=unknown, watch_evidence=watch),),
+        evaluated_at_utc=NOW, macro_state=None,
+    )
+    (market,) = batch.items
+    signal_ids = {signal.signal_id for signal in market.preview.signals if signal.side is side}
+    assert signal_ids
+    for result in market.results:
+        if result.signal_id in signal_ids:
+            components = {component.name: component for component in result.components}
+            assert components[ScoreComponentName.CONTEXT].band is expected
+            assert "test:watch-news" in components[ScoreComponentName.CONTEXT].provenance
+            assert "test:watch-calendar" in components[ScoreComponentName.MARKET_RISK].provenance
+            assert dict(market.signal_contexts)[result.signal_id].score_band is expected
+
+
+@pytest.mark.parametrize(("watch_risk", "macro", "veto_source"), [
+    (EventRisk.HIGH, _macro(), "test:watch-calendar"),
+    (EventRisk.LOW, replace(_macro(), event_risk=EventRisk.HIGH), "macro:fixture"),
+])
+def test_confirmed_critical_risk_vetoes_even_qualified_aligned_news(watch_risk, macro, veto_source):
+    unknown = build_banded_score_component(ScoreComponentName.CONTEXT, ScoreBand.UNKNOWN)
+    item = replace(
+        _input("EXACT.CFD"), context_component=unknown, watch_evidence=_watch(35, watch_risk),
+    )
+    batch = MarketScannerService().scan((item,), evaluated_at_utc=NOW, macro_state=macro)
+
+    assert batch.ranked_results
+    for result in batch.ranked_results:
+        risk = next(c for c in result.components if c.name is ScoreComponentName.MARKET_RISK)
+        assert risk.veto
+        assert veto_source in risk.provenance
+        assert result.recommendation is ScannerRecommendation.NO_TRADE
+
+
+def test_clear_calendar_does_not_replace_missing_news_or_execution_cost() -> None:
+    unknown = build_banded_score_component(ScoreComponentName.CONTEXT, ScoreBand.UNKNOWN)
+    item = replace(
+        _input("EXACT.CFD"), context_component=unknown, watch_evidence=_watch(None),
+        fee_per_unit_per_side=None,
+    )
+    batch = MarketScannerService().scan((item,), evaluated_at_utc=NOW, macro_state=None)
+
+    assert batch.ranked_results
+    assert all(
+        result.recommendation is ScannerRecommendation.NO_TRADE
+        and {"MISSING_CONTEXT", "MISSING_EXECUTION_COST"}.issubset(result.reason_codes)
+        for result in batch.ranked_results
+    )
 
 
 def test_invalid_market_is_isolated_without_hiding_valid_market() -> None:

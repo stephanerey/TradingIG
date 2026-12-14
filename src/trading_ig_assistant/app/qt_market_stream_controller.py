@@ -466,18 +466,11 @@ class CatalogueMarketStreamController(QtCore.QObject):
         now = self._now_provider()
         quote = _quote_from_chart(value)
         if quote is not None:
-            self._runtime.publish_live_catalogue_quote(
+            self._runtime.publish_scanner_reference_quote(
                 generation_id=generation_id,
                 quote=quote,
                 received_at_utc=now,
             )
-            published_reference = self._runtime.publish_scanner_reference_quote(
-                generation_id=generation_id,
-                quote=quote,
-                received_at_utc=now,
-            )
-            if published_reference:
-                self.quote_received.emit(quote)
         self._runtime.publish_stream_status(
             generation_id=generation_id,
             status="live",
@@ -709,8 +702,8 @@ def _quote_from_chart(update: ChartCandleUpdate) -> Quote | None:
         percent_change = net_change / day_open * 100.0
     return Quote(
         epic=update.epic,
-        bid=bid if bid is not None else update.close,
-        offer=offer if offer is not None else update.close,
+        bid=bid,
+        offer=offer,
         net_change=net_change,
         percent_change=percent_change,
         timestamp_ms=update.timestamp_ms,
