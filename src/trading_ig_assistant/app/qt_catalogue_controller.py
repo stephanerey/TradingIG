@@ -185,14 +185,23 @@ class _FollowedDetailsJob(QtCore.QThread):
     def _read_products(self) -> None:
         adapter = self.connection.adapter
         expected = set(self.epics)
+        batch_internal_error = False
         try:
             for details in adapter.get_markets_details(self.epics):
                 if details.epic in expected and _is_exact_market_details(details, details.epic):
                     self.details[details.epic] = details
         except (IGAPIError, OSError, ValueError) as exc:
+            batch_internal_error = isinstance(exc, IGHTTPError) and exc.status_code == 500
             self._record_failure(exc, "batch", batch=True)
 
         missing = tuple(epic for epic in self.epics if epic not in self.details)
+        if batch_internal_error:
+            # Check a known reference on the single-market route before probing other EPICs.
+            reference = next(
+                (epic for epic in initial_ig_reference_epics() if epic in missing), None,
+            )
+            if reference is not None:
+                missing = (reference, *(epic for epic in missing if epic != reference))
         for epic in missing[:_FOLLOWED_INDIVIDUAL_LIMIT]:
             if not self._may_continue():
                 return
@@ -240,6 +249,8 @@ def _may_fallback_catalogue_read(exc: Exception, *, batch: bool) -> bool:
         return True
     if not isinstance(exc, IGHTTPError):
         return False
+    if exc.status_code == 500:
+        return batch
     if exc.status_code == 403:
         return batch and exc.error_code == "endpoint.unavailable.for.api-key"
     if batch and exc.status_code == 400 and exc.error_code == "error.public-api.too-many-epics":

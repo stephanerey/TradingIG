@@ -521,6 +521,17 @@ class AppConfig:
             if isinstance(market_intelligence_data, dict)
             else {}
         )
+        trading_preferences_data = data.get("trading_preferences")
+        if not isinstance(trading_preferences_data, dict):
+            trading_preferences_data = {}
+        if (
+            isinstance(market_intelligence_data, dict)
+            and type(market_intelligence_data.get("watch_auto_start")) is bool
+        ):
+            trading_preferences_data = {
+                "public_watch": market_intelligence.watch_auto_start,
+                **trading_preferences_data,
+            }
         return cls(
             environment=IGEnvironment(str(data.get("environment", IGEnvironment.DEMO)).lower()),
             ig_username=str(data.get("ig_username", "")),
@@ -548,7 +559,7 @@ class AppConfig:
             scanner_profiles=scanner_profiles,
             api_providers=api_providers,
             market_intelligence=market_intelligence,
-            trading_preferences=TradingPreferences.from_mapping(data.get("trading_preferences")),
+            trading_preferences=TradingPreferences.from_mapping(trading_preferences_data),
             read_only=read_only,
             enable_live_trading=enable_live_trading,
         )

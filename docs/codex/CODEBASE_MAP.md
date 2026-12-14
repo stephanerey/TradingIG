@@ -28,6 +28,7 @@ docs/prd/                              # PRD produit et addendum GUI V2
   du résultat IG sous réservation du compte.
 - `domain/trading_preferences.py`, `services/portfolio_exposure.py` :
   autorisation par compte, plafond du nombre d’engagements ou du notionnel.
+  `app/config.py` relit aussi le choix historique de démarrage de veille.
 - `app/projections/trading_market_brief.py`, `services/market_news_automation.py` :
   observation agrégée, provenance de tendance et réservation bornée de l’IA.
   La projection relit les dernières évaluations techniques du compte pour
@@ -44,7 +45,8 @@ docs/prd/                              # PRD produit et addendum GUI V2
   dans le même coffre keyring que le contrôleur de connexion et test REST isolé sur demande.
 - `app/qt_catalogue_controller.py` : inventaire local, recherche
   et lecture groupée des EPICs suivis et des références à la connexion
-  V2. Des lectures exactes et recherches bornées complètent les lots partiels.
+  V2. Des lectures exactes et recherches bornées complètent les lots partiels
+  ou réagissent à un HTTP 500 du lot par une première fiche de référence.
   Une lecture exacte unique sert aussi au détail ouvert par l’utilisateur.
 - `app/qt_market_stream_controller.py` : une connexion Lightstreamer et un budget total borné à 40 items : 1 compte, 5 graphiques de référence et jusqu'à 34 cotations catalogue; les produits suivis explicitement et ceux des positions de simulation ouvertes sont prioritaires. Un produit suivi conserve son flux PRICE exact même si son EPIC est aussi une référence CHART, afin qu'un refus CHART ne masque pas une cotation produit autorisée.
 - `app/qt_scanner_session_controller.py` : collecte OHLC 1 minute `session-only` pour les cinq références, suivi du warm-up et réévaluation automatique du scanner à chaque nouvelle bougie; aucun historique REST ni ordre.

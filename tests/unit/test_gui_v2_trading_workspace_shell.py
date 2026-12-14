@@ -24,6 +24,7 @@ from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWork
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchSourceState
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
@@ -139,6 +140,38 @@ def _publish_account(shell, runtime, environment: IGEnvironment, account_id: str
         equity=equity,
     ))
     shell._on_runtime_connection_changed(connection)
+
+
+def test_background_refresh_keeps_the_connected_header_visible(compact_shell, monkeypatch):
+    shell, runtime, _trading = compact_shell
+    header = shell.account_header
+    header.set_connection_controls_available(True)
+    _publish_account(shell, runtime, IGEnvironment.DEMO, "FIXTURE-DEMO-1")
+    header.set_accounts(
+        (Account("FIXTURE-DEMO-1", "Principal"), Account("FIXTURE-DEMO-2", "Secondaire")),
+        "FIXTURE-DEMO-1",
+    )
+    _wait_for(lambda: header.connect_button.property("connectionState") == "connected")
+    connected_button = header.connect_button
+    account_label = header.account_combo.currentText()
+    assert connected_button.isEnabled() and header.account_combo.isEnabled()
+
+    refreshing = True
+    monkeypatch.setattr(TradingWorkspaceController, "busy", property(lambda _self: refreshing))
+    try:
+        shell._sync_connection_control_busy(True)
+        assert header.connect_button is connected_button
+        assert not connected_button.isEnabled() and not header.account_combo.isEnabled()
+        assert header.account_combo.currentText() == account_label
+        assert "opération est en cours" in connected_button.toolTip()
+    finally:
+        refreshing = False
+        shell._sync_connection_control_busy(False)
+    assert connected_button.isEnabled()
+
+    header.set_busy(changing_connection=True, broker_operation=False)
+    assert header.connect_button.property("connectionState") == "busy"
+    header.set_busy(changing_connection=False, broker_operation=False)
 
 
 def test_switching_accounts_replaces_opportunities_and_session_mode(compact_shell):

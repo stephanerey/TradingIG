@@ -1,5 +1,21 @@
 # CURRENT_STATE.md — TradingIG
 
+## Préférences et reprise du Scanner — 2026-12-14
+
+- **Paramètres → Automatisation** indique le compte IG concerné par
+  les réglages d’ordres et la portée commune de la veille et de l’IA.
+  Une mise à jour relit la configuration hors du dépôt, y compris le
+  choix historique de démarrage de la veille quand la préférence V2
+  correspondante manque.
+- Le catalogue essaie une fiche exacte après un HTTP 500 du lot.
+  Le Scanner reprend après une coupure dès que sa fenêtre M1
+  continue et fraîche atteint le minimum requis. Le Tableau de bord
+  indique les causes observées lorsqu’un signal reste écarté.
+- L’en-tête garde son état connecté pendant une actualisation.
+  Une opération courtier verrouille temporairement la déconnexion
+  et le changement de compte.
+  [Vérification](codex/tasks/2026-12-14_preferences-reprise-scanner/verification.md)
+
 ## Notes et cours de référence hors séance — 2026-12-13
 
 - Le Tableau de bord présente un **cours de référence daté** si le

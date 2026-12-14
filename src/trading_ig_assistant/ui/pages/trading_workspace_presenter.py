@@ -68,6 +68,9 @@ _REVIEW_STATES = frozenset({
 _SCANNER_QUOTE_ISSUES = frozenset({
     "await_quote", "quote_stale", "quote_unverified", "quote_delayed",
 })
+_WORKSPACE_SCANNER_STATES = _SCANNER_QUOTE_ISSUES | {
+    "market_closed", "reference_missing", "warming_up",
+}
 
 
 def render_scanner_readiness(
@@ -90,7 +93,7 @@ def render_scanner_readiness(
 def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
     group = (
         "workspace.scanner"
-        if row.state in _SCANNER_QUOTE_ISSUES or row.state in {"market_closed", "warming_up"}
+        if row.state in _WORKSPACE_SCANNER_STATES
         else "monitor.scanner.reason"
     )
     quote_at = _time(row.quote_at_utc, language)
@@ -109,6 +112,7 @@ def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
             parts.append(language.text("workspace.scanner.quote_at").format(time=quote_at))
     elif row.state == "candidate" and row.reason:
         parts.append(workflow_status(row.reason, language=language))
+    parts.extend(language.text(f"monitor.scanner.reason.{blocker}") for blocker in row.blockers)
     return f"{row.name} · " + " · ".join(filter(None, parts))
 
 

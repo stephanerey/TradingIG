@@ -4,7 +4,12 @@ from decimal import Decimal
 
 import pytest
 
-from trading_ig_assistant.domain.analysis import ScoreBand, ScoreComponentName, StrategyId
+from trading_ig_assistant.domain.analysis import (
+    ScannerRecommendation,
+    ScoreBand,
+    ScoreComponentName,
+    StrategyId,
+)
 from trading_ig_assistant.domain.macro_context import (
     DirectionalBias,
     EventRisk,
@@ -130,6 +135,104 @@ def test_invalid_market_is_isolated_without_hiding_valid_market() -> None:
     assert len(batch.failures) == 1
     assert batch.failures[0].product_epic == "STALE"
     assert "STALE_HISTORY" in batch.failures[0].reason
+
+
+def test_scanner_scores_a_warm_current_window_independently_of_an_older_gap() -> None:
+    service = MarketScannerService()
+    item = _input("RECOVERED")
+    series = item.candle_series
+    old_candle = replace(series.candles[0], timestamp=NOW - timedelta(days=2))
+    recovered = replace(item, candle_series=replace(series, candles=(old_candle, *series.candles)))
+    clean_batch = service.scan((item,), evaluated_at_utc=NOW, macro_state=_macro())
+    recovered_batch = service.scan((recovered,), evaluated_at_utc=NOW, macro_state=_macro())
+
+    (market,) = recovered_batch.items
+    assert market.preview.excluded_pre_gap_candles == 1
+    assert "DATA_GAP_EARLIER_CANDLES_EXCLUDED" in market.preview.limitations
+    assert market.preview.used_closed_candles == len(series.candles) - 1
+    assert recovered_batch.ranked_results == clean_batch.ranked_results
+    assert recovered_batch.ranked_results[0].recommendation is ScannerRecommendation.CANDIDATE
+
+    unqualified_batch = service.scan(
+        (replace(recovered, fee_per_unit_per_side=None),), evaluated_at_utc=NOW, macro_state=None,
+    )
+    assert all(
+        result.recommendation is ScannerRecommendation.NO_TRADE
+        and {"MISSING_EXECUTION_COST", "MISSING_MARKET_RISK"}.issubset(result.reason_codes)
+        for result in unqualified_batch.ranked_results
+    )
+
+
+@pytest.mark.parametrize(("missing_at", "used_closed"), [(-2, 29), (-5, 3)])
+def test_scanner_vetoes_recent_gaps_at_the_trailing_boundary_or_during_warmup(
+    missing_at: int, used_closed: int,
+) -> None:
+    item = _input("CURRENT-GAP")
+    series = item.candle_series
+    sparse = replace(series, candles=series.candles[:missing_at] + series.candles[missing_at + 1:])
+    batch = MarketScannerService().scan(
+        (replace(item, candle_series=sparse),), evaluated_at_utc=NOW, macro_state=_macro(),
+    )
+
+    (market,) = batch.items
+    assert market.preview.used_closed_candles == used_closed
+    assert all(
+        result.recommendation is ScannerRecommendation.NO_TRADE
+        and "DATA_DISCONTINUOUS" in result.reason_codes
+        for result in market.results
+    )
+
+
+def test_scanner_recovery_uses_the_largest_configured_warmup() -> None:
+    item = _input("LAYERED-GAP")
+    series = item.candle_series
+    old = replace(series.candles[0], timestamp=NOW - timedelta(hours=4))
+    catalog = ScannerProfileCatalog(strategy_patches=(
+        (
+            StrategyId.TREND_FOLLOW,
+            ScannerProfilePatch(
+                patch_id="slow-ema-35", overrides=(("trend_follow.slow_ema_period", 35),),
+            ),
+        ),
+    ))
+    profiles = resolve_scanner_profiles_from_catalog(
+        catalog, canonical_underlying_id=CanonicalUnderlyingId.FRANCE_40,
+    )
+    batch = MarketScannerService().scan(
+        (replace(item, resolved_strategy_profiles=profiles,
+                 candle_series=replace(series, candles=(old, *series.candles))),),
+        evaluated_at_utc=NOW,
+        macro_state=_macro(),
+        candidate_threshold=Decimal(0),
+        watch_threshold=Decimal(0),
+    )
+
+    (market,) = batch.items
+    assert market.preview.used_closed_candles == 30
+    assert all(
+        result.recommendation is ScannerRecommendation.NO_TRADE
+        and "DATA_DISCONTINUOUS" in result.reason_codes
+        for result in market.results
+    )
+
+
+def test_scanner_does_not_score_a_candle_whose_interval_has_not_ended() -> None:
+    item = _input("FUTURE-CLOSE")
+    series = item.candle_series
+    ahead = replace(series, candles=tuple(
+        replace(candle, timestamp=candle.timestamp + timedelta(minutes=1))
+        for candle in series.candles
+    ))
+    batch = MarketScannerService().scan(
+        (replace(item, candle_series=ahead),), evaluated_at_utc=NOW, macro_state=_macro(),
+    )
+
+    (market,) = batch.items
+    assert all(
+        result.recommendation is ScannerRecommendation.NO_TRADE
+        and "DATA_STALE" in result.reason_codes
+        for result in market.results
+    )
 
 
 def test_multi_market_scan_rejects_duplicate_epics_and_naive_time() -> None:

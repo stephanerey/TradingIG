@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.app.projections.workspace_scanner_readiness import ScannerReadiness
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import (
@@ -13,7 +14,10 @@ from trading_ig_assistant.ui.pages.trading_workspace import (
     OpportunityRow,
     TradingWorkspace,
 )
-from trading_ig_assistant.ui.pages.trading_workspace_presenter import render_scanner_readiness
+from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
+    _scanner_reason,
+    render_scanner_readiness,
+)
 
 
 @pytest.fixture
@@ -132,6 +136,25 @@ def test_connected_empty_scanner_presenter_explains_missing_data(workspace):
     lines = body.text().splitlines()
     assert len(lines) == len(scanner.rows)
     assert all("cotation de référence" in line and "bougies M1 clôturées" in line for line in lines)
+
+
+def test_scanner_readiness_translates_multiple_blockers_with_the_main_state(workspace):
+    _page, language = workspace
+    evaluated = ScannerReadiness(
+        "France 40", "data_discontinuous", None, 25, 24,
+        blockers=("execution_cost_input_missing", "missing_context", "missing_market_risk"),
+    )
+    reference = ScannerReadiness("US Tech 100", "reference_missing", None, 25, 24)
+    assert _scanner_reason(evaluated, language).split(" · ") == [
+        "France 40", "Bougies manquantes dans la série", "Coûts d’exécution indisponibles",
+        "Contexte du marché indisponible", "Risque de marché non évalué",
+    ]
+    assert "Fiche de référence absente du catalogue chargé" in _scanner_reason(reference, language)
+    language.set_locale("en_US")
+    assert "Market risk unavailable" in _scanner_reason(evaluated, language)
+    assert "Reference market missing from the loaded catalogue" in _scanner_reason(
+        reference, language,
+    )
 
 
 def test_ledger_keeps_missed_candidates_and_closed_trades_separate(workspace):

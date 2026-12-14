@@ -7,15 +7,17 @@ from trading_ig_assistant.app.projections.catalogue import (
     merge_catalogue_product_details,
     merge_live_quote,
 )
+from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
 from trading_ig_assistant.app.projections.scanner_projection import (
     build_scanner_projection,
     merge_scanner_candle_progress,
+    merge_scanner_reference_quote,
 )
 from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
     project_scanner_readiness,
 )
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
-from trading_ig_assistant.domain.market_data import Quote
+from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductType, TradableProduct
@@ -51,6 +53,43 @@ def _readiness(catalogue, *, at=_NOW, header=None, scanner=None):
 
 def _france_40(rows):
     return next(row for row in rows if row.name == "France 40")
+
+
+def _scanner_with_reference_quote(catalogue, *, observed_candles=24):
+    scanner = build_scanner_projection(
+        generation_id=0, catalogue=catalogue, generated_at_utc=_NOW,
+    )
+    tick = Quote(_FRANCE_40, 8000, 8002, timestamp_ms=int(_NOW.timestamp() * 1000))
+    with_quote = merge_scanner_reference_quote(scanner, quote=tick, received_at_utc=_NOW)
+    assert with_quote is not None
+    progress = merge_scanner_candle_progress(
+        with_quote, reference_epic=_FRANCE_40, observed_candles=observed_candles,
+        required_candles=24, generated_at_utc=_NOW,
+    )
+    assert progress is not None
+    return progress
+
+
+def _scanner_with_evaluation(catalogue, *, side="buy", expires_at=None, extra_reasons=()):
+    scanner = _scanner_with_reference_quote(catalogue)
+    signal = ScannerSignalVM(
+        signal_id="directional-signal", product_epic=_FRANCE_40, strategy_id="trend",
+        side=side, data_state="ready", entry_low=None, entry_high=None, invalidation=None,
+        target=None, confidence=None, data_quality=None, features=(), reason_codes=(),
+        provenance=(), generated_at_utc=_NOW - timedelta(minutes=1),
+        valid_until_utc=expires_at if expires_at is not None else _NOW + timedelta(minutes=5),
+    )
+    return replace(scanner, rows=tuple(
+        replace(
+            row, evaluated_at_utc=_NOW, selected_signal_id=signal.signal_id,
+            recommendation="no_trade", strategy_signals=(signal,),
+            reason_codes=(
+                "EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST", "MISSING_CONTEXT",
+                "MARKET_RISK_UNKNOWN", *extra_reasons,
+            ),
+        ) if row.reference_epic == _FRANCE_40 else row
+        for row in scanner.rows
+    ))
 
 
 def test_sunday_connection_exposes_reference_coverage_without_inventing_closed_status():
@@ -115,3 +154,54 @@ def test_active_reference_price_reveals_bar_progress_and_other_scope_is_rejected
     header = TradingRuntime(now_provider=lambda: _NOW).read_account_header()
     assert _france_40(_readiness(active, scanner=progress, header=header)).state == "disconnected"
     assert _readiness(active, scanner=progress, header=replace(header, generation_id=1)) == ()
+
+
+def test_current_technical_direction_shows_verified_blockers_and_keeps_data_gap_state():
+    catalogue = _catalogue(_product())
+    evaluation = _scanner_with_evaluation(catalogue)
+    row = _france_40(_readiness(catalogue, scanner=evaluation))
+    assert row.state == "restricted"
+    assert row.blockers == (
+        "execution_cost_input_missing", "missing_context", "missing_market_risk",
+    )
+
+    gap = _scanner_with_evaluation(catalogue, extra_reasons=("DATA_DISCONTINUOUS",))
+    row_with_gap = _france_40(_readiness(catalogue, scanner=gap))
+    assert row_with_gap.state == "data_discontinuous"
+    assert row_with_gap.blockers == row.blockers
+
+
+def test_diagnostics_respect_closure_freshness_and_signal_scope():
+    product = _product()
+    catalogue = _catalogue(product)
+    evaluation = _scanner_with_evaluation(catalogue)
+    closed = merge_catalogue_product_details(
+        catalogue, product=product, market_status="CLOSED", status_received_at_utc=_NOW,
+    )
+    assert closed is not None
+    late = _NOW + timedelta(seconds=QUOTE_FRESHNESS_SECONDS + 1)
+    expired = _scanner_with_evaluation(catalogue, expires_at=_NOW)
+    flat = _scanner_with_evaluation(catalogue, side="flat")
+    for row, state in (
+        (_france_40(_readiness(closed, scanner=evaluation)), "market_closed"),
+        (_france_40(_readiness(catalogue, at=late, scanner=evaluation)), "quote_stale"),
+        (_france_40(_readiness(catalogue, scanner=expired)), "expired"),
+        (_france_40(_readiness(catalogue, scanner=flat)), "wait"),
+    ):
+        assert row.state == state
+        assert row.blockers == ()
+
+    header = TradingRuntime(now_provider=lambda: _NOW).read_account_header()
+    assert _readiness(catalogue, scanner=evaluation, header=replace(header, generation_id=1)) == ()
+
+
+def test_reference_fiche_requires_ready_candles_and_same_generation_catalogue():
+    catalogue = _catalogue(_product("OTHER-EPIC"))
+    ready = _scanner_with_reference_quote(catalogue)
+    assert _france_40(_readiness(catalogue, scanner=ready)).state == "reference_missing"
+    assert _france_40(_readiness(_catalogue(_product()), scanner=ready)).state == "evaluating"
+    other_scope = replace(catalogue, generation_id=1)
+    assert _france_40(_readiness(other_scope, scanner=ready)).state == "evaluating"
+
+    warming = _scanner_with_reference_quote(catalogue, observed_candles=23)
+    assert _france_40(_readiness(catalogue, scanner=warming)).state == "warming_up"

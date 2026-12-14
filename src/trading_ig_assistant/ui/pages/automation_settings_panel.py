@@ -32,6 +32,7 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         account_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
         self._account = QtWidgets.QLabel()
         self._account.setTextFormat(QtCore.Qt.PlainText)
+        self._account.setWordWrap(True)
         account_form.addRow(self._account)
 
         self.mode = QtWidgets.QComboBox()
@@ -76,6 +77,9 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self._data_group = QtWidgets.QGroupBox()
         data_form = QtWidgets.QFormLayout(self._data_group)
         data_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
+        self._data_hint = QtWidgets.QLabel()
+        self._data_hint.setWordWrap(True)
+        data_form.addRow(self._data_hint)
         self.public_watch = QtWidgets.QCheckBox()
         self.tavily_enabled = QtWidgets.QCheckBox()
         self.x_enabled = QtWidgets.QCheckBox()
@@ -155,6 +159,7 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         for strategy, checkbox in self.strategies.items():
             checkbox.setText(self._language.text(f"lab.strategy.{strategy}"))
         self._data_group.setTitle(self._text("data"))
+        self._data_hint.setText(self._text("data_hint"))
         self.public_watch.setText(self._text("public_watch"))
         self.tavily_enabled.setText(self._text("tavily"))
         self.x_enabled.setText(self._text("x"))

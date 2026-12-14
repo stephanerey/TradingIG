@@ -285,9 +285,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         connection = self._connection_controller
         manual = self._manual_demo_controller
         self.account_header.set_busy(
-            (connection is not None and connection.busy)
-            or (manual is not None and manual.busy)
-            or (self._trading_controller is not None and self._trading_controller.busy)
+            changing_connection=connection is not None and connection.busy,
+            broker_operation=(
+                (manual is not None and manual.busy)
+                or (self._trading_controller is not None and self._trading_controller.busy)
+            ),
         )
 
     def _bind_catalogue_controller(self) -> None:

@@ -91,7 +91,8 @@ QPushButton:checked, QPushButton[role="primary"] {
     border-color: @ACCENT_BLUE@;
 }
 
-QPushButton[connectionState="connected"] {
+QPushButton[connectionState="connected"],
+QPushButton[connectionState="connected"]:disabled {
     background: @SEMANTIC_STRONG_PROFIT_BG@;
     color: #FFFFFF;
     border-color: @SEMANTIC_PROFIT@;
@@ -155,6 +156,11 @@ QLineEdit:disabled, QTextEdit:disabled, QPlainTextEdit:disabled,
 QComboBox:disabled, QAbstractSpinBox:disabled {
     background: @SURFACE_2@;
     color: @SEMANTIC_UNKNOWN@;
+}
+
+QComboBox#accountHeaderSelector:disabled {
+    background: @SURFACE_1@;
+    color: @TEXT_PRIMARY@;
 }
 
 QLineEdit[readOnly="true"], QTextEdit[readOnly="true"],

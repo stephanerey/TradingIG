@@ -75,7 +75,8 @@ class AccountHeader(QtWidgets.QFrame):
         self._language = language
         self._snapshot: AccountHeaderVM | None = None
         self._connection_controls_available = False
-        self._busy = False
+        self._connection_busy = False
+        self._broker_busy = False
         self._manual_demo_available = False
         self._accounts: tuple[Account, ...] = ()
         self._current_account_id: str | None = None
@@ -138,6 +139,7 @@ class AccountHeader(QtWidgets.QFrame):
         connection_layout.addWidget(self.safety_label)
 
         self.account_combo = QtWidgets.QComboBox()
+        self.account_combo.setObjectName("accountHeaderSelector")
         self.account_combo.setMinimumWidth(220)
         self.account_combo.setMinimumContentsLength(12)
         self.account_combo.setSizePolicy(
@@ -208,8 +210,9 @@ class AccountHeader(QtWidgets.QFrame):
         self._connection_controls.setVisible(available)
         self._update_control_state()
 
-    def set_busy(self, busy: bool) -> None:
-        self._busy = busy
+    def set_busy(self, *, changing_connection: bool, broker_operation: bool) -> None:
+        self._connection_busy = changing_connection
+        self._broker_busy = broker_operation
         self._update_control_state()
 
     def set_manual_demo_context(self, scope: str | None) -> None:
@@ -388,9 +391,11 @@ class AccountHeader(QtWidgets.QFrame):
 
     def _update_control_state(self) -> None:
         connected = self._is_connected()
-        enabled = self._connection_controls_available and not self._busy
+        enabled = self._connection_controls_available and not (
+            self._connection_busy or self._broker_busy
+        )
         self.environment_combo.setEnabled(enabled and not connected)
-        state = "busy" if self._busy else "connected" if connected else "disconnected"
+        state = "busy" if self._connection_busy else "connected" if connected else "disconnected"
         previous = self.connect_button
         button = self._connection_buttons[state]
         button.setEnabled(enabled)
@@ -400,6 +405,9 @@ class AccountHeader(QtWidgets.QFrame):
             if keep_focus:
                 button.setFocus(QtCore.Qt.OtherFocusReason)
         self.account_combo.setEnabled(enabled and connected and self.account_combo.count() > 1)
+        if connected:
+            help_key = "header.broker_busy_help" if self._broker_busy else "header.connected_help"
+            self._connection_buttons["connected"].setToolTip(self._language.text(help_key))
 
     def _is_connected(self) -> bool:
         return bool(self._snapshot is not None and self._snapshot.ig_rest_status == "connected")
@@ -449,7 +457,10 @@ def _media_icon(kind: str) -> QtGui.QIcon:
     else:
         painter.drawRoundedRect(QtCore.QRectF(5, 5, 10, 10), 1, 1)
     painter.end()
-    return QtGui.QIcon(pixmap)
+    icon = QtGui.QIcon(pixmap)
+    if kind == "stop":
+        icon.addPixmap(pixmap, QtGui.QIcon.Disabled)
+    return icon
 
 
 def _account_family_label(

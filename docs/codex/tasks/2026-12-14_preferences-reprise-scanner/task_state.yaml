@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-14_preferences-reprise-scanner"
+status: verified
+objective: "Conserver les préférences par compte et corriger la reprise des analyses."
+scope:
+  allowed: ["préférences de l’application", "catalogue lecture seule", "continuité Scanner", "en-tête IG", "tests fictifs"]
+  excluded: ["modification des préférences de l’utilisateur", "ordre IG", "redémarrage authentifié", "clés"]
+requirements: ["SR Method 4.1", "portée par compte et environnement", "migration sans autorisation implicite"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1473 tests natifs avant en-tête", "6 tests de l’en-tête et du tableau de bord", "Qt Windows à 125 %", "Ruff", "compilation", "SR Method 4.1"]
+next_action: "Vérifier après relance V2 le catalogue rétabli, l’en-tête stable et les motifs du Scanner."
+stop_reason: null

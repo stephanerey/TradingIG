@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from trading_ig_assistant.domain.analysis import (
@@ -21,6 +21,8 @@ from trading_ig_assistant.services.scanner_preview_service import (
     ScannerPreview,
     ScannerStrategyProfile,
     build_scanner_preview,
+    default_scanner_strategy_profile,
+    required_closed_candles,
 )
 from trading_ig_assistant.services.scanner_profile_resolver import (
     ResolvedScannerStrategyProfile,
@@ -101,11 +103,16 @@ class MarketScannerService:
         for item in sorted(inputs, key=lambda value: value.product.epic):
             try:
                 preview = _build_market_preview(item, evaluated_at_utc=evaluated_at_utc)
+                series = item.candle_series
+                interval = timedelta(seconds=series.resolution_seconds)
+                last_closed_at = (
+                    series.candles[-2].timestamp + interval if preview.used_closed_candles else None
+                )
                 results = component_service.score_signals(
                     preview.consensus,
                     item.context_component,
-                    fresh=True,
-                    continuous=preview.excluded_pre_gap_candles == 0,
+                    fresh=last_closed_at is None or last_closed_at <= evaluated_at_utc,
+                    continuous=_has_continuous_scoring_window(item, preview, interval),
                     market_risk_component=market_risk,
                     product_spread=item.product_spread,
                     fee_per_unit_per_side=item.fee_per_unit_per_side,
@@ -137,6 +144,24 @@ class MarketScannerService:
             failures=tuple(failures),
             evaluated_at_utc=evaluated_at_utc,
         )
+
+
+def _has_continuous_scoring_window(
+    item: MarketScannerInput, preview: ScannerPreview, interval: timedelta,
+) -> bool:
+    candles = item.candle_series.candles
+    # A fresh trailing quote cannot make an earlier block current across a gap.
+    if len(candles) >= 2 and candles[-1].timestamp - candles[-2].timestamp != interval:
+        return False
+    if not preview.excluded_pre_gap_candles:
+        return True
+    profiles = (
+        tuple(resolved.profile for resolved in item.resolved_strategy_profiles)
+        or (item.strategy_profile or default_scanner_strategy_profile(),)
+    )
+    # The preview already discarded the earlier block. Score the current suffix once
+    # it can warm up every enabled strategy, retaining the exclusion in its provenance.
+    return preview.used_closed_candles >= max(required_closed_candles(p) for p in profiles)
 
 
 def _build_market_preview(

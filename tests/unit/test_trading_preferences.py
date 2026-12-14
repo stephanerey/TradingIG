@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 
@@ -34,6 +35,28 @@ def test_legacy_config_loads_public_watch_with_per_account_orders_disabled():
     assert not config.trading_preferences.x_enabled
     assert not config.trading_preferences.tavily_enabled
     assert config.trading_preferences.account("live", ACCOUNT).mode is TradingMode.READ_ONLY
+
+
+@pytest.mark.parametrize("legacy_watch_enabled", [False, True])
+def test_config_upgrade_preserves_the_explicit_public_watch_choice(tmp_path, legacy_watch_enabled):
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({
+            "market_intelligence": {"watch_auto_start": legacy_watch_enabled},
+            "api_providers": {"openai": {"enabled": True}, "tavily": {"enabled": True}},
+        }),
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert config.trading_preferences.public_watch is legacy_watch_enabled
+    assert config.trading_preferences.ai_daily_limit == 0
+    assert all(config.api_providers[name].enabled for name in ("openai", "tavily"))
+
+    config.trading_preferences = replace(
+        config.trading_preferences, public_watch=not legacy_watch_enabled,
+    )
+    save_config(config, path)
+    assert load_config(path).trading_preferences == config.trading_preferences
 
 
 def test_preferences_roundtrip_decimal_and_isolate_same_account_id_across_environments(tmp_path):
@@ -150,7 +173,10 @@ def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path
     assert page.tabs.tabText(0) == "Automatisation"
     panel = page.automation
     assert panel is not None and not panel.mode.isEnabled()
+    assert "DEMO ou LIVE" in panel._account.text()
+    assert "commun à DEMO et LIVE" in panel._data_group.title()
     page.set_trading_account(IGEnvironment.DEMO, ACCOUNT, "EUR")
+    assert panel._account.text().startswith("IG DEMO")
     panel.mode.setCurrentIndex(panel.mode.findData(TradingMode.AUTOMATIC.value))
     panel.limit_kind.setCurrentIndex(panel.limit_kind.findData(ExposureLimitKind.AMOUNT.value))
     panel.max_amount.setText("5000,50")
@@ -165,8 +191,19 @@ def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path
     assert observed.account("demo", ACCOUNT).max_amount == Decimal("5000.50")
     assert observed.ai_daily_limit == 2
     page.set_trading_account(IGEnvironment.LIVE, ACCOUNT, "EUR")
+    assert panel._account.text().startswith("IG LIVE")
     assert panel.mode.currentData() == TradingMode.READ_ONLY.value
+    assert panel.ai_daily_limit.value() == 2
+
+    panel.mode.setCurrentIndex(panel.mode.findData(TradingMode.MANUAL.value))
+    panel.max_positions.setValue(3)
+    panel.save.click()
+    after_live_save = load_config(path).trading_preferences
+    assert after_live_save.account("demo", ACCOUNT) == observed.account("demo", ACCOUNT)
+    assert after_live_save.account("live", ACCOUNT).max_positions == 3
+    assert after_live_save.ai_daily_limit == 2
     page.set_trading_account(IGEnvironment.DEMO, ACCOUNT, "EUR")
+    assert panel.mode.currentData() == TradingMode.AUTOMATIC.value
     panel.mode.setCurrentIndex(panel.mode.findData(TradingMode.READ_ONLY.value))
     panel.max_amount.setText("invalide")
     panel.save.click()

@@ -250,12 +250,71 @@ def test_automatic_catalogue_recovers_other_rows_after_market_endpoint_error(
     }
 
 
+def test_automatic_catalogue_probes_reference_before_bounded_recovery_from_batch_500() -> None:
+    watched = ("IX.D.CAC.OPTCALL.IP", "IX.D.NASDAQ.IEN.IP", "CC.D.CL.UME.IP", "IX.D.SUNNAS.IEN.IP")
+    references = initial_ig_reference_epics()
+
+    class BatchOnlyErrorAdapter(FakeSearchAdapter):
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            return _closed_market_details(epic)
+
+    app = _application()
+    adapter = BatchOnlyErrorAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details(watched)
+    _wait_followed(controller)
+    app.processEvents()
+
+    expected = [references[0], *watched, *references[1:-1]]
+    assert adapter.details_calls == expected
+    assert adapter.queries == ["US Crude"]
+    assert set(row.epic for row in runtime.read_catalogue().rows) == set(expected)
+    assert runtime.read_manual_demo_quote(runtime.generation_id) is None
+
+
+def test_automatic_catalogue_stops_recovery_if_batch_500_also_affects_single_lookup() -> None:
+    probe = initial_ig_reference_epics()[0]
+
+    class OutageAdapter(FakeSearchAdapter):
+        batch_calls = 0
+
+        def get_markets_details(self, _epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            self.batch_calls += 1
+            raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            self.details_calls.append(epic)
+            raise IGHTTPError(500, {"errorCode": "system.error"}, "fixture")
+
+    app = _application()
+    adapter = OutageAdapter()
+    runtime = _connected_runtime(adapter)
+    controller = CatalogueSearchController(runtime)
+    controller.load_followed_details((
+        "IX.D.CAC.OPTCALL.IP", probe, *(f"TEST.MARKET.{number:02d}" for number in range(60)),
+    ))
+    _wait_followed(controller)
+    app.processEvents()
+
+    assert adapter.batch_calls == 1
+    assert adapter.details_calls == [probe]
+    assert adapter.queries == []
+    assert runtime.read_catalogue().rows == ()
+
+
 @pytest.mark.parametrize(("status", "code"), [
     (401, "error.security.client-token-invalid"),
     (403, "error.public-api.exceeded-account-allowance"),
     (429, "error.public-api.exceeded-api-key-allowance"),
+    (502, "system.error"),
+    (503, "system.error"),
 ])
-def test_automatic_catalogue_stops_requests_on_authentication_or_quota_error(
+def test_automatic_catalogue_stops_requests_on_nonrecoverable_batch_error(
     status: int, code: str,
 ) -> None:
     class BlockedAdapter(FakeSearchAdapter):

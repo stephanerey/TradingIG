@@ -16,8 +16,15 @@ from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
 )
+from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+
+_ANALYSIS_BLOCKERS = (
+    ("execution_cost_input_missing", {"EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST"}),
+    ("missing_context", {"MISSING_CONTEXT"}),
+    ("missing_market_risk", {"MARKET_RISK_UNKNOWN", "MISSING_MARKET_RISK"}),
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,7 @@ class ScannerReadiness:
     required_candles: int
     quote_at_utc: datetime | None = None
     status_at_utc: datetime | None = None
+    blockers: tuple[str, ...] = ()
 
 
 def project_scanner_readiness(
@@ -41,10 +49,8 @@ def project_scanner_readiness(
 ) -> tuple[ScannerReadiness, ...]:
     if scanner.generation_id != header.generation_id:
         return ()
-    products = (
-        {row.epic: row for row in catalogue.rows}
-        if catalogue.generation_id == header.generation_id else {}
-    )
+    current_catalogue = catalogue.generation_id == header.generation_id
+    products = {row.epic: row for row in catalogue.rows} if current_catalogue else {}
     observations = project_scanner_observations(
         scanner, now_utc=now_utc, rest_status=header.ig_rest_status,
         stream_status=header.ig_stream_status, sentiments=sentiments,
@@ -54,6 +60,7 @@ def project_scanner_readiness(
         state = observation.state.value
         reason = None
         status_at = None
+        blockers = ()
         if observation.state not in (
             ScannerObservationState.DISCONNECTED, ScannerObservationState.PAUSED,
         ):
@@ -68,13 +75,30 @@ def project_scanner_readiness(
                 quote_issue = _quote_issue(market, now_utc)
                 if quote_issue:
                     state = quote_issue
-                elif observation.context is not None:
-                    reason = observation.context.news_reason
-                elif "DATA_DISCONTINUOUS" in observation.reason_codes:
-                    state = "data_discontinuous"
+                elif observation.state is not ScannerObservationState.WARMING_UP:
+                    codes = frozenset(observation.reason_codes)
+                    if observation.context is not None:
+                        reason = observation.context.news_reason
+                    elif "DATA_DISCONTINUOUS" in codes:
+                        state = "data_discontinuous"
+                    if observation.signal is not None and observation.signal.side in (
+                        SignalSide.BUY, SignalSide.SELL,
+                    ):
+                        blockers = tuple(
+                            label for label, evidence in _ANALYSIS_BLOCKERS
+                            if not codes.isdisjoint(evidence)
+                        )
+                        if blockers and state == ScannerObservationState.WAIT:
+                            state = ScannerObservationState.RESTRICTED.value
+                    elif (
+                        current_catalogue and product is None and market.evaluated_at_utc is None
+                        and observation.observed_candles >= observation.required_candles
+                    ):
+                        state = "reference_missing"
         result.append(ScannerReadiness(
             market.name, state, reason, observation.observed_candles, observation.required_candles,
             quote_at_utc=market.quote_provenance.observed_at_utc, status_at_utc=status_at,
+            blockers=blockers,
         ))
     return tuple(result)
 
