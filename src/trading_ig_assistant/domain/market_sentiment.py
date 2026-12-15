@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from trading_ig_assistant.services.market_news_analysis import MarketNewsAssessment
 
 
-SENTIMENT_POLICY_VERSION = "sentiment-watch-v5"
+SENTIMENT_POLICY_VERSION = "sentiment-watch-v7"
 
 
 class SentimentHorizon(StrEnum):
@@ -57,6 +57,7 @@ class MarketSentiment:
     policy_version: str = SENTIMENT_POLICY_VERSION
     calendar_covered: bool = False
     background: SentimentEvidence | None = None
+    last_hold_end_utc: datetime | None = None
 
 
 @dataclass(frozen=True)

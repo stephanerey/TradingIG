@@ -29,6 +29,7 @@ _LOCAL_RATES_USD_PER_MILLION = {"gpt-6-luna": (Decimal("0.10"), Decimal("0.50"))
 _MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,79}")
 _PROFILES = frozenset({"standard", "prudent", "reactif"})
 _REASONS = frozenset(reason.value for reason in RiskRejectionReason) | {
+    "AWAIT_FRESH_SIGNAL",
     "CALENDAR_HOLD",
     "CALENDAR_COVERAGE_UNKNOWN",
     "CALENDAR_DATE_ONLY",

@@ -114,7 +114,7 @@ def run_market_sentiment_replay(
             else ConsultativeDirection.WAIT
         )
         calendar, calendar_reason, news, news_reason = evaluate_market_sentiment_guards(
-            technical, context
+            technical, context, signal_at_utc=signal.generated_at_utc,
         )
         if expired:
             calendar_reason = news_reason = "TECHNICAL_SIGNAL_EXPIRED"
@@ -174,12 +174,21 @@ def validate_replay_context(
         raise ValueError("market sentiment comparison received future evidence")
     if context.next_event is not None and context.next_event.observed_at_utc > as_of_utc:
         raise ValueError("market sentiment comparison received a future calendar receipt")
+    last_hold_end = context.last_hold_end_utc
+    if last_hold_end is not None and (last_hold_end.tzinfo is None or last_hold_end > as_of_utc):
+        raise ValueError("market sentiment comparison received an incomplete calendar hold")
 
 
 def evaluate_market_sentiment_guards(
-    technical: ConsultativeDirection, context: MarketSentiment
+    technical: ConsultativeDirection, context: MarketSentiment, *,
+    signal_at_utc: datetime | None = None,
 ) -> tuple[ConsultativeDirection, str, ConsultativeDirection, str]:
     calendar, calendar_reason = _apply_calendar_guard(technical, context)
+    if (
+        calendar is not ConsultativeDirection.WAIT and context.last_hold_end_utc is not None
+        and signal_at_utc is not None and signal_at_utc < context.last_hold_end_utc
+    ):
+        calendar, calendar_reason = ConsultativeDirection.WAIT, "AWAIT_FRESH_SIGNAL"
     news, news_reason = _apply_news_guard(calendar, context, calendar_reason)
     return calendar, calendar_reason, news, news_reason
 

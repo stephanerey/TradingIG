@@ -54,6 +54,7 @@ class ScannerWatchEvidence:
     news_provenance: tuple[str, ...]
     event_risk: EventRisk
     calendar_provenance: tuple[str, ...]
+    neutral_coverage: bool = False
 
 
 class ScannerComponentService:
@@ -319,8 +320,20 @@ class ScannerComponentService:
         watch: ScannerWatchEvidence,
     ) -> ProductContextProjection | None:
         score = watch.news_score
-        if score is None or score == 0 or signal.side is SignalSide.FLAT or context.veto:
+        if score is None or signal.side is SignalSide.FLAT or context.veto:
             return None
+        if score == 0:
+            if (
+                not watch.neutral_coverage or context.band is ScoreBand.UNFAVORABLE
+                or watch.event_risk not in (EventRisk.LOW, EventRisk.MEDIUM)
+            ):
+                return None
+            return ProductContextProjection(
+                level=ProductContextLevel.CAUTION,
+                components=("Veille à jour, sans signal directionnel",),
+                reason_codes=("NEWS_NEUTRAL",),
+                provenance=watch.news_provenance,
+            )
         aligned = (score > 0) == (signal.side is SignalSide.BUY)
         if aligned and context.score is not None:
             return None
@@ -354,6 +367,7 @@ class ScannerComponentService:
         market_risk_component: ScoreComponent | None = None,
         product_spread: Decimal | None = None,
         fee_per_unit_per_side: Decimal | None = None,
+        fee_source: str = "manual_fee_per_unit_per_side",
         execution_price_scale_verified: bool = False,
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
@@ -378,10 +392,12 @@ class ScannerComponentService:
         results = []
         selected_contexts = context_by_signal or {}
         for signal in consensus.signals:
+            context = selected_contexts.get(signal.signal_id, context_component)
             execution_cost = self._signal_execution_cost(
                 signal,
                 product_spread=product_spread,
                 fee_per_unit_per_side=fee_per_unit_per_side,
+                fee_source=fee_source,
                 price_scale_verified=execution_price_scale_verified,
             )
             data_quality = self.data_quality(
@@ -393,7 +409,7 @@ class ScannerComponentService:
             )
             components = (
                 technical,
-                selected_contexts.get(signal.signal_id, context_component),
+                context,
                 self.reward_risk(signal),
                 market_risk,
                 execution_cost,
@@ -407,6 +423,22 @@ class ScannerComponentService:
                     )
                     for component in components
                 )
+            if "NEWS_NEUTRAL" in context.reason_codes:
+                weighted_setup = tuple(
+                    replace(component, weight=Decimal(0))
+                    if component.name is ScoreComponentName.CONTEXT else component
+                    for component in components
+                )
+                if any(component.weight for component in weighted_setup):
+                    components = weighted_setup
+                else:
+                    components = tuple(
+                        replace(
+                            component, veto=True,
+                            reason_codes=(*component.reason_codes, "NEUTRAL_WITHOUT_SETUP_WEIGHT"),
+                        ) if component.name is ScoreComponentName.CONTEXT else component
+                        for component in components
+                    )
             results.append(scoring.score(signal, components))
         return tuple(results)
 
@@ -416,6 +448,7 @@ class ScannerComponentService:
         *,
         product_spread: Decimal | None,
         fee_per_unit_per_side: Decimal | None,
+        fee_source: str,
         price_scale_verified: bool,
     ) -> ScoreComponent:
         if not price_scale_verified:
@@ -440,7 +473,7 @@ class ScannerComponentService:
                 "execution_price_scale:verified",
                 f"product_spread:{product_spread}" if product_spread is not None else None,
                 (
-                    f"manual_fee_per_unit_per_side:{fee_per_unit_per_side}"
+                    f"{fee_source}:{fee_per_unit_per_side}"
                     if fee_per_unit_per_side is not None
                     else None
                 ),

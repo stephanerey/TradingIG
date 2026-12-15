@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING
 
 from trading_ig_assistant.domain.analysis import ScannerRecommendation, SignalSide
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
-from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.market_sentiment import (
+    SENTIMENT_HORIZONS,
+    MarketSentiment,
+    SentimentHorizon,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.historical_context_replay_service import ConsultativeDirection
 from trading_ig_assistant.services.market_sentiment_replay_service import (
@@ -17,6 +21,7 @@ from trading_ig_assistant.services.market_sentiment_replay_service import (
 )
 from trading_ig_assistant.services.market_sentiment_service import (
     FED_HOLD_BEFORE,
+    earliest_calendar_event_utc,
     qualified_news_score,
     score_market_sentiment,
 )
@@ -65,7 +70,7 @@ def project_scanner_context(
         current if current is not None else score_market_sentiment(market, (), as_of_utc=now_utc)
     )
     calendar, calendar_reason, combined, news_reason = evaluate_market_sentiment_guards(
-        technical, context
+        technical, context, signal_at_utc=signal.generated_at_utc,
     )
     return ScannerContextDecision(
         technical, calendar, combined, calendar_reason, news_reason, current, next_review
@@ -160,6 +165,19 @@ def scanner_watch_evidence(
         risk = EventRisk.LOW
         calendar_provenance = (market, "market_watch_calendar:covered_clear")
     elif (
+        current.calendar_covered and current.event_risk is EventRisk.LOW
+        and current.timing == "distant" and current.hold_until_utc is None
+        and event is not None and event.verification == "official"
+        and (event.scheduled_at_utc is not None or event.scheduled_date is not None)
+        and (event.evidence_received_at_utc or event.observed_at_utc) <= current.as_of_utc
+        and (review := _calendar_change(current)) is not None and now < review
+    ):
+        risk = EventRisk.LOW
+        calendar_provenance = (
+            market, "market_watch_calendar:covered_outside_horizon",
+            f"market_watch_event:{event.item_id}",
+        )
+    elif (
         event is not None and event.verification == "official"
         and event.scheduled_at_utc is not None
         and (event.evidence_received_at_utc or event.observed_at_utc) <= current.as_of_utc
@@ -186,10 +204,18 @@ def scanner_watch_evidence(
 
 
 def _calendar_change(assessment: MarketSentiment) -> datetime | None:
+    event = assessment.next_event
     if assessment.timing == "hold":
         return assessment.hold_until_utc
-    if assessment.timing == "upcoming" and assessment.next_event is not None:
-        scheduled = assessment.next_event.scheduled_at_utc
+    if assessment.timing == "distant" and event is not None:
+        if event.scheduled_date is None and event.scheduled_at_utc is None:
+            return assessment.as_of_utc
+        earliest = earliest_calendar_event_utc(event)
+        if event.scheduled_at_utc is not None:
+            earliest -= FED_HOLD_BEFORE
+        return earliest - SENTIMENT_HORIZONS[assessment.horizon]
+    if assessment.timing == "upcoming" and event is not None:
+        scheduled = event.scheduled_at_utc
         if scheduled is not None and assessment.event_risk is EventRisk.MEDIUM:
             return scheduled - FED_HOLD_BEFORE
         return scheduled

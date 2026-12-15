@@ -46,7 +46,10 @@ from trading_ig_assistant.domain.market_data import (
     Quote,
     opaque_ig_account_ref,
 )
-from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+from trading_ig_assistant.domain.market_navigation import (
+    IGProductMarketBinding,
+    resolve_ig_display_reference,
+)
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.products import (
     AssetClass,
@@ -63,7 +66,10 @@ from trading_ig_assistant.domain.proposal_scanner_audit import (
     UnsubmittedScannerDraft,
 )
 from trading_ig_assistant.domain.risk import ExposureState
-from trading_ig_assistant.services.candle_aggregation_service import chart_update_ohlc
+from trading_ig_assistant.services.candle_aggregation_service import (
+    chart_interval_seconds,
+    chart_update_ohlc,
+)
 from trading_ig_assistant.services.indicator_service import (
     atr_series,
     ema_series,
@@ -71,6 +77,7 @@ from trading_ig_assistant.services.indicator_service import (
     rsi_series,
 )
 from trading_ig_assistant.services.paper_session import PaperOrderRecord, PaperTicketSubmission
+from trading_ig_assistant.services.scanner_preview_service import default_scanner_strategy_profile
 from trading_ig_assistant.ui.chart_view import (
     ChartIndicatorPanel,
     ChartOverlayLevel,
@@ -93,6 +100,7 @@ _SCANNER_AUDIT_FALLBACK_REASONS = {
     "blocked": ("TICKET_VALIDATION_BLOCKED",),
     "ready": ("SCANNER_READY",),
 }
+_CHART_PROFILE = default_scanner_strategy_profile()
 
 
 @dataclass
@@ -154,7 +162,10 @@ class WatchlistPage(QtWidgets.QWidget):
         self._environment = environment.strip().upper() or "INCONNU"
         self._account_ref = "ig-account:unknown"
         self._chart_updates: dict[str, list[ChartCandleUpdate]] = {}
-        self._pending_chart_update: ChartCandleUpdate | None = None
+        self._chart_indicators_cache: tuple[
+            tuple[object, ...], IndicatorInput, tuple[ChartOverlaySeries, ...],
+            dict[str, ChartIndicatorPanel],
+        ] | None = None
         self._analysis_signature: tuple[object, ...] | None = None
         self._current_signal_rows: tuple[ScannerSignalVM, ...] = ()
         self._selected_signal: ScannerSignalVM | None = None
@@ -277,6 +288,7 @@ class WatchlistPage(QtWidgets.QWidget):
             self.history_panel = self._build_history_panel()
             self.tabs.addTab(self.history_panel, "")
         layout.addWidget(self.tabs, stretch=1)
+        self.tabs.currentChanged.connect(self._on_watchlist_tab_changed)
         self.retranslate_ui()
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
@@ -377,7 +389,6 @@ class WatchlistPage(QtWidgets.QWidget):
         if self._environment != normalized:
             self._clear_scanner_tickets()
         self._chart_flush_timer.stop()
-        self._pending_chart_update = None
         self._chart_updates.clear()
         self._analysis_signature = None
         self._environment = normalized
@@ -441,11 +452,12 @@ class WatchlistPage(QtWidgets.QWidget):
             updates.append(update)
             if len(updates) > 500:
                 del updates[:-500]
-        if update.epic == self._selected_epic:
-            self._pending_chart_update = update
+        if update.epic != self._selected_epic:
+            return
+        if self.history_panel.isVisible():
             self._refresh_history_panel()
-            if self.isVisible() and not self._chart_flush_timer.isActive():
-                self._chart_flush_timer.start()
+        if self.chart_panel.isVisible() and not self._chart_flush_timer.isActive():
+            self._chart_flush_timer.start()
 
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.watchlist"))
@@ -552,11 +564,9 @@ class WatchlistPage(QtWidgets.QWidget):
         self._show_signal_detail(index)
 
     def _on_indicator_panel_selected(self, index: int) -> None:
-        if index >= 0 and self._selected_signal is not None:
-            signal_key = (
-                self._selected_signal.product_epic,
-                self._selected_signal.strategy_id,
-            )
+        if index >= 0 and self._selected_epic is not None:
+            signal = self._compatible_chart_signal(self._selected_signal)
+            signal_key = (self._selected_epic, signal.strategy_id if signal else "")
             self._indicator_panel_by_signal_key[signal_key] = str(
                 self.indicator_panel_combo.itemData(index) or "none"
             )
@@ -565,7 +575,6 @@ class WatchlistPage(QtWidgets.QWidget):
     def _select_epic(self, epic: str) -> None:
         self._show_paper_preparation(epic)
         self._chart_flush_timer.stop()
-        self._pending_chart_update = None
         self._selected_epic = epic
         self._analysis_signature = None
         product = self._tracked_products.get(epic) if self._managed_watchlist else None
@@ -645,44 +654,51 @@ class WatchlistPage(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot()
     def _flush_chart_update(self) -> None:
-        update = self._pending_chart_update
-        self._pending_chart_update = None
-        if update is None or update.epic != self._selected_epic or not self.isVisible():
+        if not self.chart_panel.isVisible():
             return
-        self.chart.apply_chart_update(update)
-        self.chart.set_stream_status("LIVE")
+        self._render_selected_history(preserve_view=True)
         self._configure_overlay_controls(self._selected_signal)
         self._apply_selected_signal_overlay()
+        self._refresh_selected_quote()
 
     def _on_chart_configuration_changed(self, _value: object) -> None:
         self._render_selected_history()
         self._configure_overlay_controls(self._selected_signal)
         self._apply_selected_signal_overlay()
 
-    def _render_selected_history(self) -> None:
+    def _render_selected_history(self, *, preserve_view: bool = False) -> None:
         epic = self._selected_epic
         if epic is None:
             self.chart.set_bars([])
             return
-        self.chart.set_chart_updates(self._chart_updates.get(epic, ()))
+        self.chart.set_chart_updates(
+            self._chart_updates.get(epic, ()), preserve_view=preserve_view
+        )
+
+    @QtCore.pyqtSlot(int)
+    def _on_watchlist_tab_changed(self, _index: int) -> None:
+        self._chart_flush_timer.stop()
+        self._refresh_history_panel()
+        self._flush_chart_update()
 
     def showEvent(self, event: QtCore.QEvent) -> None:  # noqa: N802
         super().showEvent(event)
-        self._render_selected_history()
-        self._refresh_selected_quote()
+        self._on_watchlist_tab_changed(self.tabs.currentIndex())
 
     def _row_for_epic(self, epic: str) -> ScannerMarketRowVM | None:
         if self._snapshot is None:
             return None
         if self._managed_watchlist:
-            binding = self._product_market_bindings.get(epic)
-            if binding is None:
+            reference = resolve_ig_display_reference(
+                epic, tuple(self._product_market_bindings.values()),
+            )
+            if reference is None:
                 return None
             row = next(
                 (
                     candidate
                     for candidate in self._snapshot.rows
-                    if candidate.reference_epic == binding.reference_epic
+                    if candidate.reference_epic == reference.reference_epic
                 ),
                 None,
             )
@@ -699,7 +715,6 @@ class WatchlistPage(QtWidgets.QWidget):
     def _clear_selection(self) -> None:
         self._show_paper_preparation(None)
         self._chart_flush_timer.stop()
-        self._pending_chart_update = None
         self._selected_epic = None
         self._selected_product = None
         self._selected_product_binding = None
@@ -1357,14 +1372,22 @@ class WatchlistPage(QtWidgets.QWidget):
     def _refresh_analysis_panels(self) -> None:
         row = self._row_for_epic(self._selected_epic or "")
         if row is None:
-            self.technical_summary.setText(self._language.text("watchlist.no_market"))
+            signature = (self._selected_epic, self._language.locale)
+            if signature == self._analysis_signature:
+                return
+            self._analysis_signature = signature
+            self.technical_summary.setText(self._language.text(
+                "watchlist.technical.graph_indicators"
+                if self._selected_epic else "watchlist.no_market"
+            ))
             self.indicator_table.setRowCount(0)
             self.technical_table.setRowCount(0)
             self.technical_detail.clear()
+            self._current_signal_rows = ()
             self._selected_signal = None
             self._populate_signal_overlay_combo((), -1)
-            self.chart.set_analysis_levels(())
-            self.chart.set_analysis_series(())
+            self._configure_overlay_controls(None)
+            self._apply_selected_signal_overlay()
             self._refresh_ai_panel(None)
             self._refresh_trade_plan(None)
             self._refresh_history_panel()
@@ -1414,6 +1437,10 @@ class WatchlistPage(QtWidgets.QWidget):
                 f"{technical_summary}\n"
                 f"{self._language.text('watchlist.technical.product_fallback')}"
             )
+        if row.reference_epic != self._selected_epic:
+            technical_summary += "\n" + self._language.text("watchlist.technical.reference").format(
+                epic=row.reference_epic,
+            )
         self.technical_summary.setText(
             technical_summary
         )
@@ -1458,6 +1485,7 @@ class WatchlistPage(QtWidgets.QWidget):
                 self._language.text("watchlist.technical.no_signal")
             )
             self._selected_signal = None
+            self._configure_overlay_controls(None)
             self._apply_selected_signal_overlay()
         self._refresh_ai_panel(row)
         self._refresh_trade_plan(row)
@@ -1656,7 +1684,9 @@ class WatchlistPage(QtWidgets.QWidget):
                     strategy=signal.strategy_id,
                     direction=signal.side.upper(),
                     state=self._language.text(
-                        f"watchlist.indicator.state.{signal.data_state}"
+                        "watchlist.overlay.data_ready"
+                        if signal.data_state == DataState.READY
+                        else f"watchlist.indicator.state.{signal.data_state}"
                     ),
                 ),
                 signal.signal_id,
@@ -1666,68 +1696,129 @@ class WatchlistPage(QtWidgets.QWidget):
         self.signal_overlay_combo.blockSignals(False)
 
     def _apply_selected_signal_overlay(self) -> None:
-        signal = self._selected_signal
-        if signal is None:
-            self.indicator_snapshot_label.setText(
-                self._language.text("watchlist.indicators.unavailable")
-            )
-            self.chart.set_analysis_levels(())
-            self.chart.set_analysis_series(())
-            self.chart.set_indicator_panel(None)
+        epic = self._selected_epic
+        if epic is None:
+            self.indicator_snapshot_label.clear()
+            self.chart.set_analysis_overlays((), (), None)
             return
-        ema_curves = self._ema_overlay_series(signal)
-        indicator_panels = self._indicator_panels(signal)
+        signal = self._compatible_chart_signal(self._selected_signal)
+        candle_input, ema_curves, indicator_panels = self._chart_indicators(epic, signal)
         selected_panel_key = str(self.indicator_panel_combo.currentData() or "none")
-        self.indicator_snapshot_label.setText(_indicator_snapshot_text(signal, self._language))
-        self.chart.set_analysis_levels(
-            _signal_overlay_levels(
+        if signal is not None:
+            summary = _indicator_snapshot_text(signal, self._language)
+            levels = _signal_overlay_levels(
                 signal,
                 self._language,
                 include_entry=self.entry_overlay_check.isChecked(),
                 include_invalidation=self.invalidation_overlay_check.isChecked(),
                 include_target=self.target_overlay_check.isChecked(),
                 include_structure=self.structure_overlay_check.isChecked(),
-            ),
-            source_label=signal.signal_id,
-        )
-        self.chart.set_analysis_series(
+            )
+        else:
+            values = [
+                f"{series.label} {series.points[-1][1]:.2f}"
+                for series in ema_curves
+            ]
+            values.extend(
+                f"{panel.label} {panel.series[0].points[-1][1]:.2f}"
+                for panel in indicator_panels.values()
+            )
+            summary = self._language.text("watchlist.indicators.graph_current").format(
+                epic=epic, basis=candle_input.price_basis.upper(), timeframe=candle_input.timeframe,
+                count=len(candle_input.candles),
+            )
+            message = " · ".join(values) or self._language.text(
+                "watchlist.indicators.graph_warming"
+            )
+            summary = f"{summary} · {message}"
+            if self._selected_signal is not None:
+                summary += " · " + self._language.text("watchlist.overlay.other_scope")
+            levels = ()
+        self.indicator_snapshot_label.setText(summary)
+        self.chart.set_analysis_overlays(
+            levels,
             ema_curves if self.ema_overlay_check.isChecked() else (),
-            source_label=signal.signal_id,
+            indicator_panels.get(selected_panel_key),
+            source_label=signal.signal_id if levels and signal is not None else "",
         )
-        self.chart.set_indicator_panel(indicator_panels.get(selected_panel_key))
+
+    def _compatible_chart_signal(self, signal: ScannerSignalVM | None) -> ScannerSignalVM | None:
+        epic = self._selected_epic
+        if signal is None or epic is None or signal.product_epic != epic:
+            return None
+        if self._scanner_generation is not None and (
+            self._snapshot is None or self._snapshot.generation_id != self._scanner_generation
+        ):
+            return None
+        reference = resolve_ig_display_reference(
+            epic, tuple(self._product_market_bindings.values()),
+        )
+        if reference is None or reference.reference_epic != epic:
+            return None
+        timeframe = _timeframe_for_seconds(self.chart.current_interval_seconds())
+        basis = self.chart.current_price_basis().value
+        if (
+            f"timeframe:{timeframe}" not in signal.provenance
+            or f"price_basis:{basis}" not in signal.provenance
+        ):
+            return None
+        return signal
+
+    def _chart_indicators(
+        self, epic: str, signal: ScannerSignalVM | None,
+    ) -> tuple[IndicatorInput, tuple[ChartOverlaySeries, ...], dict[str, ChartIndicatorPanel]]:
+        updates = tuple(self._chart_updates.get(epic, ()))
+        timeframe = self.chart.current_interval_seconds()
+        basis = self.chart.current_price_basis()
+        scope = epic, timeframe, basis, signal, self._language.locale
+        key = (*scope, updates)
+        cached = self._chart_indicators_cache
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2], cached[3]
+        indicator_input = _closed_indicator_input_from_updates(
+            epic=epic, updates=updates, interval_seconds=timeframe, price_basis=basis,
+        )
+        if cached is not None and cached[0][:-1] == scope and cached[1] == indicator_input:
+            ema_curves, panels = cached[2], cached[3]
+        else:
+            ema_curves = self._ema_overlay_series(signal, indicator_input)
+            panels = self._indicator_panels(signal, indicator_input)
+        self._chart_indicators_cache = key, indicator_input, ema_curves, panels
+        return indicator_input, ema_curves, panels
 
     def _ema_overlay_series(
         self,
-        signal: ScannerSignalVM,
+        signal: ScannerSignalVM | None,
+        indicator_input: IndicatorInput,
     ) -> tuple[ChartOverlaySeries, ...]:
-        features = dict(signal.features)
-        if not any(
-            name in features
-            for name in ("fast_ema", "slow_ema", "ema_fast", "ema_slow")
-        ):
-            return ()
-        periods = _ema_periods_from_signal(signal)
-        epic = self._selected_epic
-        if periods is None or epic is None:
-            return ()
-        indicator_input = _closed_indicator_input_from_updates(
-            epic=epic,
-            updates=tuple(self._chart_updates.get(epic, ())),
-            interval_seconds=self.chart.current_interval_seconds(),
-            price_basis=self.chart.current_price_basis(),
-        )
+        if signal is None:
+            trend = _CHART_PROFILE.trend_follow
+            periods = (trend.fast_ema_period, trend.slow_ema_period)
+        else:
+            features = dict(signal.features)
+            if not any(
+                name in features for name in ("fast_ema", "slow_ema", "ema_fast", "ema_slow")
+            ):
+                return ()
+            periods = _ema_periods_from_signal(signal)
+            if periods is None:
+                return ()
         fast = ema_series(indicator_input, periods[0])
         slow = ema_series(indicator_input, periods[1])
         if fast.state is not DataState.READY or slow.state is not DataState.READY:
             return ()
+        fast_label = self._language.text("chart.overlay.fast_ema")
+        slow_label = self._language.text("chart.overlay.slow_ema")
+        if signal is None:
+            fast_label, slow_label = f"EMA {periods[0]}", f"EMA {periods[1]}"
         return (
             _chart_series_from_indicator(
-                self._language.text("chart.overlay.fast_ema"),
+                fast_label,
                 fast.points,
                 "#20b8cd",
             ),
             _chart_series_from_indicator(
-                self._language.text("chart.overlay.slow_ema"),
+                slow_label,
                 slow.points,
                 "#7a6ff0",
             ),
@@ -1735,21 +1826,16 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def _rsi_indicator_panel(
         self,
-        signal: ScannerSignalVM,
+        signal: ScannerSignalVM | None,
+        indicator_input: IndicatorInput,
     ) -> ChartIndicatorPanel | None:
-        features = dict(signal.features)
-        if "rsi" not in features:
+        period = _CHART_PROFILE.pullback.rsi_period
+        if signal is not None:
+            period = _positive_config_period(signal, "rsi_period")
+            if "rsi" not in dict(signal.features):
+                return None
+        if period is None:
             return None
-        period = _positive_config_period(signal, "rsi_period")
-        epic = self._selected_epic
-        if period is None or epic is None:
-            return None
-        indicator_input = _closed_indicator_input_from_updates(
-            epic=epic,
-            updates=tuple(self._chart_updates.get(epic, ())),
-            interval_seconds=self.chart.current_interval_seconds(),
-            price_basis=self.chart.current_price_basis(),
-        )
         result = rsi_series(indicator_input, period)
         if result.state is not DataState.READY:
             return None
@@ -1773,21 +1859,16 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def _atr_indicator_panel(
         self,
-        signal: ScannerSignalVM,
+        signal: ScannerSignalVM | None,
+        indicator_input: IndicatorInput,
     ) -> ChartIndicatorPanel | None:
-        features = dict(signal.features)
-        if "atr" not in features:
+        period = _CHART_PROFILE.trend_follow.atr_period
+        if signal is not None:
+            period = _positive_config_period(signal, "atr_period")
+            if "atr" not in dict(signal.features):
+                return None
+        if period is None:
             return None
-        period = _positive_config_period(signal, "atr_period")
-        epic = self._selected_epic
-        if period is None or epic is None:
-            return None
-        indicator_input = _closed_indicator_input_from_updates(
-            epic=epic,
-            updates=tuple(self._chart_updates.get(epic, ())),
-            interval_seconds=self.chart.current_interval_seconds(),
-            price_basis=self.chart.current_price_basis(),
-        )
         result = atr_series(indicator_input, period)
         if result.state is not DataState.READY:
             return None
@@ -1808,21 +1889,15 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def _macd_indicator_panel(
         self,
-        signal: ScannerSignalVM,
+        signal: ScannerSignalVM | None,
+        indicator_input: IndicatorInput,
     ) -> ChartIndicatorPanel | None:
-        features = dict(signal.features)
-        if not any(name.startswith("macd") for name in features):
-            return None
-        periods = _macd_periods_from_signal(signal)
-        epic = self._selected_epic
-        if periods is None or epic is None:
-            return None
-        indicator_input = _closed_indicator_input_from_updates(
-            epic=epic,
-            updates=tuple(self._chart_updates.get(epic, ())),
-            interval_seconds=self.chart.current_interval_seconds(),
-            price_basis=self.chart.current_price_basis(),
+        periods = (12, 26, 9) if signal is None else (
+            _macd_periods_from_signal(signal)
+            if any(name.startswith("macd") for name, _ in signal.features) else None
         )
+        if periods is None:
+            return None
         result = macd_series(
             indicator_input,
             fast_period=periods[0],
@@ -1867,12 +1942,13 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def _indicator_panels(
         self,
-        signal: ScannerSignalVM,
+        signal: ScannerSignalVM | None,
+        indicator_input: IndicatorInput,
     ) -> dict[str, ChartIndicatorPanel]:
         candidates = (
-            ("rsi", self._rsi_indicator_panel(signal)),
-            ("atr", self._atr_indicator_panel(signal)),
-            ("macd", self._macd_indicator_panel(signal)),
+            ("rsi", self._rsi_indicator_panel(signal, indicator_input)),
+            ("atr", self._atr_indicator_panel(signal, indicator_input)),
+            ("macd", self._macd_indicator_panel(signal, indicator_input)),
         )
         return {
             key: panel
@@ -1890,12 +1966,12 @@ class WatchlistPage(QtWidgets.QWidget):
         *,
         preferred: str | None = None,
     ) -> None:
-        panels = {} if signal is None else self._indicator_panels(signal)
+        signal = self._compatible_chart_signal(signal)
+        epic = self._selected_epic
+        panels = self._chart_indicators(epic, signal)[2] if epic is not None else {}
         remembered = (
-            self._indicator_panel_by_signal_key.get(
-                (signal.product_epic, signal.strategy_id)
-            )
-            if signal is not None
+            self._indicator_panel_by_signal_key.get((epic, signal.strategy_id if signal else ""))
+            if epic is not None
             else None
         )
         available_keys = tuple(panels)
@@ -1934,8 +2010,12 @@ class WatchlistPage(QtWidgets.QWidget):
         self.indicator_panel_combo.blockSignals(False)
 
     def _configure_overlay_controls(self, signal: ScannerSignalVM | None) -> None:
+        signal = self._compatible_chart_signal(signal)
+        epic = self._selected_epic
         features = {} if signal is None else dict(signal.features)
-        indicator_panels = {} if signal is None else self._indicator_panels(signal)
+        _, ema_curves, indicator_panels = (
+            self._chart_indicators(epic, signal) if epic is not None else (None, (), {})
+        )
         availability = (
             (
                 self.entry_overlay_check,
@@ -1952,7 +2032,7 @@ class WatchlistPage(QtWidgets.QWidget):
             ),
             (
                 self.ema_overlay_check,
-                signal is not None and bool(self._ema_overlay_series(signal)),
+                bool(ema_curves),
             ),
             (
                 self.structure_overlay_check,
@@ -1960,6 +2040,7 @@ class WatchlistPage(QtWidgets.QWidget):
             ),
         )
         availability_signature = (
+            epic,
             None if signal is None else signal.signal_id,
             *(available for _checkbox, available in availability),
             *indicator_panels,
@@ -2168,6 +2249,7 @@ def _indicator_parameters_text(parameters: tuple[str, ...]) -> str:
 def _indicator_source_text(provenance: tuple[str, ...]) -> str:
     parts = []
     for prefix, label in (
+        ("instrument:", ""),
         ("timeframe:", ""),
         ("price_basis:", ""),
         ("source:", ""),
@@ -2349,15 +2431,24 @@ def _closed_indicator_input_from_updates(
         int,
         tuple[Decimal, Decimal, Decimal, Decimal, Decimal | None],
     ] = {}
+    covered_parts: dict[int, set[tuple[int, int]]] = {}
+    interval_ms = interval_seconds * 1000
     for update in sorted(
         (item for item in updates if item.timestamp_ms is not None),
         key=lambda item: int(item.timestamp_ms or 0),
     ):
-        ohlc = chart_update_ohlc(update, price_basis=price_basis)
-        if ohlc is None or update.timestamp_ms is None:
+        duration = chart_interval_seconds(update.interval)
+        if (
+            update.epic != epic or duration is None or interval_seconds % duration
+            or update.timestamp_ms is None or update.timestamp_ms % (duration * 1000)
+        ):
             continue
-        bucket_ms = (
-            (update.timestamp_ms // 1000 // interval_seconds) * interval_seconds * 1000
+        ohlc = chart_update_ohlc(update, price_basis=price_basis)
+        if ohlc is None:
+            continue
+        bucket_ms = (update.timestamp_ms // interval_ms) * interval_ms
+        covered_parts.setdefault(bucket_ms, set()).add(
+            (update.timestamp_ms - bucket_ms, duration * 1000)
         )
         open_price, high_price, low_price, close_price = (
             Decimal(str(value)) for value in ohlc
@@ -2381,13 +2472,20 @@ def _closed_indicator_input_from_updates(
             volume if volume is not None else existing[4],
         )
     ordered = sorted(buckets.items())
-    closed = ordered[:-1] if ordered else []
-    if closed:
-        start = len(closed) - 1
-        interval_ms = interval_seconds * 1000
-        while start > 0 and closed[start][0] - closed[start - 1][0] == interval_ms:
-            start -= 1
-        closed = closed[start:]
+    closed = []
+    expected_timestamp = ordered[-1][0] - interval_ms if ordered else None
+    for timestamp, values in reversed(ordered[:-1]):
+        if timestamp != expected_timestamp:
+            break
+        covered = 0
+        for offset, duration_ms in sorted(covered_parts[timestamp]):
+            if offset != covered:
+                break
+            covered += duration_ms
+        if covered != interval_ms:
+            break
+        closed.append((timestamp, values))
+        expected_timestamp -= interval_ms
     candles = tuple(
         AnalysisCandle(
             timestamp_utc=datetime.fromtimestamp(timestamp_ms / 1000.0, tz=UTC),
@@ -2398,7 +2496,7 @@ def _closed_indicator_input_from_updates(
             volume=values[4],
             closed=True,
         )
-        for timestamp_ms, values in closed
+        for timestamp_ms, values in reversed(closed)
     )
     return IndicatorInput(
         instrument_id=epic,

@@ -17,7 +17,13 @@ from trading_ig_assistant.domain.market_sentiment import (
     SentimentEvidence,
     SentimentHorizon,
 )
-from trading_ig_assistant.domain.market_watch import WatchItem
+from trading_ig_assistant.domain.market_watch import (
+    EUROSTAT_CALENDAR_REFERENCE,
+    EUROSTAT_STANDARD_RELEASE_TIME,
+    EUROSTAT_STANDARD_RELEASES,
+    EUROSTAT_STANDARD_TIME_TAG,
+    WatchItem,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_intelligence_service import (
     canonicalize_source_url,
@@ -120,6 +126,7 @@ class _CalendarTiming:
     timing: str
     until_utc: datetime | None = None
     item: WatchItem | None = None
+    last_hold_end_utc: datetime | None = None
 
 
 def score_market_sentiment(
@@ -138,7 +145,7 @@ def score_market_sentiment(
     relevant = tuple(
         item for item in items if market in item.markets and _evidence_receipt(item) <= as_of_utc
     )
-    timing = _calendar_timing(relevant, as_of_utc, calendar_covered=calendar_covered)
+    timing = _calendar_timing(relevant, as_of_utc, duration, calendar_covered=calendar_covered)
     evidence = _directional_evidence(market, relevant, as_of_utc, duration)
     points = tuple(row.contribution for row in evidence if row.contribution is not None)
     contradictory = any(point < 0 for point in points) and any(point > 0 for point in points)
@@ -174,6 +181,7 @@ def score_market_sentiment(
         evidence=evidence,
         calendar_covered=calendar_covered,
         background=_quarterly_gdp_background(market, relevant, as_of_utc),
+        last_hold_end_utc=timing.last_hold_end_utc,
     )
 
 
@@ -371,7 +379,7 @@ def _official_reference(item: WatchItem) -> SplitResult | None:
 
 
 def _calendar_timing(
-    items: tuple[WatchItem, ...], now: datetime, *, calendar_covered: bool
+    items: tuple[WatchItem, ...], now: datetime, duration: timedelta, *, calendar_covered: bool
 ) -> _CalendarTiming:
     today = now.astimezone(_CALENDAR_ZONE).date()
     exact: list[tuple[datetime, bool, WatchItem]] = []
@@ -380,7 +388,7 @@ def _calendar_timing(
         source = _official_reference(item)
         if source is None:
             continue
-        major = (
+        major = _has_documented_eurostat_time(item) or (
             source.hostname == _FED_HOST
             and source.path.startswith("/newsevents/")
             and "fomc" in item.tags
@@ -404,19 +412,54 @@ def _calendar_timing(
         _, selected = min(holds, key=lambda pair: (abs(pair[0] - now), pair[0], pair[1].item_id))
         return _CalendarTiming(EventRisk.HIGH, "hold", latest + FED_HOLD_AFTER, selected)
 
+    last_hold_end = max((
+        scheduled + FED_HOLD_AFTER for scheduled, major, _item in exact
+        if major and scheduled + FED_HOLD_AFTER <= now
+    ), default=None)
     upcoming = [row for row in exact if row[0] >= now]
     nearest = min(upcoming, key=lambda row: (row[0], row[2].item_id), default=None)
     next_day = min(dates, key=lambda item: (item.scheduled_date, item.item_id), default=None)
     if next_day is not None and (
-        nearest is None or next_day.scheduled_date < nearest[0].astimezone(_CALENDAR_ZONE).date()
+        nearest is None or earliest_calendar_event_utc(next_day) <= nearest[0]
     ):
-        return _CalendarTiming(EventRisk.UNKNOWN, "date_only", item=next_day)
-    if nearest is not None:
+        if calendar_covered and earliest_calendar_event_utc(next_day) > now + duration:
+            return _CalendarTiming(
+                EventRisk.LOW, "distant", item=next_day, last_hold_end_utc=last_hold_end,
+            )
         return _CalendarTiming(
-            EventRisk.MEDIUM if nearest[1] else EventRisk.UNKNOWN, "upcoming", item=nearest[2]
+            EventRisk.UNKNOWN, "date_only", item=next_day, last_hold_end_utc=last_hold_end,
+        )
+    if nearest is not None:
+        if calendar_covered and nearest[0] - FED_HOLD_BEFORE > now + duration:
+            return _CalendarTiming(
+                EventRisk.LOW, "distant", item=nearest[2], last_hold_end_utc=last_hold_end,
+            )
+        return _CalendarTiming(
+            EventRisk.MEDIUM if nearest[1] else EventRisk.UNKNOWN, "upcoming", item=nearest[2],
+            last_hold_end_utc=last_hold_end,
         )
     return (
-        _CalendarTiming(EventRisk.LOW, "clear")
+        _CalendarTiming(EventRisk.LOW, "clear", last_hold_end_utc=last_hold_end)
         if calendar_covered
         else _CalendarTiming(EventRisk.UNKNOWN, "unknown")
     )
+
+
+def _has_documented_eurostat_time(item: WatchItem) -> bool:
+    return (
+        item.source_url == EUROSTAT_CALENDAR_REFERENCE
+        and EUROSTAT_STANDARD_TIME_TAG in item.tags
+        and item.title.casefold() in EUROSTAT_STANDARD_RELEASES
+        and item.scheduled_at_utc is not None
+        and item.scheduled_at_utc.astimezone(_CALENDAR_ZONE).time()
+        == EUROSTAT_STANDARD_RELEASE_TIME
+    )
+
+
+def earliest_calendar_event_utc(event: WatchItem) -> datetime:
+    """Use the start of a date-only event's local day as its earliest possible time."""
+    if event.scheduled_at_utc is not None:
+        return event.scheduled_at_utc
+    if event.scheduled_date is None:
+        raise ValueError("a calendar entry requires a date")
+    return datetime.combine(event.scheduled_date, time.min, tzinfo=_CALENDAR_ZONE).astimezone(UTC)

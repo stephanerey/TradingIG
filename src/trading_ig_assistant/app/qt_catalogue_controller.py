@@ -132,6 +132,7 @@ class _CatalogueDetailsWorker(QtCore.QObject):
             )
             snapshot = merge_catalogue_product_details(
                 current, product=product, demo_barrier=barrier,
+                exact_product_identity=_has_exact_product_identity(details),
                 market_status=_reported_status(details),
                 status_received_at_utc=received_at,
             )
@@ -243,6 +244,13 @@ def _is_exact_market_details(details: MarketDetails, epic: str) -> bool:
         details.epic == epic and isinstance(instrument, dict) and instrument.get("epic") == epic
         and details.raw.get("epic") in (None, epic)
     )
+
+
+def _has_exact_product_identity(details: MarketDetails) -> bool:
+    if not _is_exact_market_details(details, details.epic):
+        return False
+    instrument_type = details.raw["instrument"].get("type")
+    return isinstance(instrument_type, str) and bool(instrument_type.strip())
 
 
 def _is_http_500(exc: Exception) -> bool:
@@ -503,6 +511,7 @@ def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> C
         current = merge_catalogue_product_details(
             current, product=product,
             demo_barrier=barrier if barrier is not None else existing_barrier,
+            exact_product_identity=_has_exact_product_identity(details),
             market_status=market_status, status_received_at_utc=job.received_at,
         ) or current
     if not job.summaries:

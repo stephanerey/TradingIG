@@ -8,8 +8,17 @@ from trading_ig_assistant.app.projections.scanner_context import scanner_watch_e
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_sentiment import SENTIMENT_POLICY_VERSION, SentimentHorizon
-from trading_ig_assistant.domain.market_watch import QuarterlyGdpRelease, WatchItem
+from trading_ig_assistant.domain.market_watch import (
+    EUROSTAT_CALENDAR_REFERENCE,
+    EUROSTAT_STANDARD_TIME_TAG,
+    QuarterlyGdpRelease,
+    WatchItem,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.historical_context_replay_service import ConsultativeDirection
+from trading_ig_assistant.services.market_sentiment_replay_service import (
+    evaluate_market_sentiment_guards,
+)
 from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 NOW = datetime(2026, 12, 8, 18, tzinfo=UTC)
@@ -296,6 +305,83 @@ def test_date_only_eurostat_never_invents_a_hold_window():
     assert _score(FRANCE, publication, at=NOW + timedelta(hours=6)).timing == "unknown"
 
 
+def test_distant_date_only_keeps_the_agenda_without_qualifying_missing_news():
+    publication = WatchItem(
+        "hicp", "Inflation (HICP)", "Eurostat",
+        "https://ec.europa.eu/eurostat/web/main/news/release-calendar",
+        ContextCategory.INFLATION, NOW, markets=(FRANCE,), scheduled_date=date(2026, 12, 10),
+    )
+    # Midnight on 10 December in Luxembourg is 23:00 UTC on 9 December.
+    boundary = datetime(2026, 12, 9, 17, tzinfo=UTC)
+    before = boundary - timedelta(seconds=1)
+    assessment = _score(FRANCE, publication, at=before, calendar_covered=True)
+    assert assessment.timing == "distant"
+    assert assessment.next_event is publication
+    evidence = scanner_watch_evidence(assessment, before)
+    assert evidence is not None and evidence.event_risk is EventRisk.LOW
+    assert evidence.news_score is None
+    assert scanner_watch_evidence(assessment, boundary) is None
+    assert _score(FRANCE, publication, at=boundary, calendar_covered=True).timing == "date_only"
+    assert _score(FRANCE, publication, at=before).event_risk is EventRisk.UNKNOWN
+    assert _score(
+        FRANCE, publication, at=before, calendar_covered=True, horizon=SentimentHorizon.DAY,
+    ).event_risk is EventRisk.UNKNOWN
+
+
+def test_documented_eurostat_release_guards_the_minutes_surrounding_the_announcement():
+    release_at = datetime(2026, 12, 15, 10, tzinfo=UTC)
+    publication = WatchItem(
+        "production", "Industrial production", "Eurostat", EUROSTAT_CALENDAR_REFERENCE,
+        ContextCategory.GROWTH, release_at - timedelta(days=1),
+        scheduled_at_utc=release_at, markets=(FRANCE,), tags=(EUROSTAT_STANDARD_TIME_TAG,),
+    )
+
+    def report(now, item=publication):
+        return _score(FRANCE, item, at=now, calendar_covered=True)
+
+    morning = datetime(2026, 12, 15, 7, 27, tzinfo=UTC)
+    distant = report(release_at - timedelta(hours=7))
+    assert (distant.event_risk, distant.timing) == (EventRisk.LOW, "distant")
+    known = report(morning)
+    assert (known.event_risk, known.timing) == (EventRisk.MEDIUM, "upcoming")
+
+    before = release_at - timedelta(minutes=30, seconds=1)
+    at_start = before + timedelta(seconds=1)
+    assert scanner_watch_evidence(report(before), at_start) is None
+    held = report(at_start)
+    assert (held.event_risk, held.timing) == (EventRisk.HIGH, "hold")
+    assert held.hold_until_utc == release_at + timedelta(minutes=15)
+    just_before_end = release_at + timedelta(minutes=14, seconds=59)
+    assert report(just_before_end).timing == "hold"
+    end = just_before_end + timedelta(seconds=1)
+    assert scanner_watch_evidence(report(just_before_end), end) is None
+    assert (report(end).event_risk, report(end).timing) == (EventRisk.LOW, "clear")
+    neutral_after_release = replace(report(end), score=0, bias=DirectionalBias.NEUTRAL)
+    assert neutral_after_release.last_hold_end_utc == end
+    stale = evaluate_market_sentiment_guards(
+        ConsultativeDirection.BUY, neutral_after_release, signal_at_utc=just_before_end,
+    )
+    fresh = evaluate_market_sentiment_guards(
+        ConsultativeDirection.BUY, neutral_after_release, signal_at_utc=end,
+    )
+    assert stale[2:] == (ConsultativeDirection.WAIT, "AWAIT_FRESH_SIGNAL")
+    assert fresh[2:] == (ConsultativeDirection.BUY, "NEWS_NEUTRAL")
+
+    for unqualified in (
+        replace(publication, tags=()),
+        replace(publication, title="Surprise release"),
+        replace(publication, scheduled_at_utc=release_at + timedelta(minutes=1)),
+    ):
+        assert report(release_at, unqualified).event_risk is EventRisk.UNKNOWN
+
+    untimed = replace(
+        publication, item_id="unknown-hour", title="Job vacancy", tags=(),
+        scheduled_date=release_at.date(), scheduled_at_utc=None,
+    )
+    uncertain = _score(FRANCE, publication, untimed, at=morning, calendar_covered=True)
+    assert (uncertain.event_risk, uncertain.timing) == (EventRisk.UNKNOWN, "date_only")
+
+
 def _fr_gdp(change: str, *, quarter: int = 3, observed: datetime = NOW) -> WatchItem:
     return WatchItem(
         f"fr-gdp-2026-q{quarter}",
@@ -323,7 +409,7 @@ def test_france_gdp_has_separate_bounded_background_points(change, expected):
     assert intraday.background.reason_code == "fr_gdp_background"
     assert intraday.background.item is item
     assert day.background == intraday.background
-    assert intraday.policy_version == "sentiment-watch-v5"
+    assert intraday.policy_version == "sentiment-watch-v7"
     assert intraday.bias is DirectionalBias.UNKNOWN
     assert intraday.score is None
     assert intraday.evidence == ()

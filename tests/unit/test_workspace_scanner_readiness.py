@@ -1,5 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
 
 from trading_ig_assistant.app.projections.catalogue import (
     build_catalogue_projection,
@@ -17,13 +20,21 @@ from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
     project_scanner_readiness,
 )
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.analysis import SignalSide
+from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS, Quote
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
+from trading_ig_assistant.domain.market_watch import WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductType, TradableProduct
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 _NOW = datetime(2026, 12, 13, 0, 5, tzinfo=UTC)
 _FRANCE_40 = dict(INITIAL_IG_REFERENCE_EPICS)[CanonicalUnderlyingId.FRANCE_40]
+_MISSING_EVIDENCE = (
+    "EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST", "MISSING_CONTEXT",
+    "MARKET_RISK_UNKNOWN",
+)
 
 
 def _product(epic: str = _FRANCE_40) -> TradableProduct:
@@ -38,7 +49,7 @@ def _catalogue(*products: TradableProduct, source: str = "local-discovery-cache"
     )
 
 
-def _readiness(catalogue, *, at=_NOW, header=None, scanner=None):
+def _readiness(catalogue, *, at=_NOW, header=None, scanner=None, sentiments=()):
     if scanner is None:
         scanner = build_scanner_projection(
             generation_id=catalogue.generation_id, catalogue=catalogue, generated_at_utc=_NOW,
@@ -48,7 +59,7 @@ def _readiness(catalogue, *, at=_NOW, header=None, scanner=None):
             TradingRuntime(now_provider=lambda: at).read_account_header(),
             ig_rest_status="connected", ig_stream_status="live",
         )
-    return project_scanner_readiness(scanner, catalogue, header, now_utc=at)
+    return project_scanner_readiness(scanner, catalogue, header, now_utc=at, sentiments=sentiments)
 
 
 def _france_40(rows):
@@ -70,7 +81,7 @@ def _scanner_with_reference_quote(catalogue, *, observed_candles=24):
     return progress
 
 
-def _scanner_with_evaluation(catalogue, *, side="buy", expires_at=None, extra_reasons=()):
+def _scanner_with_evaluation(catalogue, *, side="buy", expires_at=None, reasons=_MISSING_EVIDENCE):
     scanner = _scanner_with_reference_quote(catalogue)
     signal = ScannerSignalVM(
         signal_id="directional-signal", product_epic=_FRANCE_40, strategy_id="trend",
@@ -83,10 +94,7 @@ def _scanner_with_evaluation(catalogue, *, side="buy", expires_at=None, extra_re
         replace(
             row, evaluated_at_utc=_NOW, selected_signal_id=signal.signal_id,
             recommendation="no_trade", strategy_signals=(signal,),
-            reason_codes=(
-                "EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST", "MISSING_CONTEXT",
-                "MARKET_RISK_UNKNOWN", *extra_reasons,
-            ),
+            reason_codes=reasons,
         ) if row.reference_epic == _FRANCE_40 else row
         for row in scanner.rows
     ))
@@ -161,14 +169,51 @@ def test_current_technical_direction_shows_verified_blockers_and_keeps_data_gap_
     evaluation = _scanner_with_evaluation(catalogue)
     row = _france_40(_readiness(catalogue, scanner=evaluation))
     assert row.state == "restricted"
+    assert row.side is SignalSide.BUY
     assert row.blockers == (
         "execution_cost_input_missing", "missing_context", "missing_market_risk",
     )
 
-    gap = _scanner_with_evaluation(catalogue, extra_reasons=("DATA_DISCONTINUOUS",))
+    gap = _scanner_with_evaluation(catalogue, reasons=(*_MISSING_EVIDENCE, "DATA_DISCONTINUOUS"))
     row_with_gap = _france_40(_readiness(catalogue, scanner=gap))
     assert row_with_gap.state == "data_discontinuous"
     assert row_with_gap.blockers == row.blockers
+
+
+def test_unqualified_signal_retains_cost_and_the_current_date_only_event():
+    catalogue = _catalogue(_product())
+    evaluation = _scanner_with_evaluation(catalogue, reasons=(
+        "MISSING_CONTEXT", "MISSING_MARKET_RISK", "EXECUTION_COST_PERCENT:46.04",
+    ))
+    market = CanonicalUnderlyingId.FRANCE_40
+    event = WatchItem(
+        "unknown-hour", "Job vacancy", "Eurostat",
+        "https://ec.europa.eu/eurostat/web/main/news/release-calendar",
+        ContextCategory.EMPLOYMENT, _NOW, scheduled_date=_NOW.date(), markets=(market,),
+    )
+    sentiment = score_market_sentiment(market, (event,), as_of_utc=_NOW, calendar_covered=True)
+    row = _france_40(_readiness(catalogue, scanner=evaluation, sentiments=(sentiment,)))
+    assert row.ranking_score is None and row.execution_cost_percent == Decimal("46.04")
+    assert row.calendar_event == event and row.calendar_hold_until_utc is None
+    expired = _france_40(_readiness(
+        catalogue, scanner=evaluation, at=_NOW + timedelta(seconds=30), sentiments=(sentiment,),
+    ))
+    assert expired.calendar_event is None
+
+
+@pytest.mark.parametrize(
+    ("score_reason", "blocker"),
+    [("BELOW_WATCH_THRESHOLD", "below_watch_threshold"), ("COMPONENT_VETO", "component_veto")],
+)
+def test_readiness_distinguishes_a_rejected_directional_signal_from_a_flat_market(
+    score_reason, blocker,
+):
+    catalogue = _catalogue(_product())
+    evaluation = _scanner_with_evaluation(catalogue, side="sell", reasons=(score_reason,))
+    row = _france_40(_readiness(catalogue, scanner=evaluation))
+    assert row.state == "restricted"
+    assert row.side is SignalSide.SELL
+    assert row.blockers == (blocker,)
 
 
 def test_diagnostics_respect_closure_freshness_and_signal_scope():
@@ -189,6 +234,7 @@ def test_diagnostics_respect_closure_freshness_and_signal_scope():
     ):
         assert row.state == state
         assert row.blockers == ()
+        assert row.side is None
 
     active = _france_40(_readiness(catalogue, at=late, scanner=evaluation))
     assert active.state == "restricted" and active.price_state is None

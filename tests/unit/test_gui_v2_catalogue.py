@@ -12,9 +12,14 @@ from trading_ig_assistant.app.qt_catalogue_controller import CatalogueSearchCont
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.instruments import Account, MarketDetails, MarketSummary
-from trading_ig_assistant.domain.market_data import Quote, opaque_ig_account_ref
+from trading_ig_assistant.domain.market_data import ChartPriceBasis, Quote, opaque_ig_account_ref
 from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
-from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
+from trading_ig_assistant.domain.products import (
+    AssetClass,
+    ProductDirection,
+    ProductType,
+    TradableProduct,
+)
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryResult,
     write_discovery_report,
@@ -170,6 +175,49 @@ def test_connected_dashboard_restores_exact_followed_products_without_a_catalogu
     controller.load_followed_details(epics)
     assert len(adapter.requests) == 1
     assert controller.close_followed_details()
+
+
+def test_exact_followed_details_correct_legacy_cfd_type_and_preserve_the_live_quote() -> None:
+    epic = "IX.D.CAC.IMF.IP"
+    name = "France 40 au comptant (1 €)"
+
+    class FollowedAdapter(FakeSearchAdapter):
+        def get_markets_details(self, epics: tuple[str, ...]) -> tuple[MarketDetails, ...]:
+            return (MarketDetails(epic, name, {
+                "instrument": {
+                    "epic": epic, "type": "INDICES", "expiry": "-",
+                    "knockoutLevel": None, "currencies": [{"code": "EUR"}],
+                },
+                "snapshot": {"marketStatus": "TRADEABLE", "bid": 8110, "offer": 8112},
+            }),)
+
+        def get_market_details(self, epic: str) -> MarketDetails:
+            return _closed_market_details(epic)
+
+    app = _application()
+    runtime = _connected_runtime(FollowedAdapter())
+    controller = CatalogueSearchController(runtime)
+    generation = runtime.generation_id
+    now = datetime.now(UTC)
+    assert runtime.publish_catalogue(build_catalogue_projection(
+        generation_id=generation, query="", generated_at_utc=now, source="local-discovery-cache",
+        products=(TradableProduct(
+            epic, name, ProductType.BARRIER, direction=ProductDirection.BUY,
+            asset_class=AssetClass.INDICES, currency="EUR",
+        ),),
+    ))
+    assert runtime.publish_live_catalogue_quote(
+        generation_id=generation, quote=Quote(epic, bid=8130.0, offer=8131.0), received_at_utc=now,
+    )
+    controller.load_followed_details((epic,))
+    _wait_followed(controller)
+    app.processEvents()
+
+    row = next(row for row in runtime.read_catalogue().rows if row.epic == epic)
+    assert row.product_type == "cash_or_dfb" and row.direction == "unknown"
+    assert row.currency == "EUR" and row.ko_level is None and row.demo_barrier is None
+    assert row.provenance.source == "ig-lightstreamer"
+    assert str(row.bid) == "8130.0" and str(row.offer) == "8131.0"
 
 
 def test_automatic_catalogue_recovers_only_exact_epics_when_batch_is_partial() -> None:
@@ -901,6 +949,9 @@ def test_watchlist_projects_explainable_scanner_signals_without_ai_call() -> Non
     page.chart.resolution_combo.setCurrentIndex(
         page.chart.resolution_combo.findData(60)
     )
+    page.chart.price_basis_combo.setCurrentIndex(
+        page.chart.price_basis_combo.findData(ChartPriceBasis.BID)
+    )
     first_timestamp_ms = int(now.timestamp() * 1000) - (30 * 60_000)
     for index in range(30):
         close = 8270.0 + index
@@ -930,7 +981,7 @@ def test_watchlist_projects_explainable_scanner_signals_without_ai_call() -> Non
     assert page.technical_table.item(0, 2).text() == "FLAT"
     assert page.technical_table.currentRow() == 1
     assert page.entry_overlay_check.isEnabled() is True
-    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · PRÊT"
+    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · Données prêtes"
     assert "stratégie projetée" in page.signal_overlay_combo.toolTip()
     page.signal_overlay_combo.setCurrentIndex(0)
     assert page.technical_table.currentRow() == 0
@@ -1045,7 +1096,7 @@ def test_watchlist_projects_explainable_scanner_signals_without_ai_call() -> Non
     )
     app.processEvents()
     assert page.technical_table.currentRow() == 1
-    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · PRÊT"
+    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · Données prêtes"
     assert page.indicator_panel_combo.currentData() == "rsi"
     assert page._selected_signal is not None
     assert page._selected_signal.signal_id == "trend-france-40-next-candle"
@@ -1059,7 +1110,7 @@ def test_watchlist_projects_explainable_scanner_signals_without_ai_call() -> Non
     page.retranslate_ui()
     assert page.overlay_title.text() == "Displayed signal:"
     assert page.technical_table.currentRow() == 1
-    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · READY"
+    assert page.signal_overlay_combo.currentText() == "trend_follow · BUY · Data ready"
     assert "strategy projected" in page.signal_overlay_combo.toolTip()
     assert tuple(level.label for level in page.chart._analysis_levels) == (
         "Entry−",
@@ -1080,6 +1131,86 @@ def test_watchlist_projects_explainable_scanner_signals_without_ai_call() -> Non
 
     page.close()
     language.close()
+
+
+@pytest.mark.parametrize(("epic", "scanner_reference"), [
+    ("CS.D.CFEGOLD.CEF.IP", "CS.D.CFEGOLD.CEF.IP"),
+    ("IX.D.NASDAQ.IEN.IP", "IX.D.NASDAQ.IFD.IP"),
+    ("EN.D.CL.FWE3.IP", None),
+])
+def test_watchlist_five_minute_indicators_are_exact_and_do_not_need_a_scanner_signal(
+    epic, scanner_reference,
+) -> None:
+    from decimal import Decimal
+
+    from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+
+    app = _application()
+    now = datetime(2026, 12, 15, 17, tzinfo=UTC)
+    snapshot = TradingRuntime(now_provider=lambda: now).read_scanner()
+    if scanner_reference is not None:
+        signal = ScannerSignalVM(
+            signal_id="fixture-scanner-m1", product_epic=scanner_reference, strategy_id="breakout",
+            side="buy", data_state="ready", entry_low=Decimal(70), entry_high=Decimal(71),
+            invalidation=Decimal(68), target=Decimal(75), confidence=None, data_quality=None,
+            features=(), reason_codes=(), provenance=("timeframe:M1", "price_basis:bid"),
+            generated_at_utc=now, valid_until_utc=now.replace(minute=5),
+        )
+        snapshot = replace(snapshot, rows=tuple(
+            replace(row, technical_score=Decimal(75), strategy_signals=(signal,))
+            if row.reference_epic == scanner_reference else row for row in snapshot.rows
+        ))
+    catalogue = build_catalogue_projection(
+        generation_id=0, query="fixture", generated_at_utc=now,
+        products=(TradableProduct(epic, "Produit exact", ProductType.CASH_OR_DFB),),
+    )
+    language = LanguageManager("fr_FR")
+    page = WatchlistPage(language, "DEMO")
+    try:
+        page.set_tracked_products(catalogue.rows)
+        page.set_scanner_snapshot(snapshot)
+        page.show()
+        start = int(now.timestamp()) * 1000
+
+        def chart_update(index):
+            price = 100.0 + index / 10
+            return ChartCandleUpdate(
+                epic=epic, interval="1MINUTE", timestamp_ms=start + index * 60_000,
+                raw={
+                    **{f"BID_{key}": price for key in ("OPEN", "HIGH", "LOW", "CLOSE")},
+                    **{f"OFR_{key}": price + 0.4 for key in ("OPEN", "HIGH", "LOW", "CLOSE")},
+                },
+            )
+
+        for index in range(111):
+            if index != 107:
+                page.apply_chart_update(chart_update(index))
+        page._flush_chart_update()
+        assert not page.ema_overlay_check.isEnabled()
+        assert "Historique continu insuffisant" in page.indicator_snapshot_label.text()
+
+        # A late M1 update completes the previous 5-minute candle without inventing its prices.
+        page.apply_chart_update(chart_update(107))
+        page._flush_chart_update()
+        assert page.chart.current_interval_seconds() == 300
+        assert page.chart.current_price_basis() is ChartPriceBasis.MID
+        assert f"{epic} · M5/MID · 22 bougies clôturées" in page.indicator_snapshot_label.text()
+        assert page.indicator_panel_combo.findData("rsi") > 0
+        assert page.indicator_panel_combo.findData("atr") > 0
+        assert page.ema_overlay_check.isEnabled()
+        assert [series.label for series in page.chart._analysis_series] == ["EMA 9", "EMA 21"]
+        assert not page.chart._analysis_levels and not page.entry_overlay_check.isEnabled()
+        assert page.technical_table.rowCount() == (1 if epic == scanner_reference else 0)
+        if scanner_reference is not None and epic != scanner_reference:
+            assert scanner_reference in page.technical_summary.text()
+            assert "Analyse indicative du Scanner" in page.technical_summary.text()
+    finally:
+        page.close()
+        language.close()
+        app.processEvents()
 
 
 def test_watchlist_projects_advisory_ai_context_with_scope_and_ttl_guards() -> None:
@@ -1174,9 +1305,9 @@ def test_watchlist_updates_quotes_incrementally_and_coalesces_chart_renders() ->
         ) as rebuild,
         mock.patch.object(
             page.chart,
-            "apply_chart_update",
-            wraps=page.chart.apply_chart_update,
-        ) as incremental,
+            "_render_display_bars",
+            wraps=page.chart._render_display_bars,
+        ) as render,
     ):
         for _ in range(100):
             page.set_scanner_snapshot(snapshot)
@@ -1195,7 +1326,77 @@ def test_watchlist_updates_quotes_incrementally_and_coalesces_chart_renders() ->
                 )
             )
         QtTest.QTest.qWait(300)
-        assert incremental.call_count == 1
+        assert rebuild.call_count == 1
+        assert render.call_count == 1
+
+    page.close()
+    language.close()
+
+
+def test_watchlist_updates_keep_hidden_chart_idle_and_replay_all_cached_candles() -> None:
+    from unittest import mock
+
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+
+    app = _application()
+    now = datetime(2026, 12, 14, 20, 6, tzinfo=UTC)
+    product = TradableProduct(
+        epic="GOLD.TEST",
+        name="Spot Gold",
+        product_type=ProductType.CASH_OR_DFB,
+        asset_class=AssetClass.COMMODITIES,
+    )
+    catalogue = build_catalogue_projection(
+        generation_id=0,
+        query="",
+        products=(product,),
+        generated_at_utc=now,
+        kind="inventory",
+    )
+    language = LanguageManager("fr_FR")
+    page = WatchlistPage(language)
+    page.set_tracked_products(catalogue.rows)
+    page.set_scanner_snapshot(TradingRuntime(now_provider=lambda: now).read_scanner())
+    page.chart.resolution_combo.setCurrentIndex(page.chart.resolution_combo.findData(60))
+    candle = ChartCandleUpdate(
+        epic=product.epic,
+        interval="1MINUTE",
+        timestamp_ms=int(now.timestamp() * 1000),
+        open=3680.0,
+        high=3685.0,
+        low=3670.0,
+        close=3681.0,
+    )
+    page.apply_chart_update(candle)
+    page.show()
+    app.processEvents()
+    assert page.chart.display_bar_count() == 1
+
+    with mock.patch.object(
+        page.chart, "_render_display_bars", wraps=page.chart._render_display_bars
+    ) as render:
+        for _ in range(100):
+            page.set_catalogue_snapshot(catalogue)
+        render.assert_not_called()
+
+        page.tabs.setCurrentWidget(page.technical_panel)
+        page.apply_chart_update(replace(candle, timestamp_ms=candle.timestamp_ms + 60_000))
+        page.apply_chart_update(replace(candle, timestamp_ms=candle.timestamp_ms + 120_000))
+        assert not page._chart_flush_timer.isActive()
+        render.assert_not_called()
+        assert page.chart.display_bar_count() == 1
+
+        page.tabs.setCurrentWidget(page.chart_panel)
+        render.assert_called_once()
+        assert page.chart.display_bar_count() == 3
+
+        page.apply_chart_update(replace(candle, timestamp_ms=candle.timestamp_ms + 180_000))
+        page.apply_chart_update(replace(candle, timestamp_ms=candle.timestamp_ms + 240_000))
+        QtTest.QTest.qWait(300)
+        assert render.call_count == 2
+        assert page.chart.display_bar_count() == 5
 
     page.close()
     language.close()

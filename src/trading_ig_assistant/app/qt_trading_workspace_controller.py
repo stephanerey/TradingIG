@@ -9,10 +9,18 @@ from time import monotonic
 
 from PyQt5 import QtCore
 
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGAPIError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.scanner import ScannerVM
+from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    DEMO_ASSISTED_NEWS_PROVENANCE,
+    DemoAssistedNews,
+    demo_news_scope,
+    select_demo_pilot_news,
+)
+from trading_ig_assistant.app.projections.scanner_context import project_scanner_context
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
@@ -21,9 +29,12 @@ from trading_ig_assistant.app.projections.trading_market_brief import (
     ArchivedTechnicalNote,
     load_archived_technical_notes,
 )
+from trading_ig_assistant.app.qt_market_watch_controller import AutomaticMarketNewsResult
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.macro_context import EventRisk
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import (
@@ -94,7 +105,11 @@ class TradingWorkspaceController(QtCore.QObject):
         self._worker: _WorkspaceWorker | None = None
         self._header: AccountHeaderVM | None = None
         self._scanner: ScannerVM | None = None
-        self._sentiments: tuple[MarketSentiment, ...] = ()
+        self._news_context: tuple[
+            tuple[MarketSentiment, ...],
+            AutomaticMarketNewsResult | None,
+            MarketWatchSnapshot | None,
+        ] = ((), None, None)
         self._closing = False
         self._manual_tool_open = False
         self._suspended_accounts: set[tuple[IGEnvironment, str | None]] = set()
@@ -163,8 +178,11 @@ class TradingWorkspaceController(QtCore.QObject):
 
     def set_evidence(
         self, header: AccountHeaderVM, scanner: ScannerVM, sentiments: tuple[MarketSentiment, ...],
+        *, automatic_news: AutomaticMarketNewsResult | None = None,
+        market_watch: MarketWatchSnapshot | None = None,
     ) -> None:
-        self._header, self._scanner, self._sentiments = header, scanner, sentiments
+        self._header, self._scanner = header, scanner
+        self._news_context = sentiments, automatic_news, market_watch
 
     def suspend(self) -> None:
         if self._scope is not None:
@@ -277,6 +295,7 @@ class TradingWorkspaceController(QtCore.QObject):
     def _scanner_allowed(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
         return self._opening_allowed(scope) and any(
             idea.signal_id == ticket.scanner_signal_id and idea.state == "candidate"
+            and idea.assisted_news_proof == ticket.assisted_news_proof
             for idea in self._ideas(scope, datetime.now(UTC))
         )
 
@@ -287,7 +306,20 @@ class TradingWorkspaceController(QtCore.QObject):
             or scanner.generation_id != scope.generation or header.generation_id != scope.generation
         ):
             return ()
-        return project_trading_ideas(scanner, header, self._sentiments, now)
+        sentiments, automatic, market_watch = self._news_context
+        account_scope = demo_news_scope(header)
+        assisted = None
+        if (
+            scope.connection.environment is IGEnvironment.DEMO and account_scope
+            and header.account_id == scope.connection.current_account_id
+        ):
+            assessment = (
+                automatic.state.assessment if automatic is not None
+                and automatic.account_scope == account_scope and automatic.state.status == "ready"
+                else None
+            )
+            assisted = select_demo_pilot_news(assessment, sentiments, market_watch, now=now)
+        return project_trading_ideas(scanner, header, sentiments, now, assisted_news=assisted)
 
     def run_operation(self, worker: _WorkspaceWorker) -> WorkflowSnapshot:
         scope = worker.scope
@@ -362,33 +394,61 @@ class TradingWorkspaceController(QtCore.QObject):
 
 def project_trading_ideas(
     scanner: ScannerVM, header: AccountHeaderVM, sentiments: tuple[MarketSentiment, ...],
-    now: datetime,
+    now: datetime, *, assisted_news: DemoAssistedNews | None = None,
 ) -> tuple[TradingIdea, ...]:
     ideas = []
-    for row in project_scanner_observations(
+    observations = project_scanner_observations(
         scanner, now_utc=now, rest_status=header.ig_rest_status,
         stream_status=header.ig_stream_status, sentiments=sentiments,
-    ):
+    )
+    for market, row in zip(scanner.rows, observations, strict=True):
         signal, context = row.signal, row.context
         if row.state is not ScannerObservationState.CANDIDATE or signal is None:
             continue
+        proof = next((
+            evidence.removeprefix(DEMO_ASSISTED_NEWS_PROVENANCE)
+            for evidence in market.context_provenance
+            if evidence.startswith(DEMO_ASSISTED_NEWS_PROVENANCE)
+        ), None)
+        verified_news = None
+        if (
+            proof is not None and assisted_news is not None and proof == assisted_news.proof
+            and signal.product_epic == PILOT_EPIC and demo_news_scope(header)
+            and scanner.generation_id == header.generation_id
+        ):
+            verified_news = assisted_news
+            context = project_scanner_context(row, verified_news.sentiment, now_utc=now)
         sentiment = context.assessment if context else None
         hold_until = sentiment.hold_until_utc if sentiment else None
         verified = context is not None and context.combined_direction.value == signal.side
-        if verified:
-            reason = context.news_reason
-        elif context is not None:
-            reason = context.news_reason
-        else:
-            reason = "NEWS_EVIDENCE_UNKNOWN"
+        reason = context.news_reason if context is not None else "NEWS_EVIDENCE_UNKNOWN"
+        if proof is not None and verified_news is None:
+            verified = False
+            if reason not in ("CALENDAR_HOLD", "CALENDAR_COVERAGE_UNKNOWN"):
+                reason = "NEWS_EVIDENCE_UNKNOWN"
+        elif (
+            proof is not None and sentiment is not None
+            and sentiment.event_risk is EventRisk.UNKNOWN
+        ):
+            verified = False
+            reason = "CALENDAR_COVERAGE_UNKNOWN"
+        sources = (
+            ", ".join(sorted({fact.item.source for fact in sentiment.evidence}))
+            if sentiment else ""
+        )
+        if verified_news is not None:
+            if verified_news.neutral_sources:
+                sources = f"Veille DEMO neutre · {', '.join(verified_news.neutral_sources)}"
+            else:
+                sources = f"IA DEMO · {verified_news.model} · {sources}"
         ideas.append(TradingIdea(
             signal.signal_id, signal.product_epic, row.name, signal.strategy_id, signal.side,
             signal.generated_at_utc, signal.valid_until_utc, signal.entry_low, signal.entry_high,
             signal.invalidation, signal.target, row.technical_score,
             sentiment.score if sentiment else None,
-            ", ".join(sorted({proof.item.source for proof in sentiment.evidence}))
-            if sentiment else "",
+            sources,
             "candidate" if verified else "waiting", reason,
             hold_until if hold_until and now < hold_until < now + timedelta(days=1) else None,
+            assisted_news_proof=proof,
         ))
     return tuple(ideas)

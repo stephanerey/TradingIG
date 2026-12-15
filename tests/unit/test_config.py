@@ -207,6 +207,22 @@ def test_config_ignores_invalid_followed_product_scopes() -> None:
     assert config.set_followed_epics(IGEnvironment.DEMO, None, ("EPIC",)) == ()
 
 
+def test_empty_followed_list_is_persisted_and_does_not_restore_starters(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.json"
+    config = AppConfig()
+    starters = ("IX.D.CAC.IMF.IP",)
+    assert config.initialize_followed_epics(IGEnvironment.DEMO, "DEMO-A", starters)
+    assert not config.initialize_followed_epics(IGEnvironment.DEMO, "DEMO-A", ("NEW",))
+    assert config.followed_epics_for(IGEnvironment.DEMO, "DEMO-A") == starters
+
+    config.set_followed_epics(IGEnvironment.DEMO, "DEMO-A", ())
+    save_config(config, config_path)
+    loaded = load_config(config_path)
+    assert loaded.followed_epics_for(IGEnvironment.DEMO, "DEMO-A") == ()
+    assert not loaded.initialize_followed_epics(IGEnvironment.DEMO, "DEMO-A", starters)
+    assert loaded.initialize_followed_epics(IGEnvironment.DEMO, "DEMO-B", starters)
+
+
 def test_config_persists_chart_source_overrides(tmp_path: Path) -> None:
     config_path = tmp_path / "config.json"
     config = AppConfig(

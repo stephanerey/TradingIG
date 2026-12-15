@@ -16,6 +16,8 @@ from trading_ig_assistant.domain.trading_preferences import AccountTradingPrefer
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.manual_demo_execution import (
+    DEMO_ASSISTED_SCANNER_ORIGIN,
+    SCANNER_WORKSPACE_ORIGIN,
     DemoAction,
     ManualDemoError,
     ManualDemoExecution,
@@ -55,6 +57,7 @@ class FixtureExecution:
     def prepare_scanner_open(
         self, reference: str, direction: str, *, signal_id: str,
         entry_band: tuple[Decimal, Decimal], stop_level: Decimal, target_level: Decimal,
+        assisted_news_proof: str | None = None,
     ) -> ManualDemoTicket:
         if self.reconciliation_required():
             raise ManualDemoError("blocked")
@@ -64,7 +67,7 @@ class FixtureExecution:
             OrderDirection(direction), Decimal("0.5"), self.now,
             stop_distance=abs(quote - stop_level), limit_distance=abs(target_level - quote),
             quote_price=quote, environment=self._environment, entry_band=entry_band,
-            scanner_signal_id=signal_id,
+            scanner_signal_id=signal_id, assisted_news_proof=assisted_news_proof,
         )
         self.prepared.append(ticket)
         return ticket
@@ -73,8 +76,11 @@ class FixtureExecution:
         assert not openings_blocked
         assert ticket.account_ref == self._account_ref
         assert ticket.environment is self._environment
+        origin = (
+            DEMO_ASSISTED_SCANNER_ORIGIN if ticket.assisted_news_proof else SCANNER_WORKSPACE_ORIGIN
+        )
         started = self._event(
-            ticket.ticket_id, "started", {"action": "open", "origin": "scanner_workspace"},
+            ticket.ticket_id, "started", {"action": "open", "origin": origin},
         )
         if not self._journal.reserve_manual_ig_event(started, environment=self._environment.value):
             raise ManualDemoError("blocked")
@@ -178,6 +184,24 @@ def test_scanner_proposal_appears_without_a_click_and_missed_persists(tmp_path: 
     reopened_again = TradingWorkflow(_journal(tmp_path), IGEnvironment.DEMO, _ACCOUNT)
     again = _refresh(reopened_again, execution, now=past_deadline + timedelta(seconds=1))
     assert again.history == after_expiry.history
+    assert not execution.sent
+
+
+def test_manual_confirmation_requires_the_same_assisted_news_proof(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, _ACCOUNT)
+    execution = FixtureExecution(journal, workflow)
+    idea = replace(_signal(), assisted_news_proof="d" * 64)
+    (proposal,) = _refresh(workflow, execution, ideas=(idea,)).opportunities
+    assert proposal.ticket is not None
+    assert proposal.ticket.assisted_news_proof == idea.assisted_news_proof
+
+    revoked = replace(idea, assisted_news_proof=None)
+    current = _refresh(
+        workflow, execution, now=_NOW + timedelta(seconds=1), ideas=(revoked,),
+        submissions=(proposal,),
+    )
+    assert current.status == "proposal_changed"
     assert not execution.sent
 
 

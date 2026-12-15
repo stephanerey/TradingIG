@@ -582,11 +582,21 @@ class AppConfig:
         if key is None:
             return ()
         normalized = _normalize_epic_sequence(epics)
-        if normalized:
-            self.followed_product_epics[key] = normalized
-        else:
-            self.followed_product_epics.pop(key, None)
+        self.followed_product_epics[key] = normalized
         return normalized
+
+    def initialize_followed_epics(
+        self,
+        environment: IGEnvironment | str,
+        account_id: str | None,
+        epics: tuple[str, ...],
+    ) -> bool:
+        """Apply a starter list only when the account has never saved a watchlist."""
+        key = followed_product_scope_key(environment, account_id)
+        if key is None or key in self.followed_product_epics:
+            return False
+        self.followed_product_epics[key] = _normalize_epic_sequence(epics)
+        return True
 
 
 def followed_product_scope_key(
@@ -692,9 +702,8 @@ def _normalize_followed_product_epics(
         environment, account_id = key.split(":", 1)
         if environment not in {item.value for item in IGEnvironment} or not account_id.strip():
             continue
-        epics = _normalize_epic_sequence(raw_epics)
-        if epics:
-            normalized[f"{environment}:{account_id.strip()}"] = epics
+        if isinstance(raw_epics, (tuple, list)):
+            normalized[f"{environment}:{account_id.strip()}"] = _normalize_epic_sequence(raw_epics)
     return normalized
 
 

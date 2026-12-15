@@ -90,7 +90,7 @@ class CandleAggregationService:
             close=Decimal(str(close_value)),
             volume=Decimal(str(chart_update.volume)) if chart_update.volume is not None else None,
         )
-        source_interval_seconds = _chart_interval_seconds(chart_update.interval)
+        source_interval_seconds = chart_interval_seconds(chart_update.interval)
         if (
             interval_seconds is not None
             and source_interval_seconds is not None
@@ -274,7 +274,7 @@ def _bucket_timestamp_ms(timestamp_ms: int, interval_seconds: int) -> int:
     return int(bucket_seconds * 1000)
 
 
-def _chart_interval_seconds(interval: str) -> int | None:
+def chart_interval_seconds(interval: str) -> int | None:
     normalized = interval.strip().upper()
     mapping = {
         "1MINUTE": 60,

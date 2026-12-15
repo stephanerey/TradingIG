@@ -74,6 +74,7 @@
 - `src/trading_ig_assistant/app/projections/research_dashboard.py`
 - `src/trading_ig_assistant/app/projections/research_diagnostics.py`
 - `src/trading_ig_assistant/app/projections/scanner.py`
+- `src/trading_ig_assistant/app/projections/scanner_assisted_news.py`
 - `src/trading_ig_assistant/app/projections/scanner_context.py`
 - `src/trading_ig_assistant/app/projections/scanner_observation.py`
 - `src/trading_ig_assistant/app/projections/scanner_projection.py`
@@ -289,6 +290,7 @@
 - `src/trading_ig_assistant/ui/shell/__init__.py`
 - `src/trading_ig_assistant/ui/shell/account_header.py`
 - `src/trading_ig_assistant/ui/shell/empty_page.py`
+- `src/trading_ig_assistant/ui/shell/gui_responsiveness_monitor.py`
 - `src/trading_ig_assistant/ui/shell/macro_compact_bar.py`
 - `src/trading_ig_assistant/ui/shell/main_window_v2.py`
 - `src/trading_ig_assistant/ui/shell/nav_sidebar.py`

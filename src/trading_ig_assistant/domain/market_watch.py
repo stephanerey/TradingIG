@@ -5,7 +5,7 @@ from __future__ import annotations
 from calendar import monthrange
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -15,6 +15,22 @@ from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 if TYPE_CHECKING:
     from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+
+
+EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
+EUROSTAT_STANDARD_TIME_TAG = "eurostat-standard-release-time"
+EUROSTAT_STANDARD_RELEASE_TIME = time(11)
+# The monthly STS releases and trade bulletin use 11:00 CET/CEST.
+# https://ec.europa.eu/eurostat/cache/metadata/EN/sts_esms.htm#ac_10
+# https://ec.europa.eu/eurostat/cache/metadata/en/ext_go_agg_esms.htm
+EUROSTAT_STANDARD_RELEASES = frozenset({
+    "industrial production",
+    "industrial producer prices, domestic market",
+    "production in construction",
+    "services production",
+    "retail trade",
+    "international trade in goods",
+})
 
 
 @dataclass(frozen=True)

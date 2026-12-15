@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-15_rejeu-nocturne-indicateurs"
+status: verified
+objective: "Expliquer le résultat nocturne DEMO et corriger le calcul graphique et les blocages de qualification."
+scope:
+  allowed: ["journal local en lecture seule", "indicateurs graphiques", "veille neutre DEMO", "calendrier documenté", "motifs du Scanner"]
+  excluded: ["ordre authentifié", "relance IG", "changement des seuils", "extension du pilote à LIVE"]
+requirements: ["SR Method 4.1", "provenance des indicateurs", "signal frais après temporisation"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["rejeu SQLite en lecture seule", "1 552 tests Windows", "validation du pack SR"]
+next_action: "Vérifier le rendu et le chemin de décision sur la prochaine session DEMO."
+stop_reason: null

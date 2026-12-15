@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-14_blocages-demo-et-gui"
+status: verified
+objective: "Corriger les blocages du Scanner DEMO et du thread graphique."
+scope:
+  allowed: ["qualification du pilote DEMO", "interface Qt", "journal local", "tests fictifs"]
+  excluded: ["ordre authentifié", "relance de la session IG", "changement des réglages réels"]
+requirements: ["SR Method 4.1", "note d’actualité obligatoire", "isolation LIVE"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1516 tests sous Windows", "parcours courtier fictif", "Ruff sur src et tests", "audit SR"]
+next_action: "Vérifier le fonctionnement en séance après relance de TradingIG."
+stop_reason: null

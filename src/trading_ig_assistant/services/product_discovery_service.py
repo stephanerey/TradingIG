@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -467,25 +468,26 @@ class ProductDiscoveryService:
         summary: MarketSummary,
         details: MarketDetails | None,
     ) -> TradableProduct:
-        raw_payload = sanitize_payload(
-            {"summary": summary.raw, "details": details.raw if details else {}}
-        )
-        text = _flatten_text(
-            [
-                summary.epic,
-                summary.instrument_name,
-                summary.instrument_type,
-                summary.expiry,
-                summary.market_status,
-                summary.raw,
-                details.instrument_name if details else "",
-                details.raw if details else {},
-            ]
-        )
-        product_type = _classify_product_type(text, summary)
-        direction = _classify_direction(text, product_type)
-        asset_class = _classify_asset_class(text, summary)
+        if details and summary.epic and details.epic != summary.epic:
+            details = None
         details_raw = details.raw if details else {}
+        payload = {"summary": summary.raw, "details": details_raw}
+        instrument = details_raw.get("instrument")
+        instrument = instrument if isinstance(instrument, dict) else {}
+        instrument_type = (
+            _market_text(instrument.get("type")) or summary.instrument_type
+            or _market_text(details_raw.get("instrumentType"))
+        )
+        expiry = (
+            _market_text(instrument.get("expiry")) or summary.expiry
+            or _market_text(details_raw.get("expiry"))
+        )
+        name = (details.instrument_name if details else "") or summary.instrument_name
+        text = f" {name.lower()} "
+        knockout = _reported_knockout(details_raw) or _reported_knockout(summary.raw)
+        product_type = _classify_product_type(text, instrument_type, expiry, knockout)
+        direction = _classify_direction(text, product_type)
+        asset_class = _classify_asset_class(text, instrument_type)
         snapshot_payload = _first_mapping(
             details_raw,
             ["snapshot", "snapshotData", "marketSnapshot", "instrumentSnapshot"],
@@ -495,12 +497,11 @@ class ProductDiscoveryService:
 
         return TradableProduct(
             epic=summary.epic or (details.epic if details else ""),
-            name=summary.instrument_name or (details.instrument_name if details else ""),
+            name=name,
             product_type=product_type,
             direction=direction,
-            instrument_type=summary.instrument_type
-            or _first_string(details_raw, ["instrumentType"]),
-            expiry=summary.expiry or _first_string(details_raw, ["expiry"]),
+            instrument_type=instrument_type,
+            expiry=expiry,
             currency=_currency_code(
                 {"summary": summary.raw, "details": details_raw},
                 ["currency", "currencies", "baseCurrency", "quoteCurrency"],
@@ -518,10 +519,7 @@ class ProductDiscoveryService:
                 ["lotSize", "lot_size", "contractSize", "unit"],
             ),
             status=summary.market_status or _first_string(details_raw, ["marketStatus", "status"]),
-            ko_level=_first_float(
-                {"summary": summary.raw, "details": details_raw},
-                ["koLevel", "knockoutLevel", "knockOutLevel", "barrierLevel", "barrier"],
-            ),
+            ko_level=knockout,
             strike=_first_float(
                 {"summary": summary.raw, "details": details_raw},
                 ["strike", "strikePrice", "exercisePrice"],
@@ -549,7 +547,7 @@ class ProductDiscoveryService:
                     "dayPercChgMid",
                 ],
             ),
-            raw=raw_payload,
+            raw=sanitize_payload(payload),
         )
 
 
@@ -640,20 +638,25 @@ def _contains_api_allowance_error(errors: list[ProductDiscoveryError]) -> bool:
     return any(_is_api_allowance_exceeded(error.message) for error in errors)
 
 
-def _classify_product_type(text: str, summary: MarketSummary) -> ProductType:
-    instrument_type = (summary.instrument_type or "").upper()
+def _classify_product_type(
+    text: str, instrument_type: str | None, expiry: str | None, knockout: float | None,
+) -> ProductType:
+    instrument_type = (instrument_type or "").upper()
     # An ETF/ETP may contain "option" or "barrier" in its name while IG explicitly
     # identifies the instrument itself as a share. OPT_SHARES remains a derivative.
     if instrument_type == "SHARES":
         return ProductType.CASH_OR_DFB
-    if any(
+    if instrument_type.startswith("KNOCKOUTS_"):
+        return ProductType.BARRIER
+    if instrument_type == "OPTION" or instrument_type.startswith("OPT_"):
+        return ProductType.OPTION
+    if knockout is not None or any(
         token in text for token in ("barrier", "barrière", "knockout", "knock-out", "knock out")
     ):
         return ProductType.BARRIER
     if any(token in text for token in (" option", "option ", "vanilla", " call ", " put ")):
         return ProductType.OPTION
-    expiry = (summary.expiry or "").upper()
-    if expiry in {"DFB", "-"} or "CASH" in text:
+    if (expiry or "").upper() in {"DFB", "-"} or "cash" in text or "au comptant" in text:
         return ProductType.CASH_OR_DFB
     if instrument_type in {"INDICES", "CURRENCIES", "COMMODITIES", "SHARES", "RATES"}:
         return ProductType.CASH_OR_DFB
@@ -679,8 +682,10 @@ def _classify_direction(text: str, product_type: ProductType) -> ProductDirectio
     return ProductDirection.UNKNOWN
 
 
-def _classify_asset_class(text: str, summary: MarketSummary) -> AssetClass:
-    instrument_type = (summary.instrument_type or "").upper()
+def _classify_asset_class(text: str, instrument_type: str | None) -> AssetClass:
+    instrument_type = (
+        (instrument_type or "").upper().removeprefix("KNOCKOUTS_").removeprefix("OPT_")
+    )
     if instrument_type in {"CURRENCIES", "FOREX", "FX"}:
         return AssetClass.FOREX
     if instrument_type in {"COMMODITIES"}:
@@ -758,16 +763,23 @@ def _optional_float_value(value: Any) -> float | None:
         return None
 
 
-def _flatten_text(values: list[Any]) -> str:
-    chunks: list[str] = []
-    for value in values:
-        if isinstance(value, dict):
-            chunks.extend(str(item) for pair in value.items() for item in pair)
-        elif isinstance(value, list):
-            chunks.extend(str(item) for item in value)
-        elif value is not None:
-            chunks.append(str(value))
-    return f" {' '.join(chunks).lower()} "
+def _market_text(value: Any) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _reported_knockout(payload: dict[str, Any]) -> float | None:
+    value = _first_value(
+        payload, ["koLevel", "knockoutLevel", "knockOutLevel", "barrierLevel", "barrier"],
+    )
+    if isinstance(value, dict):
+        value = value.get("value")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        level = float(value)
+    except (TypeError, ValueError):
+        return None
+    return level if isfinite(level) and level > 0 else None
 
 
 def _first_string(payload: Any, keys: list[str]) -> str | None:

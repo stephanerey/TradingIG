@@ -102,6 +102,7 @@ _REQUIRED_ARGUMENTS = {
     "slippage_points_per_side": "--slippage-points-per-side",
 }
 _DECISION_REASONS = {
+    "AWAIT_FRESH_SIGNAL": "nouveau signal attendu après l'annonce",
     "BRACKET_BREACHED_AT_OPEN": "stop ou objectif déjà franchi à l'ouverture",
     "CALENDAR_COVERAGE_UNKNOWN": "calendrier indisponible",
     "CALENDAR_DATE_ONLY": "événement annoncé sans heure officielle",
@@ -110,6 +111,7 @@ _DECISION_REASONS = {
     "NEWS_EVIDENCE_UNKNOWN": "actualité directionnelle insuffisante",
     "NEWS_OPPOSES_TECHNICAL": "actualité opposée au signal",
     "NO_LATER_OPEN_IN_SAMPLE": "plus d'ouverture disponible dans la période",
+    "OPEN_AWAIT_FRESH_SIGNAL": "nouveau signal requis à l'ouverture",
     "OPEN_CALENDAR_COVERAGE_UNKNOWN": "calendrier indisponible à l'ouverture",
     "OPEN_CALENDAR_HOLD": "temporisation à l'ouverture",
     "OPEN_NEWS_CONTRADICTORY": "actualités contradictoires à l'ouverture",

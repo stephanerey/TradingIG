@@ -1,4 +1,6 @@
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -28,7 +30,8 @@ from trading_ig_assistant.adapters.official_rss_news import (
     RssFetcher,
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
-from trading_ig_assistant.domain.market_watch import WatchSource
+from trading_ig_assistant.domain.macro_context import EventRisk
+from trading_ig_assistant.domain.market_watch import EUROSTAT_STANDARD_TIME_TAG, WatchSource
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
@@ -643,6 +646,75 @@ def test_eurostat_preserves_date_precision_in_luxembourg_calendar_window() -> No
         and item.published_at_utc is None
         for item in (previous_day, last_day)
     )
+
+
+def test_eurostat_uses_documented_release_hours_in_both_luxembourg_seasons() -> None:
+    for day, utc_hour in ((date(2026, 12, 15), 10), (date(2026, 7, 15), 9)):
+        date_text = day.strftime("%Y%m%d")
+        schedule = _ics(
+            _event("example", "Industrial production", date_text, attributes=";VALUE=DATE"),
+            _event("unsupported", "Job vacancy", date_text, attributes=";VALUE=DATE"),
+            _event("trade", "International trade in goods", date_text, attributes=";VALUE=DATE"),
+        )
+        source_id = "eurostat-release-calendar"
+        source = _source(source_id, _document(EUROSTAT_CALENDAR_URL, "text/plain", schedule))
+        now = datetime(day.year, day.month, day.day, 7, 27, tzinfo=UTC)
+        items = {item.title: item for item in source.poll(now).items}
+        production = items["Industrial production"]
+        assert production.item_id == sha256(
+            f"{source_id}\0{date_text}\0\0industrial production".encode(),
+        ).hexdigest()
+        for title in ("Industrial production", "International trade in goods"):
+            item = items[title]
+            assert item.scheduled_at_utc == now.replace(hour=utc_hour, minute=0)
+            assert item.scheduled_date is None
+            assert item.published_at_utc is None
+            assert EUROSTAT_STANDARD_TIME_TAG in item.tags
+        assert items["Job vacancy"].scheduled_at_utc is None
+        assert items["Job vacancy"].scheduled_date == day
+
+
+def test_eurostat_time_upgrade_preserves_calendar_history_at_receipt_boundary(tmp_path) -> None:
+    schedule = _ics(
+        _event("production", "Industrial production", "20261215", attributes=";VALUE=DATE"),
+    )
+    source = _source(
+        "eurostat-release-calendar", _document(EUROSTAT_CALENDAR_URL, "text/plain", schedule),
+    )
+    first = datetime(2026, 12, 15, 6, 27, tzinfo=UTC)
+    clock = [first]
+
+    def poll(now):
+        report = source.poll(now)
+        if now != first:
+            return report
+        (event,) = report.items
+        legacy = replace(
+            event,
+            scheduled_at_utc=None,
+            scheduled_date=date(2026, 12, 15),
+            tags=tuple(tag for tag in event.tags if tag != EUROSTAT_STANDARD_TIME_TAG),
+        )
+        return replace(report, items=(legacy,))
+
+    store = SQLiteStore(tmp_path / "eurostat-calendar-upgrade.sqlite")
+    store.initialize()
+    service = MarketWatchService(
+        (replace(source, poll=poll),), JournalEventRepository(store), now=lambda: clock[0],
+    )
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    clock[0] += timedelta(hours=1)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    (event,) = service.snapshot(running=True, busy=False, discovery_enabled=False).events
+    assert event.scheduled_at_utc == clock[0].replace(hour=10, minute=0)
+
+    history = service.prepare_replay_history(starts_at_utc=first, ends_at_utc=clock[0])
+    before = history.score(CanonicalUnderlyingId.FRANCE_40, clock[0] - timedelta(seconds=1))
+    after = history.score(CanonicalUnderlyingId.FRANCE_40, clock[0])
+    assert (before.event_risk, before.timing) == (EventRisk.UNKNOWN, "date_only")
+    assert (after.event_risk, after.timing) == (EventRisk.MEDIUM, "upcoming")
+    assert before.next_event is not None and after.next_event is not None
+    assert before.next_event.item_id == after.next_event.item_id
 
 
 def test_fomc_preserves_exact_source_slots_when_a_future_month_is_unpublished() -> None:

@@ -11,7 +11,13 @@ from trading_ig_assistant.adapters.openai_market_context import (
     OpenAIContextProviderError,
     OpenAIHttpResponse,
 )
+from trading_ig_assistant.app.projections.account_projection import build_account_header_projection
+from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    demo_news_scope,
+    qualify_demo_assisted_news,
+)
 from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.macro_context import DirectionalBias
 from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
 from trading_ig_assistant.domain.market_watch import WatchItem
@@ -22,6 +28,7 @@ from trading_ig_assistant.services.market_news_analysis import (
     prepare_market_news_analysis,
     run_market_news_analysis,
 )
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 
 AS_OF = datetime(2026, 12, 9, 10, 44, tzinfo=UTC)
 FRANCE = CanonicalUnderlyingId.FRANCE_40
@@ -117,6 +124,68 @@ def _run(request, *rows):
         now_provider=lambda: AS_OF,
         transport=lambda *_: _response({"assessments": list(rows)}),
     )
+
+
+def test_demo_assistance_uses_two_independent_official_facts_with_different_ages():
+    ecb = _news(
+        identity="ecb-rates",
+        title="Monetary policy decision: ECB lowered its deposit facility rate",
+        url="https://www.ecb.europa.eu/press/pr/date/2026/test",
+        source="ECB",
+        age=timedelta(hours=2),
+        category=ContextCategory.RATES,
+    )
+    assessment = _run(
+        _prepare(_news(), ecb),
+        _row(impact="low"),
+        _row(
+            "news_2", impact="low", reason="rates", excerpt="ECB lowered its deposit facility rate",
+        ),
+    )
+    assert assessment.score == 22 and assessment.confidence == "medium"
+    assert {proof.contribution for proof in assessment.evidence} == {12, 10}
+
+    now = AS_OF + timedelta(seconds=10)
+    calendar = score_market_sentiment(FRANCE, (), as_of_utc=now, calendar_covered=True)
+    assisted = qualify_demo_assisted_news(assessment, (calendar,), now=now)
+    assert assisted is not None
+    assert assisted.sentiment.score == assessment.score
+    assert assisted.sentiment.event_risk is calendar.event_risk
+    assert assisted.sentiment.timing == calendar.timing
+    no_coverage = qualify_demo_assisted_news(
+        assessment, (replace(calendar, calendar_covered=False, timing="unknown"),), now=now,
+    )
+    assert no_coverage is not None and not no_coverage.sentiment.calendar_covered
+
+    insee, ecb_fact = assessment.evidence
+    for rejected in (
+        replace(assessment, confidence="low"),
+        replace(assessment, contradictory=True),
+        replace(assessment, expires_at_utc=now),
+        replace(assessment, evidence=(insee, replace(ecb_fact, fact_excerpt="invented text"))),
+        replace(assessment, evidence=(insee, replace(
+            ecb_fact,
+            item=replace(ecb, source_url="https://www.insee.fr/fr/statistiques/91005"),
+        ))),
+    ):
+        assert qualify_demo_assisted_news(rejected, (calendar,), now=now) is None
+    contradicted = replace(calendar, score=-25, bias=DirectionalBias.BEARISH)
+    assert qualify_demo_assisted_news(assessment, (contradicted,), now=now) is None
+
+
+def test_automatic_news_proof_scope_depends_on_demo_account_and_connection_generation():
+    account = Account("fixture-demo", "Compte de test", "CFD", "EUR", balance=1000)
+    header = build_account_header_projection(
+        generation_id=1, account=account, environment="demo", execution_mode="automatic",
+        open_positions_count=0, rest_status="connected", stream_status="live",
+        ai_status="configured", generated_at_utc=AS_OF,
+    )
+    scope = demo_news_scope(header)
+    assert scope and demo_news_scope(replace(header, generation_id=2)) != scope
+    assert demo_news_scope(replace(header, account_id="another-demo")) != scope
+    assert not demo_news_scope(replace(header, ig_environment="live"))
+    assert not demo_news_scope(replace(header, product_account_type="SPREADBET"))
+    assert not demo_news_scope(replace(header, ig_rest_status="disconnected"))
 
 
 def test_official_us_statistics_without_consensus_stay_context_if_model_supplies_direction():

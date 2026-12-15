@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from enum import StrEnum
@@ -56,7 +56,10 @@ PILOT_EUROS_PER_POINT = Decimal("1")
 SLIPPAGE_POINTS = Decimal("1")
 CONFIRMATION_LIFETIME = timedelta(seconds=60)
 QUOTE_LIFETIME = timedelta(seconds=QUOTE_FRESHNESS_SECONDS)
+SCANNER_WORKSPACE_ORIGIN = "scanner_workspace"
+DEMO_ASSISTED_SCANNER_ORIGIN = "scanner_workspace_demo_assisted_news"
 _NUMBER = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,6})?")
+_NEWS_PROOF = re.compile(r"[0-9a-f]{64}")
 _READ_ERRORS = (IGAPIError, DemoScopeError, OSError)
 
 
@@ -91,6 +94,15 @@ class DemoQuote:
     observed_at_utc: datetime
     received_at_utc: datetime
 
+    def spread_at(self, now: datetime) -> Decimal | None:
+        if (
+            not _positive(self.bid) or not _positive(self.offer) or self.offer < self.bid
+            or not _fresh(self.observed_at_utc, now) or not _fresh(self.received_at_utc, now)
+            or self.observed_at_utc > self.received_at_utc
+        ):
+            return None
+        return self.offer - self.bid
+
 
 @dataclass(frozen=True)
 class ManualDemoTicket:
@@ -117,6 +129,7 @@ class ManualDemoTicket:
     risk_percent: Decimal | None = None
     entry_band: tuple[Decimal, Decimal] | None = None
     scanner_signal_id: str | None = None
+    assisted_news_proof: str | None = None
 
 
 class ManualDemoExecution:
@@ -204,6 +217,7 @@ class ManualDemoExecution:
     def prepare_scanner_open(
         self, reference: str, direction: str, *, signal_id: str,
         entry_band: tuple[Decimal, Decimal], stop_level: Decimal, target_level: Decimal,
+        assisted_news_proof: str | None = None,
     ) -> ManualDemoTicket:
         if (
             self._portfolio_preferences is None
@@ -220,14 +234,19 @@ class ManualDemoExecution:
                 for value in (*entry_band, stop_level, target_level)
             )
             or entry_band[0] > entry_band[1]
+            or assisted_news_proof is not None and (
+                self._live or not isinstance(assisted_news_proof, str)
+                or not _NEWS_PROOF.fullmatch(assisted_news_proof)
+            )
         ):
             raise ManualDemoError("invalid_input")
         self._require_clear()
         self._require_opening_account()
-        return self._opening_ticket(
+        ticket = self._opening_ticket(
             reference, OrderDirection(direction), PILOT_SIZE, None, entry_band=entry_band,
             scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
         )
+        return replace(ticket, assisted_news_proof=assisted_news_proof)
 
     def prepare_stop(self, position_id: str, stop_level: str) -> ManualDemoTicket:
         self._require_clear()
@@ -310,6 +329,13 @@ class ManualDemoExecution:
             or ticket.epic != PILOT_EPIC
         ):
             raise ManualDemoNotSentError("context_changed")
+        if ticket.assisted_news_proof is not None and (
+            self._live or ticket.action is not DemoAction.OPEN
+            or not ticket.scanner_signal_id or ticket.entry_band is None
+            or not isinstance(ticket.assisted_news_proof, str)
+            or not _NEWS_PROOF.fullmatch(ticket.assisted_news_proof)
+        ):
+            raise ManualDemoNotSentError("invalid_input")
         if ticket.action in _EXPOSURE_ACTIONS and openings_blocked:
             raise ManualDemoNotSentError("blocked")
         try:
@@ -459,16 +485,7 @@ class ManualDemoExecution:
 
     def _live_quote(self) -> DemoQuote:
         quote = self._quote()
-        now = self._now()
-        if (
-            quote is None
-            or not _positive(quote.bid)
-            or not _positive(quote.offer)
-            or quote.offer < quote.bid
-            or not _fresh(quote.observed_at_utc, now)
-            or not _fresh(quote.received_at_utc, now)
-            or quote.observed_at_utc > quote.received_at_utc
-        ):
+        if quote is None or quote.spread_at(self._now()) is None:
             raise ManualDemoError("quote")
         return quote
 
@@ -874,7 +891,10 @@ class ManualDemoExecution:
                 "working_order_fingerprint": _fingerprint(pending.deal_id) if pending else None,
             })
         if ticket.entry_band is not None:
-            payload["origin"] = "scanner_workspace"
+            payload["origin"] = SCANNER_WORKSPACE_ORIGIN
+            if ticket.assisted_news_proof is not None:
+                payload["origin"] = DEMO_ASSISTED_SCANNER_ORIGIN
+                payload["assisted_news_proof"] = ticket.assisted_news_proof
             payload["signal"] = ticket.scanner_signal_id
             payload["loss_estimate"] = (
                 str(ticket.estimated_loss) if ticket.estimated_loss is not None else None

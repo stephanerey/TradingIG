@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.catalogue import (
@@ -12,18 +13,22 @@ from trading_ig_assistant.app.projections.catalogue import (
 )
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner import ScannerMarketRowVM, ScannerVM
+from trading_ig_assistant.app.projections.scanner_context import current_scanner_assessment
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
 )
 from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS
-from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
+from trading_ig_assistant.domain.market_watch import WatchItem
 
 _ANALYSIS_BLOCKERS = (
     ("execution_cost_input_missing", {"EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST"}),
     ("missing_context", {"MISSING_CONTEXT"}),
     ("missing_market_risk", {"MARKET_RISK_UNKNOWN", "MISSING_MARKET_RISK"}),
+    ("component_veto", {"COMPONENT_VETO"}),
+    ("below_watch_threshold", {"BELOW_WATCH_THRESHOLD"}),
 )
 # A reference CHART publishes M1 observations. The receipt monitor tolerates one
 # additional interval. PRICE freshness still uses QUOTE_FRESHNESS_SECONDS.
@@ -42,6 +47,11 @@ class ScannerReadiness:
     blockers: tuple[str, ...] = ()
     price_state: str | None = None
     reference_received_at_utc: datetime | None = None
+    side: SignalSide | None = None
+    ranking_score: Decimal | None = None
+    execution_cost_percent: Decimal | None = None
+    calendar_event: WatchItem | None = None
+    calendar_hold_until_utc: datetime | None = None
 
 
 def project_scanner_readiness(
@@ -56,6 +66,9 @@ def project_scanner_readiness(
         return ()
     current_catalogue = catalogue.generation_id == header.generation_id
     products = {row.epic: row for row in catalogue.rows} if current_catalogue else {}
+    intraday = {
+        item.market.value: item for item in sentiments if item.horizon is SentimentHorizon.INTRADAY
+    }
     observations = project_scanner_observations(
         scanner, now_utc=now_utc, rest_status=header.ig_rest_status,
         stream_status=header.ig_stream_status, sentiments=sentiments,
@@ -68,6 +81,9 @@ def project_scanner_readiness(
         status_at = None
         blockers = ()
         price_state = None
+        side = None
+        execution_cost = None
+        calendar = None
         provenance = market.quote_provenance
         chart_only = provenance.scope == f"ig-chart:{market.reference_epic}"
         reference = market.reference_chart_provenance or (provenance if chart_only else None)
@@ -98,11 +114,18 @@ def project_scanner_readiness(
                     if observation.signal is not None and observation.signal.side in (
                         SignalSide.BUY, SignalSide.SELL,
                     ):
+                        side = SignalSide(observation.signal.side)
                         blockers = tuple(
                             label for label, evidence in _ANALYSIS_BLOCKERS
                             if not codes.isdisjoint(evidence)
                         )
-                        if blockers and state == ScannerObservationState.WAIT:
+                        execution_cost = _execution_cost_percent(observation.reason_codes)
+                        assessment = intraday.get(market.underlying_id)
+                        if assessment is not None:
+                            calendar, _ = current_scanner_assessment(
+                                assessment, assessment.market, now_utc,
+                            )
+                        if state == ScannerObservationState.WAIT:
                             state = ScannerObservationState.RESTRICTED.value
                     elif (
                         current_catalogue and product is None and market.evaluated_at_utc is None
@@ -116,8 +139,30 @@ def project_scanner_readiness(
             blockers=blockers,
             price_state=price_state,
             reference_received_at_utc=reference.received_at_utc if reference else None,
+            side=side,
+            ranking_score=market.ranking_score if side is not None else None,
+            execution_cost_percent=execution_cost,
+            calendar_event=(
+                calendar.next_event if calendar is not None and (
+                    calendar.timing in {"date_only", "hold", "upcoming"}
+                    or "missing_market_risk" in blockers
+                ) else None
+            ),
+            calendar_hold_until_utc=calendar.hold_until_utc if calendar is not None else None,
         ))
     return tuple(result)
+
+
+def _execution_cost_percent(codes: tuple[str, ...]) -> Decimal | None:
+    for code in codes:
+        key, _, value = code.partition(":")
+        if key == "EXECUTION_COST_PERCENT":
+            try:
+                parsed = Decimal(value)
+            except InvalidOperation:
+                return None
+            return parsed if parsed.is_finite() and parsed >= 0 else None
+    return None
 
 
 def _closure_status(

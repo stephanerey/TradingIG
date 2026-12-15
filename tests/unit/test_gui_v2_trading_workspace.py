@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.app.projections.workspace_scanner_readiness import ScannerReadiness
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import (
     FollowedMarketRow,
@@ -181,15 +182,20 @@ def test_scanner_readiness_translates_multiple_blockers_with_the_main_state(work
     evaluated = ScannerReadiness(
         "France 40", "data_discontinuous", None, 25, 24,
         blockers=("execution_cost_input_missing", "missing_context", "missing_market_risk"),
+        side=SignalSide.SELL,
     )
     reference = ScannerReadiness("US Tech 100", "reference_missing", None, 25, 24)
     assert _scanner_reason(evaluated, language).split(" · ") == [
-        "France 40", "Bougies manquantes dans la série", "Coûts d’exécution indisponibles",
+        "France 40", "Signal de vente détecté", "Bougies manquantes dans la série",
+        "Coûts d’exécution indisponibles",
         "Contexte du marché indisponible", "Risque de marché non évalué",
     ]
     assert "Fiche de référence absente du catalogue chargé" in _scanner_reason(reference, language)
     language.set_locale("en_US")
     assert "Market risk unavailable" in _scanner_reason(evaluated, language)
+    assert "Buy signal detected" in _scanner_reason(
+        replace(evaluated, side=SignalSide.BUY), language,
+    )
     assert "Reference market missing from the loaded catalogue" in _scanner_reason(
         reference, language,
     )

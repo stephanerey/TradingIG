@@ -479,7 +479,10 @@ class ChartView(QtWidgets.QWidget):
         self._render_display_bars(self._source_model.bars)
 
     def set_chart_updates(
-        self, updates: tuple[ChartCandleUpdate, ...] | list[ChartCandleUpdate]
+        self,
+        updates: tuple[ChartCandleUpdate, ...] | list[ChartCandleUpdate],
+        *,
+        preserve_view: bool = False,
     ) -> None:
         """Replace the chart from streamed updates with a single bounded render."""
         bars_by_timestamp: dict[int, OhlcBar] = {}
@@ -496,7 +499,12 @@ class ChartView(QtWidgets.QWidget):
             )
             if bar is not None:
                 bars_by_timestamp[bar.timestamp_ms] = bar
-        self.set_bars([bars_by_timestamp[key] for key in sorted(bars_by_timestamp)])
+        bars = [bars_by_timestamp[key] for key in sorted(bars_by_timestamp)]
+        if not preserve_view:
+            self.set_bars(bars)
+        elif bars != self._source_model.bars:
+            self._source_model.set_bars(bars, placeholder=False)
+            self._render_display_bars(bars)
         self._refresh_data_context_label()
 
     def set_data_context(self, environment: str, source_epic: str) -> None:
@@ -515,11 +523,9 @@ class ChartView(QtWidgets.QWidget):
     ) -> None:
         """Render only explicitly projected strategy levels, never synthetic defaults."""
 
-        self._analysis_levels = levels
-        self._analysis_source_label = source_label.strip()
-        if self._source_model.bars:
-            self._render_display_bars(self._source_model.bars)
-        self._refresh_data_context_label()
+        self.set_analysis_overlays(
+            levels, self._analysis_series, self._indicator_panel, source_label=source_label
+        )
 
     def set_analysis_series(
         self,
@@ -529,21 +535,51 @@ class ChartView(QtWidgets.QWidget):
     ) -> None:
         """Render timestamped curves without manufacturing unavailable history."""
 
-        self._analysis_series = series
-        if source_label.strip():
-            self._analysis_source_label = source_label.strip()
-        if self._source_model.bars:
-            self._render_display_bars(self._source_model.bars)
-        self._refresh_data_context_label()
+        self.set_analysis_overlays(
+            self._analysis_levels,
+            series,
+            self._indicator_panel,
+            source_label=source_label.strip() or self._analysis_source_label,
+        )
 
     def set_indicator_panel(self, panel: ChartIndicatorPanel | None) -> None:
         """Show a bounded indicator below price, using only timestamped series."""
 
-        self._indicator_panel = panel
-        if self._source_model.bars:
-            self._render_display_bars(self._source_model.bars)
-        else:
-            self._render_indicator_panel()
+        self.set_analysis_overlays(
+            self._analysis_levels,
+            self._analysis_series,
+            panel,
+            source_label=self._analysis_source_label,
+        )
+
+    def set_analysis_overlays(
+        self,
+        levels: tuple[ChartOverlayLevel, ...],
+        series: tuple[ChartOverlaySeries, ...],
+        panel: ChartIndicatorPanel | None,
+        *,
+        source_label: str = "",
+    ) -> None:
+        """Apply one analysis snapshot in a single render when its geometry changes."""
+
+        source_label = source_label.strip()
+        geometry_changed = (
+            levels != self._analysis_levels
+            or series != self._analysis_series
+            or panel != self._indicator_panel
+        )
+        if geometry_changed:
+            self._analysis_levels = levels
+            self._analysis_series = series
+            self._indicator_panel = panel
+            bars = self._source_model.bars
+            if bars:
+                self._render_display_bars(bars)
+            else:
+                self._render_indicator_panel()
+        if geometry_changed or source_label != self._analysis_source_label:
+            self._analysis_source_label = source_label
+            self._refresh_data_context_label()
 
     def set_selected_product(self, product: object) -> None:
         self._option_change_unverified = (
@@ -588,9 +624,7 @@ class ChartView(QtWidgets.QWidget):
         self._last_data_timestamp_ms = None
         self.product_label.setText(label)
         self.set_live_quote(None)
-        self.set_analysis_levels(())
-        self.set_analysis_series(())
-        self.set_indicator_panel(None)
+        self.set_analysis_overlays((), (), None)
         self.set_bars([])
         self._refresh_data_context_label()
 
@@ -727,7 +761,8 @@ class ChartView(QtWidgets.QWidget):
         )
         analysis = (
             f" · niveaux attestés {self._analysis_source_label}"
-            if (self._analysis_levels or self._analysis_series) and self._analysis_source_label
+            if self._analysis_levels and self._analysis_source_label
+            else " · indicateurs du graphique" if self._analysis_series or self._indicator_panel
             else " · aucune superposition d’analyse"
         )
         self.data_context_label.setText(

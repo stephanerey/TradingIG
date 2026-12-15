@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtWidgets
 
 from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGSession
+from trading_ig_assistant.app import qt_scanner_session_controller
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
 from trading_ig_assistant.app.projections.common import Availability
@@ -948,6 +949,84 @@ def test_scanner_session_controller_reports_real_candle_progress_only() -> None:
         received_at_utc=datetime(2026, 11, 9, 14, 6, tzinfo=UTC),
     )
     assert runtime.read_scanner().rows[0].observed_candles == 1
+
+
+@pytest.mark.parametrize("product_fallback", (False, True))
+def test_scanner_reuses_closed_progress_during_an_active_minute(
+    monkeypatch, product_fallback: bool,
+) -> None:
+    _application()
+    runtime = _runtime_with_catalogue(include_priority=True)
+    reference_epic = "IX.D.NASDAQ.IFD.IP"
+    product_epic = "IX.D.NASDAQ.IFE.IP"
+    start = datetime(2026, 11, 9, 14, 0, tzinfo=UTC)
+    controller = ScannerSessionController(
+        runtime,
+        IGProductMarketBindingRegistry((IGProductMarketBinding(
+            product_epic=product_epic,
+            canonical_underlying_id=CanonicalUnderlyingId.US_TECH_100,
+            reference_epic=reference_epic,
+            provenance=("test",),
+        ),)),
+        AppConfig(),
+        reference_epics=(reference_epic,),
+        now_provider=lambda: start + timedelta(minutes=5),
+    )
+    if product_fallback:
+        controller.enable_product_quote_fallback(reference_epic)
+        ingest = controller.ingest_product_chart_update
+    else:
+        ingest = controller.ingest_chart_update
+
+    input_snapshots = []
+    project = qt_scanner_session_controller.chart_series_to_closed_indicator_input
+
+    def observe_projection(series):
+        result = project(series)
+        input_snapshots.append(result.candles)
+        return result
+
+    monkeypatch.setattr(
+        qt_scanner_session_controller, "chart_series_to_closed_indicator_input", observe_projection,
+    )
+    monkeypatch.setattr(controller, "_run_analysis", lambda **_kwargs: None)
+
+    first = ChartCandleUpdate(
+        epic=product_epic if product_fallback else reference_epic,
+        interval="1MINUTE",
+        timestamp_ms=int(start.timestamp() * 1000),
+        close=25000,
+    )
+    for second in range(60):
+        ingest(replace(
+            first,
+            timestamp_ms=int((start + timedelta(seconds=second)).timestamp() * 1000),
+            close=25000 + second,
+            end_of_candle=second == 59 and not product_fallback,
+        ))
+
+    assert input_snapshots == [()]
+
+    ingest(replace(first, timestamp_ms=int((start + timedelta(minutes=1)).timestamp() * 1000)))
+    assert len(input_snapshots) == 2
+    assert [item.close for item in input_snapshots[-1]] == [Decimal("25059")]
+
+    ingest(replace(first, close=25061, end_of_candle=not product_fallback))
+    assert [item.close for item in input_snapshots[-1]] == [Decimal("25061")]
+
+    for minute in (3, 4):
+        ingest(replace(
+            first, timestamp_ms=int((start + timedelta(minutes=minute)).timestamp() * 1000),
+        ))
+    assert [len(candles) for candles in input_snapshots] == [0, 1, 1, 2, 1]
+    assert runtime.read_scanner().rows[0].observed_candles == 1
+
+    controller.reset_context()
+    if product_fallback:
+        controller.enable_product_quote_fallback(reference_epic)
+    ingest(first)
+    assert len(input_snapshots) == 6
+    assert input_snapshots[-1] == ()
 
 
 def test_scanner_session_controller_uses_latest_attested_market_context() -> None:

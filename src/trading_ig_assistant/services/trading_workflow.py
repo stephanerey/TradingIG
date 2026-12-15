@@ -24,6 +24,8 @@ from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
 )
 from trading_ig_assistant.services.manual_demo_execution import (
+    DEMO_ASSISTED_SCANNER_ORIGIN,
+    SCANNER_WORKSPACE_ORIGIN,
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoTicket,
@@ -54,6 +56,7 @@ class TradingIdea:
     state: str
     reason: str
     hold_until: datetime | None = None
+    assisted_news_proof: str | None = None
 
     @property
     def episode(self) -> tuple[str, str, str]:
@@ -116,6 +119,7 @@ class TradingWorkflow:
                 if (
                     proposal is None or proposal.idea.signal_id != requested.idea.signal_id
                     or proposal.idea.state != "candidate" or requested.ticket is None
+                    or proposal.idea.assisted_news_proof != requested.ticket.assisted_news_proof
                 ):
                     status = "proposal_changed"
                     continue
@@ -126,7 +130,7 @@ class TradingWorkflow:
         proposals = []
         attempted_automatic = bool(submissions)
         for proposal in active:
-            proposal = self._read_outcome(proposal)
+            proposal = self._read_outcome(proposal, previous.get(proposal.reference))
             if proposal.idea.state == "candidate":
                 proposal = self._prepare(
                     proposal, execution, preferences, automatic_suspended=automatic_suspended,
@@ -182,7 +186,9 @@ class TradingWorkflow:
                 event = self._journal.event(
                     self.account_ref, f"{prefix}{result.correlation_id}:started",
                 )
-                if event is not None and event.payload.get("origin") == "scanner_workspace":
+                if event is not None and event.payload.get("origin") in (
+                    SCANNER_WORKSPACE_ORIGIN, DEMO_ASSISTED_SCANNER_ORIGIN,
+                ):
                     proposals.setdefault(position_ref, set()).add(result.correlation_id)
                     reference = result.payload.get("confirmation_fingerprint")
                     if isinstance(reference, str):
@@ -239,18 +245,24 @@ class TradingWorkflow:
         digest = sha256(f"{self.account_ref}|{signal_id}".encode()).hexdigest()
         return f"TIG{marker}{digest[:24]}"
 
-    def _read_outcome(self, proposal: WorkspaceProposal) -> WorkspaceProposal:
+    def _read_outcome(
+        self, proposal: WorkspaceProposal, observed: WorkspaceProposal | None = None,
+    ) -> WorkspaceProposal:
+        recorded = (
+            observed if observed is not None
+            and observed.idea.assisted_news_proof != proposal.idea.assisted_news_proof else proposal
+        )
         prefix = "live:" if self.environment is IGEnvironment.LIVE else ""
         result = self._journal.event(self.account_ref, f"{prefix}{proposal.reference}:terminal")
         if result is None:
             started = self._journal.event(self.account_ref, f"{prefix}{proposal.reference}:started")
-            return _with_status(proposal, "reconcile", "pending") if started else proposal
+            return _with_status(recorded, "reconcile", "pending") if started else proposal
         outcome = result.payload.get("result")
         if outcome == "confirmed":
-            return _with_status(proposal, "sent", "confirmed")
+            return _with_status(recorded, "sent", "confirmed")
         if outcome == "cancelled":
-            return _with_status(proposal, "missed", str(result.payload.get("reason", "blocked")))
-        return _with_status(proposal, "rejected", "rejected")
+            return _with_status(recorded, "missed", str(result.payload.get("reason", "blocked")))
+        return _with_status(recorded, "rejected", "rejected")
 
     def _prepare(
         self, proposal: WorkspaceProposal, execution: ManualDemoExecution,
@@ -260,6 +272,8 @@ class TradingWorkflow:
         reason = None
         if idea.epic != PILOT_EPIC:
             reason = "product_unsupported"
+        elif idea.assisted_news_proof is not None and self.environment is not IGEnvironment.DEMO:
+            reason = "context_changed"
         elif preferences.mode is TradingMode.READ_ONLY:
             reason = "read_only"
         elif preferences.mode is TradingMode.AUTOMATIC:
@@ -283,7 +297,7 @@ class TradingWorkflow:
             ticket = execution.prepare_scanner_open(
                 proposal.reference, idea.side.upper(), signal_id=idea.signal_id,
                 entry_band=(idea.entry_low, idea.entry_high), stop_level=idea.stop,
-                target_level=idea.limit,
+                target_level=idea.limit, assisted_news_proof=idea.assisted_news_proof,
             )
         except ManualDemoError as exc:
             return _with_status(proposal, "blocked", exc.code)
@@ -317,6 +331,7 @@ class TradingWorkflow:
                     "entry_high": _decimal_text(idea.entry_high), "stop": _decimal_text(idea.stop),
                     "limit": _decimal_text(idea.limit), "technical": _decimal_text(idea.technical),
                     "news": idea.news, "provenance": idea.provenance,
+                    "assisted_news_proof": idea.assisted_news_proof,
                 },
             ))
         except DuplicateJournalEventError:
@@ -352,6 +367,7 @@ def _proposal_from_event(event: JournalEvent) -> WorkspaceProposal:
         _decimal(data["limit"]), _decimal(data["technical"]), data["news"], data["provenance"],
         data["state"], data["reason"],
         datetime.fromisoformat(data["hold_until"]) if data.get("hold_until") else None,
+        data.get("assisted_news_proof"),
     ))
 
 

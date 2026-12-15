@@ -71,6 +71,7 @@ class ScannerMarketRowVM:
     indicators: tuple[ScannerIndicatorVM, ...] = ()
     selected_signal_id: str | None = None
     reference_chart_provenance: DataProvenance | None = None
+    ranking_score: Decimal | None = None
 
 
 @dataclass(frozen=True)

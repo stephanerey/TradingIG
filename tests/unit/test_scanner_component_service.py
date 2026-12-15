@@ -19,9 +19,13 @@ from trading_ig_assistant.domain.macro_context import (
     MacroRibbonState,
     MarketRegime,
 )
+from trading_ig_assistant.services.product_context_projection_service import (
+    build_context_score_component,
+)
 from trading_ig_assistant.services.scanner_component_service import (
     MarketRiskState,
     ScannerComponentService,
+    ScannerWatchEvidence,
 )
 from trading_ig_assistant.services.setup_scoring_service import build_banded_score_component
 
@@ -269,6 +273,33 @@ def test_verified_price_scale_uses_spread_and_two_manual_fee_sides() -> None:
     assert "product_spread:0.1" in costs.provenance
     assert "manual_fee_per_unit_per_side:0.1" in costs.provenance
     assert result.ranking_score is not None
+
+
+def test_neutral_news_keeps_the_0827_setup_under_the_opportunity_threshold() -> None:
+    service = ScannerComponentService()
+    signal = _signal(
+        "breakout", entry=("8229.61", "8230.19"), stop="8227.04", target="8235.62",
+    )
+    trend = replace(signal, signal_id="trend", strategy_id="trend")
+    consensus = StrategyConsensus("SYNTHETIC", ConsensusStatus.ALIGNED, (signal, trend), ())
+    unknown = build_banded_score_component(ScoreComponentName.CONTEXT, ScoreBand.UNKNOWN)
+    watch = ScannerWatchEvidence(
+        NOW, 0, "medium", ("fixture:covered",), EventRisk.MEDIUM, ("fixture:calendar",),
+        neutral_coverage=True,
+    )
+    market_risk = service.market_risk(MarketRiskState.ELEVATED)
+    neutral = service.context_from_watch(signal, unknown, market_risk, watch)
+    assert neutral is not None
+    result, _ = service.score_signals(
+        consensus, unknown, fresh=True, continuous=True, market_risk_component=market_risk,
+        product_spread=Decimal("2.50"), fee_per_unit_per_side=Decimal(0),
+        execution_price_scale_verified=True,
+        context_by_signal={item.signal_id: build_context_score_component(neutral)
+                           for item in consensus.signals},
+    )
+    assert result.ranking_score == Decimal("67.65")
+    assert result.recommendation.value == "watch"
+    assert "EXECUTION_COST_PERCENT:46.04" in result.reason_codes
 
 
 def test_unverified_price_scale_keeps_configured_cost_unknown() -> None:

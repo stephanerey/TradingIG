@@ -63,8 +63,9 @@ class TechnicalResearchRecorder:
         "technical_analysis_recovered",
     )
 
-    def __init__(self, store: SQLiteStore) -> None:
+    def __init__(self, store: SQLiteStore, *, store_initialized: bool = False) -> None:
         self._store = store
+        self._store_initialized = store_initialized
         self._repository = JournalEventRepository(store)
         self._evaluation_repository = StrategyEvaluationRepository(store)
 
@@ -76,7 +77,9 @@ class TechnicalResearchRecorder:
         account_id: str | None,
     ) -> TechnicalJournalWriteReport:
         try:
-            self._store.initialize()
+            if not self._store_initialized:
+                self._store.initialize()
+                self._store_initialized = True
             events, semantic_skips = self._events_for_result(
                 result,
                 environment=environment,

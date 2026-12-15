@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-14_actualite-neutre-demo"
+status: verified
+objective: "Admettre un signal technique sous veille neutre et initialiser les listes CFD DEMO."
+scope:
+  allowed: ["classement pilote DEMO", "catalogue", "listes de suivi", "tests hors ligne"]
+  excluded: ["ordre authentifié", "relance IG", "changement de la qualification LIVE"]
+requirements: ["SR Method 4.1", "couverture explicite", "veto calendrier", "listes existantes"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1543 tests Windows", "achat et vente chez un courtier fictif", "rejeu veille SQLite RO"]
+next_action: "Vérifier sur IG DEMO après relance."
+stop_reason: null

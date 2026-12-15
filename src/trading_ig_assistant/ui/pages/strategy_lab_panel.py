@@ -63,6 +63,7 @@ _EXPLANATIONS = {
     "BRACKET_BREACHED_AT_OPEN": "lab.reason.levels",
     "CALENDAR_COVERAGE_UNKNOWN": "monitor.scanner.context.reason.calendar_coverage_unknown",
     "CALENDAR_HOLD": "monitor.tickets.calendar_hold",
+    "AWAIT_FRESH_SIGNAL": "workspace.workflow.await_fresh_signal",
     "NEWS_CONTRADICTORY": "monitor.scanner.context.reason.news_contradictory",
     "NEWS_EVIDENCE_UNKNOWN": "monitor.scanner.context.reason.news_evidence_unknown",
     "NEWS_OPPOSES_TECHNICAL": "monitor.scanner.context.reason.news_opposes_technical",

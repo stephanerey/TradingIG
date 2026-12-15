@@ -1,22 +1,49 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 
+import pytest
+from test_manual_demo_execution import Clock, FakeDemoBroker
+
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_EPIC,
+    DemoDistance,
+    IGManualDemoAdapter,
+)
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
-from trading_ig_assistant.app.projections.catalogue import CatalogueVM
-from trading_ig_assistant.app.projections.common import Availability
+from trading_ig_assistant.app.projections.account import AccountHeaderVM
+from trading_ig_assistant.app.projections.catalogue import (
+    CatalogueVM,
+    build_catalogue_projection,
+    merge_live_quote,
+)
+from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
+from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    DEMO_ASSISTED_NEWS_PROVENANCE,
+    select_demo_pilot_news,
+)
+from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
 from trading_ig_assistant.app.projections.scanner_projection import (
     _consensus_signal_direction,
     build_scanner_projection,
     empty_scanner_projection,
     merge_scanner_analysis,
 )
+from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
+    project_scanner_readiness,
+)
+from trading_ig_assistant.app.qt_trading_workspace_controller import project_trading_ideas
+from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.analysis import (
     DataState,
+    ScannerRecommendation,
     ScoreBand,
     ScoreComponentName,
     SignalSide,
 )
+from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import (
     ContextSeverity,
     ContextSignal,
@@ -25,8 +52,14 @@ from trading_ig_assistant.domain.macro_context import (
     MacroRibbonState,
     MarketRegime,
 )
-from trading_ig_assistant.domain.market_data import ChartCandleUpdate, ChartPriceBasis
+from trading_ig_assistant.domain.market_data import ChartCandleUpdate, ChartPriceBasis, Quote
 from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
+from trading_ig_assistant.domain.market_watch import (
+    MarketWatchSnapshot,
+    WatchItem,
+    WatchSourceState,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import (
     AssetClass,
@@ -35,10 +68,19 @@ from trading_ig_assistant.domain.products import (
     TradableProduct,
 )
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
+from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.macro_context_service import MacroContextService
+from trading_ig_assistant.services.manual_demo_execution import ManualDemoExecution
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
+from trading_ig_assistant.services.market_news_analysis import (
+    MarketNewsAssessment,
+    MarketNewsEvidence,
+)
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.services.multi_market_session_candle_service import (
     MultiMarketSessionCandleService,
 )
@@ -50,6 +92,7 @@ from trading_ig_assistant.services.scanner_preview_service import (
 from trading_ig_assistant.services.scanner_runtime_batch_service import (
     ScannerRuntimeBatchService,
 )
+from trading_ig_assistant.services.trading_workflow import TradingWorkflow
 
 NOW = datetime(2026, 11, 6, 10, 30, tzinfo=UTC)
 
@@ -118,13 +161,15 @@ def _macro() -> MacroRibbonState:
 def _session_service(
     registry: IGProductMarketBindingRegistry,
     reference_epic: str = REFERENCE_EPIC,
+    *,
+    step: Decimal = Decimal("1"),
 ) -> MultiMarketSessionCandleService:
     service = MultiMarketSessionCandleService(
         registry,
         reference_epics=(reference_epic,),
     )
     for index in range(31):
-        value = Decimal("100") + index
+        value = Decimal("100") + index * step
         timestamp = NOW - timedelta(minutes=30 - index)
         service.ingest_m1_update(
             environment=IGEnvironment.DEMO,
@@ -179,6 +224,68 @@ def test_demo_france_reference_scans_its_own_session_candles() -> None:
     assert len(result.batch.items[0].results) == 3
 
 
+@pytest.mark.parametrize(
+    ("step", "side", "direction"),
+    [(Decimal("0.2"), SignalSide.BUY, "bullish"), (Decimal("-0.2"), SignalSide.SELL, "bearish")],
+)
+def test_scanner_reports_missing_trade_evidence_when_technical_direction_is_present(
+    step: Decimal, side: SignalSide, direction: str,
+) -> None:
+    epic = "IX.D.CAC.IMF.IP"
+    registry = IGProductMarketBindingRegistry(AppConfig().product_market_bindings)
+    service = ScannerRuntimeBatchService(registry, _session_service(registry, epic, step=step))
+    product = TradableProduct(
+        epic, "France 40 CFD", ProductType.CASH_OR_DFB, asset_class=AssetClass.INDICES,
+    )
+    unknown = replace(
+        _macro(), regime=MarketRegime.UNKNOWN, index_bias=DirectionalBias.UNKNOWN,
+        event_risk=EventRisk.UNKNOWN,
+    )
+    result = service.scan(
+        products=(product,), environment=IGEnvironment.DEMO, account_id="DEMO-ACCOUNT",
+        resolution_seconds=60, price_basis=ChartPriceBasis.MID, macro_state=unknown,
+        evaluated_at_utc=NOW, profile_catalog=ScannerProfileCatalog(),
+    )
+    (market,) = result.batch.items
+    assert all(
+        scored.recommendation is ScannerRecommendation.NO_TRADE and scored.ranking_score is None
+        for scored in market.results
+    )
+    first_signal = min(market.preview.signals, key=lambda signal: signal.signal_id)
+    assert first_signal.side is SignalSide.FLAT
+
+    discovered = build_catalogue_projection(
+        generation_id=0, query=None, products=(product,), generated_at_utc=NOW,
+    )
+    catalogue = merge_live_quote(
+        discovered, quote=Quote(epic, 104, 106, timestamp_ms=int(NOW.timestamp() * 1000)),
+        received_at_utc=NOW,
+    )
+    assert catalogue is not None
+    projection = merge_scanner_analysis(
+        build_scanner_projection(generation_id=0, catalogue=catalogue, generated_at_utc=NOW),
+        result=result, binding_registry=registry, generated_at_utc=NOW,
+    )
+    row = next(row for row in projection.rows if row.reference_epic == epic)
+    selected = next(
+        signal for signal in row.strategy_signals if signal.signal_id == row.selected_signal_id
+    )
+    assert selected.side == side
+    assert row.signal_direction == direction
+    assert row.recommendation == "no_trade"
+
+    header = replace(
+        TradingRuntime(now_provider=lambda: NOW).read_account_header(),
+        ig_rest_status="connected", ig_stream_status="live",
+    )
+    readiness = project_scanner_readiness(projection, catalogue, header, now_utc=NOW)
+    france = next(row for row in readiness if row.name == "France 40")
+    assert france.state == "restricted"
+    assert france.blockers == (
+        "execution_cost_input_missing", "missing_context", "missing_market_risk",
+    )
+
+
 def test_runtime_scanner_scores_and_displays_only_the_exact_market_watch_context() -> None:
     epic = "IX.D.CAC.IMF.IP"
     registry = IGProductMarketBindingRegistry(AppConfig().product_market_bindings)
@@ -217,6 +324,157 @@ def test_runtime_scanner_scores_and_displays_only_the_exact_market_watch_context
             assert "test:france-news" in projection.provenance
             assert "test:france-calendar" in components[ScoreComponentName.MARKET_RISK].provenance
             assert not components[ScoreComponentName.MARKET_RISK].veto
+
+
+@pytest.mark.parametrize(
+    ("neutral", "side", "source_stops_before_send"),
+    ((False, "buy", False), (True, "buy", False), (True, "sell", False), (True, "buy", True)),
+)
+def test_official_watch_and_live_price_reach_the_demo_workflow_without_qualifying_live(
+    tmp_path, monkeypatch, neutral, side, source_stops_before_send,
+) -> None:
+    market = CanonicalUnderlyingId.FRANCE_40
+    registry = IGProductMarketBindingRegistry(AppConfig().product_market_bindings)
+    step = Decimal(1) if side == "buy" else Decimal("-0.2")
+    feed = _session_service(registry, PILOT_EPIC, step=step)
+    service = ScannerRuntimeBatchService(registry, feed)
+    product = TradableProduct(
+        PILOT_EPIC, "France 40 CFD", ProductType.CASH_OR_DFB,
+        asset_class=AssetClass.INDICES, currency="EUR", status="TRADEABLE",
+    )
+    actual = NOW - timedelta(seconds=4)
+    industry = WatchItem(
+        "fr-output", "La production manufacturière augmente", "Insee",
+        "https://www.insee.fr/fr/statistiques/1", ContextCategory.GROWTH, actual,
+        published_at_utc=actual - timedelta(hours=1), markets=(market,),
+    )
+    rates = WatchItem(
+        "ecb-rates", "ECB lowers its key interest rates", "BCE",
+        "https://www.ecb.europa.eu/press/pr/date/2026/index.en.html", ContextCategory.CENTRAL_BANK,
+        actual, published_at_utc=actual - timedelta(minutes=30), markets=(market,),
+    )
+    articles = () if neutral else (industry, rates)
+    coverage = score_market_sentiment(market, articles, as_of_utc=NOW, calendar_covered=True)
+    notes = MarketNewsAssessment(
+        market, SentimentHorizon.INTRADAY, 26, DirectionalBias.BULLISH, "low", "medium",
+        (
+            MarketNewsEvidence(industry, 12, "growth", industry.title, DirectionalBias.BULLISH),
+            MarketNewsEvidence(rates, 14, "rates", rates.title, DirectionalBias.BULLISH),
+        ),
+        False, actual, actual + timedelta(seconds=1), NOW + timedelta(minutes=5), "test-model",
+    )
+    sources = tuple(WatchSourceState(
+        source_id, name, "official", 180, "available", NOW, NOW,
+        observed_items=2, useful_items=1, useful_markets=(market,),
+    ) for source_id, name in (
+        ("insee-conjoncture-rss", "Insee"), ("eurostat-euro-indicators-atom", "Eurostat"),
+    ))
+    watch = MarketWatchSnapshot(True, False, False, articles, sources, sentiments=(coverage,))
+    assessment = None if neutral else notes
+    qualified = select_demo_pilot_news(assessment, (coverage,), watch, now=NOW)
+    assert qualified is not None
+    evidence = scanner_watch_evidence(qualified.sentiment, NOW)
+    original_watch = scanner_watch_evidence(coverage, NOW)
+    assert evidence is not None and original_watch is not None
+    assisted = replace(
+        evidence, news_score=qualified.sentiment.score, neutral_coverage=neutral,
+        news_provenance=(
+            *evidence.news_provenance, DEMO_ASSISTED_NEWS_PROVENANCE + qualified.proof,
+        ),
+    )
+    unknown = replace(_macro(), index_bias=DirectionalBias.UNKNOWN, event_risk=EventRisk.UNKNOWN)
+    batch = service.scan(
+        products=(product,), environment=IGEnvironment.DEMO, account_id="DEMO-ACCOUNT",
+        resolution_seconds=60, price_basis=ChartPriceBasis.MID, macro_state=unknown,
+        evaluated_at_utc=NOW, profile_catalog=ScannerProfileCatalog(),
+        product_spreads={PILOT_EPIC: Decimal("0.1")},
+        fee_per_unit_per_side={PILOT_EPIC: Decimal(0)},
+        fee_source_by_epic={PILOT_EPIC: "ig_fr_cash_index_cfd_fee_per_unit_per_side"},
+        watch_by_market={market: original_watch}, demo_assisted_watch=assisted,
+    )
+    catalogue = build_catalogue_projection(
+        generation_id=0, query=None, products=(product,), generated_at_utc=NOW,
+    )
+    last_bid = 129.5 if side == "buy" else 94.7
+    catalogue = merge_live_quote(
+        catalogue,
+        quote=Quote(PILOT_EPIC, last_bid, last_bid + 0.1, timestamp_ms=int(NOW.timestamp() * 1000)),
+        received_at_utc=NOW,
+    )
+    assert catalogue is not None
+    scanner = merge_scanner_analysis(
+        build_scanner_projection(generation_id=0, catalogue=catalogue, generated_at_utc=NOW),
+        result=batch, binding_registry=registry, generated_at_utc=NOW,
+    )
+    account_provenance = DataProvenance("ig-fixture", NOW, NOW, "demo", Availability.READY)
+    header = AccountHeaderVM(
+        0, "DEMO-ACCOUNT", "demo", "CFD", "AUTO",
+        Amount(Decimal(1000), "EUR", account_provenance),
+        None, None, None, None, 0, "connected", "live", "ready", NOW,
+    )
+    (idea,) = project_trading_ideas(scanner, header, (coverage,), NOW, assisted_news=qualified)
+    assert idea.state == "candidate" and idea.side == side and idea.news == (0 if neutral else 26)
+    assert idea.assisted_news_proof == qualified.proof
+    scored = next(
+        result for result in batch.batch.ranked_results if result.signal_id == idea.signal_id
+    )
+    context = next(component for component in scored.components
+                   if component.name is ScoreComponentName.CONTEXT)
+    assert context.weight == (Decimal(0) if neutral else Decimal(15))
+    if neutral:
+        assert idea.reason == "NEWS_NEUTRAL"
+    (waiting,) = project_trading_ideas(
+        scanner, header, (coverage,), NOW,
+    )
+    assert waiting.state == "waiting" and waiting.reason == "NEWS_EVIDENCE_UNKNOWN"
+
+    store = SQLiteStore(tmp_path / "scanner.sqlite3")
+    store.initialize()
+    journal = JournalEventRepository(store)
+    broker = FakeDemoBroker(journal.list_events)
+    assert idea.entry_low is not None and idea.entry_high is not None
+    entry = (idea.entry_low + idea.entry_high) / 2
+    spread = Decimal("0.1")
+    bid, offer = (entry - spread, entry) if side == "buy" else (entry, entry + spread)
+    clock = Clock(NOW, NOW, NOW, bid, offer)
+    broker.open_fill_level = entry
+    broker.instrument = replace(
+        broker.instrument, bid=clock.bid, offer=clock.offer, decimal_places=4,
+        min_stop=DemoDistance(Decimal("0.1"), "POINTS"),
+    )
+    monkeypatch.setattr(broker, "daily_ledger", lambda **_kwargs: broker.ledger)
+    preferences = AccountTradingPreferences(
+        mode=TradingMode.AUTOMATIC, approved_strategies=(idea.strategy,),
+    )
+
+    def authorize(ticket):
+        latest = replace(watch, running=False) if source_stops_before_send else watch
+        verdict = select_demo_pilot_news(assessment, (coverage,), latest, now=NOW)
+        current = project_trading_ideas(scanner, header, (coverage,), NOW, assisted_news=verdict)
+        return any(
+            item.state == "candidate" and item.signal_id == ticket.scanner_signal_id
+            and item.assisted_news_proof == ticket.assisted_news_proof
+            for item in current
+        )
+
+    execution = ManualDemoExecution(
+        cast(IGManualDemoAdapter, broker), broker.account.account_id, journal, clock.quote,
+        now=lambda: NOW, sleep=lambda _delay: None, portfolio_preferences=preferences,
+        opening_authorized=lambda: True,
+        scanner_authorized=authorize,
+    )
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, broker.account.account_id)
+    snapshot = workflow.refresh(
+        now=NOW, ideas=(idea,), execution=execution,
+        preferences=preferences, automatic_suspended=False, reconcile=False,
+    )
+    if source_stops_before_send:
+        assert snapshot.status == "proposal_changed", snapshot
+        assert not broker.writes and not broker.open_positions
+    else:
+        assert snapshot.status == "confirmed", snapshot
+        assert len(broker.writes) == 1 and len(broker.open_positions) == 1
+    assert not journal.has_confirmed_demo_scanner_open()
 
 
 def test_runtime_batch_scans_only_exact_bound_products_and_preserves_context() -> None:

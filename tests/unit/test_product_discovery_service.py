@@ -7,7 +7,7 @@ from trading_ig_assistant.domain.instruments import (
     MarketNavigationNode,
     MarketSummary,
 )
-from trading_ig_assistant.domain.products import ProductDirection, ProductType
+from trading_ig_assistant.domain.products import AssetClass, ProductDirection, ProductType
 from trading_ig_assistant.services.product_discovery_service import (
     CRYPTO_DISCOVERY_SEEDS,
     DEFAULT_DISCOVERY_FALLBACK_SEARCH_TERMS,
@@ -231,6 +231,34 @@ def test_explicit_option_on_shares_remains_an_option() -> None:
     )
     product = ProductDiscoveryService(FakeDiscoveryAdapter()).classify_product(summary, None)
     assert product.product_type is ProductType.OPTION
+
+
+def test_classification_uses_reported_contract_metadata_and_not_empty_knockout_fields() -> None:
+    service = ProductDiscoveryService(FakeDiscoveryAdapter())
+    epic = "IX.D.CAC.IMF.IP"
+    name = "France 40 au comptant (1 €)"
+    details = MarketDetails(epic, name, {
+        "instrument": {
+            "epic": epic, "type": "INDICES", "expiry": "-", "knockoutLevel": None,
+            "barrier": False, "accountType": "BARRIERS", "currencies": [{"code": "EUR"}],
+        },
+    })
+    product = service.classify_product(MarketSummary(epic, name), details)
+    assert product.product_type is ProductType.CASH_OR_DFB
+    assert product.instrument_type == "INDICES" and product.expiry == "-"
+    assert product.asset_class is AssetClass.INDICES and product.currency == "EUR"
+    assert product.ko_level is None and product.direction is ProductDirection.UNKNOWN
+
+    barrier_epic = "IX.D.CAC.OPTCALL2.IP"
+    barrier = service.classify_product(MarketSummary(barrier_epic, "France 40"), MarketDetails(
+        barrier_epic, "France 40", {
+            "instrument": {
+                "epic": barrier_epic, "type": "KNOCKOUTS_INDICES", "knockoutLevel": None,
+            },
+        },
+    ))
+    assert barrier.product_type is ProductType.BARRIER and barrier.asset_class is AssetClass.INDICES
+    assert barrier.ko_level is None
 
 
 def test_targeted_search_uses_one_query_without_details_and_deduplicates() -> None:

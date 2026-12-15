@@ -7,13 +7,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_EPIC
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
 from trading_ig_assistant.domain.market_data import ChartPriceBasis
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.domain.products import TradableProduct
+from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.services.macro_context_service import MacroContextService
 from trading_ig_assistant.services.market_navigation_catalog_service import (
@@ -88,15 +89,18 @@ class ScannerRuntimeBatchService:
         ai_snapshot: MarketContextSnapshot | None = None,
         product_spreads: Mapping[str, Decimal | None] | None = None,
         fee_per_unit_per_side: Mapping[str, Decimal | None] | None = None,
+        fee_source_by_epic: Mapping[str, str] | None = None,
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
         watch_threshold: Decimal = Decimal("60"),
         watch_by_market: Mapping[CanonicalUnderlyingId, ScannerWatchEvidence] | None = None,
+        demo_assisted_watch: ScannerWatchEvidence | None = None,
     ) -> ScannerRuntimeBatchResult:
         macro_state = MacroContextService().revalidate_state(macro_state, evaluated_at_utc)
         product_by_epic = _index_products(products)
         spreads = product_spreads or {}
         fees = fee_per_unit_per_side or {}
+        fee_sources = fee_source_by_epic or {}
         watch = watch_by_market or {}
         inputs = []
         contexts: list[tuple[str, ProductContextProjection]] = []
@@ -137,8 +141,18 @@ class ScannerRuntimeBatchService:
                     MarketScannerFailure(product_epic=product.epic, reason=str(exc))
                 )
                 continue
+            watch_evidence = watch.get(binding.canonical_underlying_id)
+            if (
+                demo_assisted_watch is not None and environment is IGEnvironment.DEMO
+                and account_id and product.epic == PILOT_EPIC and product.currency == PILOT_CURRENCY
+                and product.product_type is ProductType.CASH_OR_DFB
+                and product.asset_class is AssetClass.INDICES
+                and binding.canonical_underlying_id is CanonicalUnderlyingId.FRANCE_40
+            ):
+                watch_evidence = demo_assisted_watch
             inputs.append(replace(
-                prepared.scanner_input, watch_evidence=watch.get(binding.canonical_underlying_id),
+                prepared.scanner_input, watch_evidence=watch_evidence,
+                fee_source=fee_sources.get(product.epic, "manual_fee_per_unit_per_side"),
             ))
             contexts.append((product.epic, prepared.context))
 

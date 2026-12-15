@@ -178,11 +178,17 @@ class CandleHistoryService:
                 chart_source_epic=chart_source_epic,
                 price_basis=basis,
             )
-            self._session_m1_candles[key] = _merge_candles(
-                self._session_m1_candles.get(key, ()),
-                (candle,),
-                prefer_incoming=True,
-            )
+            previous = self._session_m1_candles.get(key, ())
+            if not previous or candle.timestamp > previous[-1].timestamp:
+                self._session_m1_candles[key] = (*previous, candle)
+            elif candle.timestamp == previous[-1].timestamp:
+                self._session_m1_candles[key] = (*previous[:-1], candle)
+            else:
+                self._session_m1_candles[key] = _merge_candles(
+                    previous,
+                    (candle,),
+                    prefer_incoming=True,
+                )
             self._session_sources[key] = _merge_sources(
                 self._session_sources.get(key, ()),
                 CandleSource.STREAM,

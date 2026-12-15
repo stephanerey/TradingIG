@@ -123,6 +123,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.risk": "Risque événementiel · {level}",
         "sentiment.timing.hold": "Temporiser jusqu’au {until}.",
         "sentiment.timing.upcoming": "Publication prévue à surveiller.",
+        "sentiment.timing.distant": "Prochaine annonce officielle au-delà de cet horizon.",
         "sentiment.timing.date_only": "Échéance sans heure officielle. Fenêtre d’attente inconnue.",
         "sentiment.timing.clear": "Aucune fenêtre d’attente signalée par le calendrier reçu.",
         "sentiment.timing.unknown": "Couverture du calendrier insuffisante.",
@@ -521,6 +522,10 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Source de repli : bougies M1 construites depuis les cotations PRICE du produit "
             "exact ; elles ne sont pas présentées comme le graphique du sous-jacent."
         ),
+        "watchlist.technical.reference": "Analyse indicative du Scanner · Référence {epic}",
+        "watchlist.technical.graph_indicators": (
+            "Indicateurs du contrat disponibles dans l’onglet Graphique dès leur calcul."
+        ),
         "watchlist.signal.strategy": "Stratégie",
         "watchlist.signal.product": "Produit",
         "watchlist.signal.direction": "Signal",
@@ -564,6 +569,8 @@ CATALOGS: dict[str, dict[str, str]] = {
         "chart.overlay.resistance": "Rés.",
         "watchlist.overlay.title": "Signal affiché :",
         "watchlist.overlay.signal_option": "{strategy} · {direction} · {state}",
+        "watchlist.overlay.data_ready": "Données prêtes",
+        "watchlist.overlay.other_scope": "Niveaux du signal masqués sur cette échelle de graphique",
         "watchlist.overlay.signal_selector_tooltip": (
             "Choisissez la stratégie projetée sur le graphique. La ligne correspondante "
             "est sélectionnée dans Analyse technique ; les autres indicateurs prêts ne "
@@ -591,6 +598,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watchlist.indicators.unavailable": (
             "Indicateurs : sélectionnez un signal technique attesté."
         ),
+        "watchlist.indicators.graph_current": (
+            "Indicateurs du graphique · {epic} · {timeframe}/{basis} · {count} bougies clôturées"
+        ),
+        "watchlist.indicators.graph_warming": "Historique continu insuffisant",
         "watchlist.indicators.snapshot": (
             "Instantané M1 du signal {strategy} · ATR : {atr} · RSI : {rsi}. "
             "Les courbes historiques ne sont pas inventées."
@@ -1620,6 +1631,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "monitor.scanner.context.news_unknown": "Note inconnue",
         "monitor.scanner.context.reason.calendar_coverage_unknown": "Calendrier incomplet",
+        "monitor.scanner.context.reason.await_fresh_signal": (
+            "Nouveau signal attendu après l’annonce"
+        ),
         "monitor.scanner.context.reason.news_contradictory": "Actualités contradictoires",
         "monitor.scanner.context.reason.news_evidence_unknown": "Actualité insuffisante",
         "monitor.scanner.context.reason.news_neutral": "Actualité neutre",
@@ -1896,7 +1910,8 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Frais estimés dans la devise du produit, par unité et par côté "
             "(ouverture ou clôture). Le Scanner évalue le spread séparément. "
             "Laisse le champ vide si le tarif est inconnu. Saisis 0 si aucun frais "
-            "supplémentaire ne s’applique."
+            "supplémentaire ne s’applique. Sans saisie, le CFD France 40 EUR en DEMO "
+            "utilise le tarif standard IG France et le spread de sa cotation en direct."
         ),
         "settings.scanner_costs.cash_or_dfb": "CFD / DFB (hors actions)",
         "settings.scanner_costs.barrier": "Barrières",
@@ -1991,6 +2006,15 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.opportunity_empty": "Aucune proposition pour ce filtre.",
         "workspace.scanner.no_proposal": "Aucune proposition de trade pour le moment.",
         "workspace.scanner.title": "État des marchés analysés",
+        "workspace.scanner.signal_buy": "Signal d’achat détecté",
+        "workspace.scanner.signal_sell": "Signal de vente détecté",
+        "workspace.scanner.ranking": "Classement {score}/100",
+        "workspace.scanner.cost_share": "Coût estimé {ratio} % du gain brut",
+        "workspace.scanner.event_hold": "{event} · ouverture suspendue jusqu’à {time}",
+        "workspace.scanner.event_date_only": "{event} · {date} · heure officielle inconnue",
+        "workspace.scanner.event_scheduled": "{event} · {time}",
+        "workspace.news.neutral_short": "0/100 · neutre",
+        "workspace.news.neutral_covered": "Veille à jour, sans signal directionnel",
         "workspace.scanner.read_only": "L’analyse fonctionne aussi en lecture seule.",
         "workspace.scanner.market_closed": "Marché déclaré fermé par IG le {time}",
         "workspace.scanner.last_closed": "Dernier statut IG le {time} · fermé",
@@ -2203,6 +2227,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "sentiment.risk": "Event risk · {level}",
         "sentiment.timing.hold": "Wait until {until}.",
         "sentiment.timing.upcoming": "Scheduled release to monitor.",
+        "sentiment.timing.distant": "The next official release is beyond this horizon.",
         "sentiment.timing.date_only": "No official time for this event. Wait window unknown.",
         "sentiment.timing.clear": "No wait window in the calendar received.",
         "sentiment.timing.unknown": "Insufficient calendar coverage.",
@@ -2596,6 +2621,10 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Fallback source: M1 candles built from the exact product PRICE quotes; they are "
             "not presented as the underlying chart."
         ),
+        "watchlist.technical.reference": "Indicative Scanner analysis · Reference {epic}",
+        "watchlist.technical.graph_indicators": (
+            "Contract indicators appear on the Chart tab as soon as they can be calculated."
+        ),
         "watchlist.signal.strategy": "Strategy",
         "watchlist.signal.product": "Product",
         "watchlist.signal.direction": "Signal",
@@ -2639,6 +2668,8 @@ CATALOGS: dict[str, dict[str, str]] = {
         "chart.overlay.resistance": "Res.",
         "watchlist.overlay.title": "Displayed signal:",
         "watchlist.overlay.signal_option": "{strategy} · {direction} · {state}",
+        "watchlist.overlay.data_ready": "Data ready",
+        "watchlist.overlay.other_scope": "Signal levels are hidden for this chart scope",
         "watchlist.overlay.signal_selector_tooltip": (
             "Choose the strategy projected on the chart. The matching Technical analysis "
             "row is selected; other ready indicators are not overlaid on this signal."
@@ -2665,6 +2696,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "watchlist.indicators.unavailable": (
             "Indicators: select an attested technical signal."
         ),
+        "watchlist.indicators.graph_current": (
+            "Chart indicators · {epic} · {timeframe}/{basis} · {count} closed candles"
+        ),
+        "watchlist.indicators.graph_warming": "Insufficient continuous history",
         "watchlist.indicators.snapshot": (
             "M1 snapshot for {strategy} · ATR: {atr} · RSI: {rsi}. "
             "Historical curves are not invented."
@@ -3649,6 +3684,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "monitor.scanner.context.news_unknown": "Unknown score",
         "monitor.scanner.context.reason.calendar_coverage_unknown": "Incomplete calendar",
+        "monitor.scanner.context.reason.await_fresh_signal": (
+            "Waiting for a fresh signal after the event"
+        ),
         "monitor.scanner.context.reason.news_contradictory": "Conflicting news",
         "monitor.scanner.context.reason.news_evidence_unknown": "Insufficient news evidence",
         "monitor.scanner.context.reason.news_neutral": "Neutral news",
@@ -3916,6 +3954,8 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Estimated fees in the product currency, per unit and per side "
             "(opening or closing). The Scanner assesses the spread separately. "
             "Leave the field blank if the fee is unknown. Enter 0 if no additional fee applies."
+            " Without a saved fee, the DEMO France 40 EUR CFD uses the standard IG France fee "
+            "and the spread from its live quote."
         ),
         "settings.scanner_costs.cash_or_dfb": "CFD / DFB (excluding shares)",
         "settings.scanner_costs.barrier": "Barriers",
@@ -4008,6 +4048,15 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.opportunity_empty": "No proposals for this filter.",
         "workspace.scanner.no_proposal": "No trade proposal at the moment.",
         "workspace.scanner.title": "Scanner market status",
+        "workspace.scanner.signal_buy": "Buy signal detected",
+        "workspace.scanner.signal_sell": "Sell signal detected",
+        "workspace.scanner.ranking": "Ranking {score}/100",
+        "workspace.scanner.cost_share": "Estimated execution cost {ratio}% of gross gain",
+        "workspace.scanner.event_hold": "{event} · openings on hold until {time}",
+        "workspace.scanner.event_date_only": "{event} · {date} · official time unavailable",
+        "workspace.scanner.event_scheduled": "{event} · {time}",
+        "workspace.news.neutral_short": "0/100 · neutral",
+        "workspace.news.neutral_covered": "Current news coverage, no directional signal",
         "workspace.scanner.read_only": "Analysis also runs in read-only mode.",
         "workspace.scanner.market_closed": "IG reported the market closed at {time}",
         "workspace.scanner.last_closed": "Last IG status at {time} · closed",

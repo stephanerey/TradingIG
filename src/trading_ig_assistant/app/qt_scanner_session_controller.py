@@ -5,11 +5,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from PyQt5 import QtCore
 
-from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_EPIC
+from trading_ig_assistant.app.config import AppConfig, IGEnvironment
+from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    DEMO_ASSISTED_NEWS_PROVENANCE,
+    demo_news_scope,
+    select_demo_pilot_news,
+)
 from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
+from trading_ig_assistant.app.qt_market_watch_controller import AutomaticMarketNewsResult
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import (
@@ -18,7 +26,11 @@ from trading_ig_assistant.domain.macro_context import (
     MacroRibbonState,
     MarketRegime,
 )
-from trading_ig_assistant.domain.market_data import ChartCandleUpdate, ChartPriceBasis
+from trading_ig_assistant.domain.market_data import (
+    ChartCandleSeries,
+    ChartCandleUpdate,
+    ChartPriceBasis,
+)
 from trading_ig_assistant.domain.market_navigation import (
     INITIAL_IG_REFERENCE_EPICS,
     IGProductMarketBinding,
@@ -107,14 +119,20 @@ class ScannerSessionController(QtCore.QObject):
             self._product_fallback_candles,
         )
         self._unavailable_reference_epics: set[str] = set()
-        self._last_analyzed_counts: dict[tuple[str | None, str], int] = {}
+        self._candle_progress: dict[
+            tuple[IGEnvironment, str | None, str, bool], tuple[datetime | None, int]
+        ] = {}
         self._market_watch_snapshot: MarketWatchSnapshot | None = None
+        self._automatic_news: AutomaticMarketNewsResult | None = None
 
     @QtCore.pyqtSlot(object)
     def set_market_watch_snapshot(self, snapshot: object) -> None:
         self._market_watch_snapshot = (
             snapshot if isinstance(snapshot, MarketWatchSnapshot) else None
         )
+
+    def set_automatic_news(self, result: AutomaticMarketNewsResult | None) -> None:
+        self._automatic_news = result
 
     @QtCore.pyqtSlot()
     def reset_context(self) -> None:
@@ -139,7 +157,8 @@ class ScannerSessionController(QtCore.QObject):
             self._product_fallback_candles,
         )
         self._unavailable_reference_epics.clear()
-        self._last_analyzed_counts.clear()
+        self._candle_progress.clear()
+        self._automatic_news = None
 
     def _new_candle_history_service(self) -> CandleHistoryService:
         return CandleHistoryService(
@@ -181,9 +200,11 @@ class ScannerSessionController(QtCore.QObject):
         except (MarketNavigationCatalogError, ValueError) as exc:
             self.error.emit(str(exc))
             return
-        observed = len(chart_series_to_closed_indicator_input(series).candles)
-        key = (connection.current_account_id, value.epic)
-        if self._last_analyzed_counts.get(key) == observed:
+        observed = self._changed_closed_candle_count(
+            series, value, connection.environment, connection.current_account_id,
+            product_fallback=False,
+        )
+        if observed is None:
             return
         required = self._required_closed_candles(
             value.epic,
@@ -196,7 +217,6 @@ class ScannerSessionController(QtCore.QObject):
             required_candles=required,
             generated_at_utc=self._now_provider(),
         )
-        self._last_analyzed_counts[key] = observed
         if observed < 2:
             return
         self._run_analysis()
@@ -234,9 +254,11 @@ class ScannerSessionController(QtCore.QObject):
         except (MarketNavigationCatalogError, ValueError) as exc:
             self.error.emit(str(exc))
             return
-        observed = len(chart_series_to_closed_indicator_input(series).candles)
-        key = (connection.current_account_id, value.epic)
-        if self._last_analyzed_counts.get(key) == observed:
+        observed = self._changed_closed_candle_count(
+            series, value, connection.environment, connection.current_account_id,
+            product_fallback=True,
+        )
+        if observed is None:
             return
         required = self._required_closed_candles_for_underlying(
             configured_binding.canonical_underlying_id,
@@ -249,7 +271,6 @@ class ScannerSessionController(QtCore.QObject):
             required_candles=required,
             generated_at_utc=self._now_provider(),
         )
-        self._last_analyzed_counts[key] = observed
         if observed < 2:
             return
         self._run_analysis(
@@ -257,6 +278,32 @@ class ScannerSessionController(QtCore.QObject):
             binding_registry=self._product_fallback_bindings,
             provenance_marker="gui-v2:exact-product-price-candle-fallback",
         )
+
+    def _changed_closed_candle_count(
+        self,
+        series: ChartCandleSeries,
+        update: ChartCandleUpdate,
+        environment: IGEnvironment,
+        account_id: str | None,
+        *,
+        product_fallback: bool,
+    ) -> int | None:
+        key = (environment, account_id, update.epic, product_fallback)
+        previous = self._candle_progress.get(key)
+        trailing_start = series.candles[-1].timestamp if series.candles else None
+        if previous is not None and previous[0] == trailing_start:
+            if trailing_start is None or update.timestamp_ms is None:
+                return None
+            # The trailing M1 remains excluded until a later bucket arrives. Its ticks and
+            # explicit close have already been retained by the candle service above.
+            if update.timestamp_ms // 60_000 == int(trailing_start.timestamp()) // 60:
+                return None
+
+        observed = len(chart_series_to_closed_indicator_input(series).candles)
+        self._candle_progress[key] = (trailing_start, observed)
+        if previous is not None and previous[1] == observed:
+            return None
+        return observed
 
     def _run_analysis(
         self,
@@ -270,14 +317,15 @@ class ScannerSessionController(QtCore.QObject):
             return
         generation = self._runtime.generation_id
         now = self._now_provider()
-        products = tuple(_product_from_row(row) for row in self._runtime.read_catalogue().rows)
+        catalogue = self._runtime.read_catalogue().rows
+        products = tuple(_product_from_row(row) for row in catalogue)
         if not products:
             return
         spreads = {
             row.epic: (
                 row.offer - row.bid if row.offer is not None and row.bid is not None else None
             )
-            for row in self._runtime.read_catalogue().rows
+            for row in catalogue
         }
         fees = {
             product.epic: (
@@ -287,17 +335,61 @@ class ScannerSessionController(QtCore.QObject):
             )
             for product in products
         }
+        fee_sources = {}
+        if connection.environment is IGEnvironment.DEMO and any(
+            product.epic == PILOT_EPIC and product.currency == PILOT_CURRENCY
+            and product.asset_class is AssetClass.INDICES
+            and product.product_type is ProductType.CASH_OR_DFB for product in products
+        ):
+            # IG France charges the observed spread on the cash index CFD. Keep scope exact.
+            quote = self._runtime.read_manual_demo_quote(generation)
+            spreads[PILOT_EPIC] = quote.spread_at(now) if quote is not None else None
+            if spreads[PILOT_EPIC] is not None and fees[PILOT_EPIC] is None:
+                fees[PILOT_EPIC] = Decimal(0)
+                fee_sources[PILOT_EPIC] = "ig_fr_cash_index_cfd_fee_per_unit_per_side"
         scoring = self._config.scanner_scoring
         weights = {
             ScoreComponentName(name): weight for name, weight in scoring.component_weights().items()
         }
         ai_snapshot = self._runtime.read_market_context()
         watch = self._market_watch_snapshot
+        sentiments = (
+            watch.sentiments if watch is not None and watch.running and not watch.error else ()
+        )
         watch_by_market = {
             assessment.market: evidence
-            for assessment in watch.sentiments
+            for assessment in sentiments
             if (evidence := scanner_watch_evidence(assessment, now)) is not None
-        } if watch is not None and watch.running and not watch.error else {}
+        }
+        demo_assisted_watch = None
+        automatic = self._automatic_news
+        preferences = self._config.trading_preferences
+        account_scope = demo_news_scope(self._runtime.read_account_header())
+        if (
+            connection.environment is IGEnvironment.DEMO and preferences.public_watch
+            and account_scope and watch is not None and watch.running and not watch.error
+        ):
+            assessment = (
+                automatic.state.assessment
+                if automatic is not None and automatic.state.status == "ready"
+                and preferences.ai_daily_limit > 0 and automatic.account_scope == account_scope
+                else None
+            )
+            assisted = select_demo_pilot_news(assessment, sentiments, watch, now=now)
+            if assisted is not None and (
+                evidence := scanner_watch_evidence(assisted.sentiment, now)
+            ) is not None:
+                demo_assisted_watch = replace(
+                    evidence,
+                    news_score=assisted.sentiment.score,
+                    neutral_coverage=bool(assisted.neutral_sources),
+                    news_provenance=(
+                        *evidence.news_provenance,
+                        f"{DEMO_ASSISTED_NEWS_PROVENANCE}{assisted.proof}",
+                        *(f"market_watch_neutral_source:{source}"
+                          for source in assisted.neutral_sources),
+                    ),
+                )
         macro = (
             ai_snapshot.macro_state
             if ai_snapshot is not None
@@ -326,10 +418,12 @@ class ScannerSessionController(QtCore.QObject):
                 profile_catalog=self._config.scanner_profiles,
                 product_spreads=spreads,
                 fee_per_unit_per_side=fees,
+                fee_source_by_epic=fee_sources,
                 component_weights=weights,
                 candidate_threshold=scoring.candidate_threshold,
                 watch_threshold=scoring.watch_threshold,
                 watch_by_market=watch_by_market,
+                demo_assisted_watch=demo_assisted_watch,
             )
         except ValueError as exc:
             self.error.emit(str(exc))

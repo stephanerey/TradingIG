@@ -36,6 +36,7 @@ from trading_ig_assistant.adapters.tavily_news import TavilyNewsConfig, TavilyNe
 from trading_ig_assistant.app.config import (
     ApiProviderConfig,
     AppConfig,
+    IGEnvironment,
     ScannerExecutionCostConfig,
     WorkspaceState,
     default_config_path,
@@ -66,7 +67,10 @@ from trading_ig_assistant.app.ui_facade import (
     TradingUIFacade,
     build_empty_ui_facade,
 )
-from trading_ig_assistant.domain.market_navigation import initial_ig_reference_epics
+from trading_ig_assistant.domain.market_navigation import (
+    initial_demo_watchlist_epics,
+    initial_ig_reference_epics,
+)
 from trading_ig_assistant.domain.trading_preferences import TradingMode, TradingPreferences
 from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
@@ -108,6 +112,7 @@ from trading_ig_assistant.services.technical_research_journal import (
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import TradingWorkspace
 from trading_ig_assistant.ui.shell.account_header import AccountHeader
+from trading_ig_assistant.ui.shell.gui_responsiveness_monitor import GuiResponsivenessMonitor
 from trading_ig_assistant.ui.shell.macro_compact_bar import MacroCompactBar
 from trading_ig_assistant.ui.shell.nav_sidebar import NavSidebar
 from trading_ig_assistant.ui.shell.page_router import PageRouter
@@ -434,16 +439,21 @@ class MainWindowV2(QtWidgets.QMainWindow):
     def _on_runtime_connection_changed(self, connection: object) -> None:
         from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 
-        environment = (
-            connection.environment
-            if isinstance(connection, ActiveIGConnection)
-            else self._config.environment
-        )
-        account_id = (
-            connection.current_account_id
-            if isinstance(connection, ActiveIGConnection)
-            else self._config.connection_profiles[environment].selected_account_id
-        )
+        active = connection if isinstance(connection, ActiveIGConnection) else None
+        if active is None:
+            environment = self._config.environment
+            account_id = self._config.connection_profiles[environment].selected_account_id
+        else:
+            environment = active.environment
+            account_id = active.current_account_id
+            if environment is IGEnvironment.DEMO and any(
+                account.account_id == account_id and account.account_type == "CFD"
+                for account in active.accounts
+            ):
+                if self._config.initialize_followed_epics(
+                    environment, account_id, initial_demo_watchlist_epics(),
+                ):
+                    self._save_followed_products()
         if self._manual_demo_controller is not None:
             self._manual_demo_controller.sync_context()
         if self._trading_binding is not None:
@@ -455,7 +465,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_chart_environment(environment.value.upper())
         if self._catalogue_controller is not None:
             self._catalogue_controller.load_cached_inventory(environment)
-            if isinstance(connection, ActiveIGConnection) and self._trading_binding is not None:
+            if active is not None and self._trading_binding is not None:
                 self._catalogue_controller.load_followed_details(
                     self._config.followed_epics_for(environment, account_id),
                 )
@@ -464,9 +474,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         if self._macro_context_controller is not None:
             self._macro_context_controller.publish_current()
         if self._market_stream_controller is not None:
-            self._market_stream_controller.set_connection_ready(
-                isinstance(connection, ActiveIGConnection)
-            )
+            self._market_stream_controller.set_connection_ready(active is not None)
 
     @QtCore.pyqtSlot()
     def _disconnect_read_only(self) -> None:
@@ -541,6 +549,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 workspace, self._trading_controller, self._trading_runtime,
                 self._config, self.language, watch=self._market_watch_controller,
                 save=self._save_trading_preferences,
+                set_scanner_news=self._scanner_session_controller.set_automatic_news
+                if self._scanner_session_controller is not None else None,
             )
             workspace.add_market_requested.connect(self.router.open_product_catalogue)
             workspace.market_details_requested.connect(self.router.open_followed_market)
@@ -669,19 +679,22 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._trading_binding.set_followed(normalized)
             if self._catalogue_controller is not None:
                 self._catalogue_controller.load_followed_details(normalized)
-        if self._workspace_persistence and self._watchlist_account_id:
-            try:
-                save_config(self._config, self._config_path)
-            except OSError as exc:
-                LOGGER.warning("GUI V2 followed products could not be saved: %s", exc)
+        if self._watchlist_account_id:
+            self._save_followed_products()
+
+    def _save_followed_products(self) -> None:
+        if not self._workspace_persistence:
+            return
+        try:
+            save_config(self._config, self._config_path)
+        except OSError as exc:
+            LOGGER.warning("GUI V2 followed products could not be saved: %s", exc)
 
     def _activate_watchlist_context(
         self,
         environment: object,
         account_id: str | None,
     ) -> None:
-        from trading_ig_assistant.app.config import IGEnvironment
-
         normalized_environment = (
             environment
             if isinstance(environment, IGEnvironment)
@@ -1036,9 +1049,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         IGProductMarketBindingRegistry(config.product_market_bindings),
         config,
         reference_epics=initial_ig_reference_epics(),
-        research_recorder=TechnicalResearchRecorder(
-            candle_store
-        ),
+        research_recorder=TechnicalResearchRecorder(candle_store, store_initialized=True),
         market_candle_repository=MarketCandleRepository(candle_store),
         market_data_event_repository=MarketDataEventRepository(candle_store),
     )
@@ -1165,4 +1176,8 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         workspace_persistence=True,
     )
     window.show()
-    return application.exec()
+    responsiveness = GuiResponsivenessMonitor()
+    try:
+        return application.exec()
+    finally:
+        responsiveness.stop()

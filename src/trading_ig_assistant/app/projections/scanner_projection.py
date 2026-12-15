@@ -19,8 +19,10 @@ from trading_ig_assistant.domain.analysis import (
     IndicatorSetValue,
     IndicatorValue,
     ScannerRecommendation,
+    ScannerResult,
     ScoreComponentName,
     SignalSide,
+    StrategySignal,
 )
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
@@ -241,6 +243,7 @@ def _row(
         indicators=previous.indicators if previous is not None else (),
         selected_signal_id=previous.selected_signal_id if previous is not None else None,
         reference_chart_provenance=previous.reference_chart_provenance if previous else None,
+        ranking_score=previous.ranking_score if previous is not None else None,
     )
 
 
@@ -269,6 +272,7 @@ def merge_scanner_candle_progress(
             observed_candles=observed_candles,
             required_candles=required_candles,
             technical_score=None if warming else row.technical_score,
+            ranking_score=None if warming else row.ranking_score,
             context_score=None if warming else row.context_score,
             context_level=None if warming else row.context_level,
             context_components=() if warming else row.context_components,
@@ -306,7 +310,7 @@ def merge_scanner_analysis(
     binding_registry: IGProductMarketBindingRegistry,
     generated_at_utc: datetime,
 ) -> ScannerVM:
-    candidates: dict[str, list[tuple[object, object]]] = {}
+    candidates: dict[str, list[tuple[ScannerResult, StrategySignal]]] = {}
     indicators_by_underlying: dict[str, list[IndicatorValue | IndicatorSetValue]] = {}
     for item in result.batch.items:
         try:
@@ -330,7 +334,9 @@ def merge_scanner_analysis(
         if not choices:
             rows.append(row)
             continue
-        scored, selected_signal = min(choices, key=_analysis_sort_key)
+        scored, selected_signal = min(
+            choices, key=lambda choice: _analysis_sort_key(choice, result.batch.evaluated_at_utc),
+        )
         components = {component.name: component for component in scored.components}
         technical = components.get(ScoreComponentName.TECHNICAL)
         context = components.get(ScoreComponentName.CONTEXT)
@@ -344,6 +350,7 @@ def merge_scanner_analysis(
             replace(
                 row,
                 technical_score=technical.score if technical is not None else None,
+                ranking_score=scored.ranking_score,
                 context_score=context.score if context is not None else None,
                 context_level=(
                     context_projection.level.value
@@ -406,15 +413,24 @@ def _availability(rows: tuple[ScannerMarketRowVM, ...]) -> Availability:
     return Availability.UNAVAILABLE
 
 
-def _analysis_sort_key(choice: tuple[object, object]) -> tuple[int, Decimal, str]:
-    scored, _signal = choice
+def _analysis_sort_key(
+    choice: tuple[ScannerResult, StrategySignal], evaluated_at: datetime,
+) -> tuple[int, Decimal, bool, str]:
+    scored, signal = choice
     order = {
         ScannerRecommendation.CANDIDATE: 0,
         ScannerRecommendation.WATCH: 1,
         ScannerRecommendation.NO_TRADE: 2,
     }
     ranking = scored.ranking_score if scored.ranking_score is not None else Decimal("-1")
-    return order[scored.recommendation], -ranking, scored.signal_id
+    # Keep a rejected directional signal's evidence visible when its ranking ties a FLAT.
+    directional_no_trade = (
+        scored.recommendation is ScannerRecommendation.NO_TRADE
+        and signal.data_state is DataState.READY
+        and signal.side in (SignalSide.BUY, SignalSide.SELL)
+        and signal.generated_at_utc <= evaluated_at < signal.valid_until_utc
+    )
+    return order[scored.recommendation], -ranking, not directional_no_trade, scored.signal_id
 
 
 def _consensus_signal_direction(choices: list[tuple[object, object]]) -> str:

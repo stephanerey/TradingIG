@@ -26,6 +26,17 @@ def initial_ig_reference_epics() -> tuple[str, ...]:
     return tuple(reference_epic for _underlying, reference_epic in INITIAL_IG_REFERENCE_EPICS)
 
 
+def initial_demo_watchlist_epics() -> tuple[str, ...]:
+    """Return the four reference contracts requested for new IG DEMO CFD watchlists."""
+    references = dict(INITIAL_IG_REFERENCE_EPICS)
+    return tuple(references[market] for market in (
+        CanonicalUnderlyingId.FRANCE_40,
+        CanonicalUnderlyingId.SPOT_GOLD,
+        CanonicalUnderlyingId.US_TECH_100,
+        CanonicalUnderlyingId.US_CRUDE,
+    ))
+
+
 @dataclass(frozen=True)
 class NavigationPathNode:
     node_id: str

@@ -104,7 +104,14 @@ def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
     reason = language.text(f"{group}.{row.state}").format(
         observed=row.observed_candles, required=row.required_candles, time=closed_at,
     )
-    parts = [reason]
+    parts = [row.name]
+    if row.side is not None:
+        parts.append(language.text(f"workspace.scanner.signal_{row.side.value}"))
+    parts.append(reason)
+    if row.ranking_score is not None:
+        parts.append(language.text("workspace.scanner.ranking").format(
+            score=format_money(row.ranking_score, decimal_point=_decimal_point(language)),
+        ))
     if row.state == "candidate" and row.reason:
         parts.append(workflow_status(row.reason, language=language))
     price_state = row.price_state or row.state
@@ -125,7 +132,25 @@ def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
         elif quote_at and price_state == "quote_stale":
             parts.append(language.text("workspace.scanner.quote_at").format(time=quote_at))
     parts.extend(language.text(f"monitor.scanner.reason.{blocker}") for blocker in row.blockers)
-    return f"{row.name} · " + " · ".join(filter(None, parts))
+    if row.execution_cost_percent is not None:
+        parts.append(language.text("workspace.scanner.cost_share").format(
+            ratio=format_money(row.execution_cost_percent, decimal_point=_decimal_point(language)),
+        ))
+    event = row.calendar_event
+    if event is not None:
+        if row.calendar_hold_until_utc is not None:
+            parts.append(language.text("workspace.scanner.event_hold").format(
+                event=event.title, time=_time(row.calendar_hold_until_utc, language, short=True),
+            ))
+        elif event.scheduled_date is not None:
+            parts.append(language.text("workspace.scanner.event_date_only").format(
+                event=event.title, date=event.scheduled_date.isoformat(),
+            ))
+        elif event.scheduled_at_utc is not None:
+            parts.append(language.text("workspace.scanner.event_scheduled").format(
+                event=event.title, time=_time(event.scheduled_at_utc, language),
+            ))
+    return " · ".join(filter(None, parts))
 
 
 def render_workflow(
@@ -174,6 +199,8 @@ def workflow_status(
     if code in _MANUAL_ERRORS:
         return language.text(f"manual_demo.error.{code}", ig_environment=environment.upper())
     normalized = code.lower()
+    if normalized == "await_fresh_signal":
+        return language.text("workspace.workflow.await_fresh_signal")
     if normalized in _SENTIMENT_REASONS:
         return language.text(f"monitor.scanner.context.reason.{normalized}")
     if normalized == "calendar_hold":
@@ -366,7 +393,7 @@ def _score(value: Decimal | int | None, language: LanguageManager, *, signed: bo
     if value is None:
         return ""
     specifier = "f" if isinstance(value, Decimal) else "d"
-    formatted = format(value, f"+{specifier}" if signed else specifier)
+    formatted = format(value, f"+{specifier}" if signed and value != 0 else specifier)
     return formatted.replace(".", _decimal_point(language))
 
 

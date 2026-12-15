@@ -1,5 +1,61 @@
 # CURRENT_STATE.md — TradingIG
 
+## Indicateurs des valeurs suivies et calendrier — 2026-12-15
+
+- Les graphiques des valeurs suivies calculent les indicateurs sur les
+  bougies clôturées du contrat, de la période et de la base sélectionnées.
+  Les niveaux issus d’un signal du Scanner gardent leur provenance et
+  leur contrat. Le tableau de bord expose le classement, le coût rapporté
+  au gain brut et l’échéance qui explique le risque événementiel.
+- Deux flux officiels ciblés et récents peuvent attester une veille neutre
+  même pendant une période sans article récent retenu au compteur de
+  pertinence. Le calendrier Eurostat applique les heures publiées pour
+  les séries documentées. Une annonce à 11 h assujettie à cette règle
+  suspend les ouvertures de 10 h 30 à 11 h 15. À la fin de la fenêtre,
+  la décision attend un signal technique postérieur ou égal à 11 h 15.
+- Le rejeu du France 40 à 8 h 27 explique un classement de 67,65/100
+  sous le seuil de 75 avec la veille et le calendrier corrigés. Le
+  signal d’achat avait une zone plus basse que l’offre de la capture.
+  [Vérification](codex/tasks/2026-12-15_rejeu-nocturne-indicateurs/verification.md)
+
+## Veille neutre et valeurs suivies DEMO — 2026-12-14
+
+- Le CFD France 40 EUR en DEMO peut retenir une configuration technique
+  avec une actualité à **0/100 · neutre**. Cette note exige une veille
+  récente Insee et Eurostat, aucune actualité pertinente en suspens et
+  un calendrier qualifié. Le classement exclut alors le poids de
+  l’actualité. La fraîcheur des cours, les coûts, le risque et les limites
+  du compte restent requis. La preuve est revue avant l’envoi et toute
+  ouverture issue de cette règle reste hors qualification LIVE.
+- Le catalogue privilégie les métadonnées structurées du contrat IG. Le
+  CFD France 40 récupère son type et son calcul de frais même si une
+  ancienne fiche lui attribuait le type Barrière. L’état des marchés
+  affiche le sens du signal et ses motifs de blocage.
+- Les listes jamais configurées des comptes CFD DEMO démarrent avec
+  France 40 `IX.D.CAC.IMF.IP`, Or Spot `CS.D.CFEGOLD.CEF.IP`, US Tech 100
+  `IX.D.NASDAQ.IFD.IP` et Pétrole US `CC.D.CL.UEF.IP`. Les listes
+  enregistrées, y compris celles vidées, sont reprises par compte.
+  [Vérification](codex/tasks/2026-12-14_actualite-neutre-demo/verification.md)
+
+## Gel de navigation et qualification du pilote DEMO — 2026-12-14
+
+- Le Scanner réutilise le journal SQLite initialisé au démarrage et
+  évite de reconstruire les indicateurs quand seule la bougie M1 en
+  cours évolue. Le graphique groupe les mises à jour et retire les
+  tracés redondants. Le journal applicatif capture une pile du thread
+  graphique après cinq secondes sans réponse.
+- Le Tableau de bord affiche les causes d’un signal directionnel écarté.
+  Une échéance officielle située hors de l’horizon reste affichée. Un
+  calendrier dont la couverture est absente reste inconnu.
+- Le CFD France 40 EUR en DEMO peut utiliser le tarif standard IG France
+  quand un prix exact et récent atteste le spread et que la commission
+  est absente des réglages. La note d’actualité reste obligatoire.
+  Avec l’analyse automatique autorisée, une note signée et étayée par
+  deux éditeurs officiels peut entrer dans la décision de ce seul pilote.
+  Le ticket vérifie la même preuve à l’envoi. Cette provenance est
+  identifiée dans le carnet DEMO et exclue de la qualification LIVE.
+  [Vérification](codex/tasks/2026-12-14_blocages-demo-et-gui/verification.md)
+
 ## Stabilité du Scanner en séance — 2026-12-14
 
 - **Valeurs suivies** conserve les largeurs de Cours, Technique et
@@ -330,7 +386,8 @@ Windows avec le thème réel et un transport IG simulé.
   sont horaires, facultatives et soumises au budget Tavily partagé.
 - Le journal SQLite permet de retrouver les observations et les résultats de
   collecte à la relance. Les heures d’origine incertaines restent inconnues.
-  Les dates sans heure Eurostat restent affichées à la journée près.
+  Les publications Eurostat sans horaire officiel documenté restent
+  affichées à la journée près.
 - Les limites de couverture, les résultats réseau et la campagne locale sont
   consignés dans la [vérification du lot](codex/tasks/2026-12-08_world-watch/verification.md).
 

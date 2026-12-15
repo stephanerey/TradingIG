@@ -12,7 +12,7 @@ from trading_ig_assistant.app.projections.barrier_demo import (
 )
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
 from trading_ig_assistant.domain.market_data import Quote
-from trading_ig_assistant.domain.products import TradableProduct
+from trading_ig_assistant.domain.products import ProductType, TradableProduct
 
 
 @dataclass(frozen=True)
@@ -156,11 +156,15 @@ def merge_catalogue_product_details(
     *,
     product: TradableProduct,
     demo_barrier: DemoBarrierObservation | None = None,
+    exact_product_identity: bool = False,
     market_status: str | None = None,
     status_received_at_utc: datetime | None = None,
 ) -> CatalogueVM | None:
     """Merge one explicit REST details lookup without replacing live quote evidence."""
 
+    classified_exactly = exact_product_identity and product.product_type is not ProductType.UNKNOWN
+    if classified_exactly and product.product_type is not ProductType.BARRIER:
+        demo_barrier = None
     rows: list[ProductRowVM] = []
     matched = False
     for row in snapshot.rows:
@@ -175,18 +179,19 @@ def merge_catalogue_product_details(
             status_evidence = MarketStatusEvidence(
                 market_status, "ig-rest-market-details", status_received_at_utc,
             )
+        product_type = row.product_type
+        if demo_barrier is not None:
+            product_type = ProductType.BARRIER.value
+        elif classified_exactly or product_type == ProductType.UNKNOWN:
+            product_type = product.product_type.value
         rows.append(
             replace(
                 row,
                 name=product.name or row.name,
-                product_type=(
-                    "barrier" if demo_barrier is not None else (
-                        row.product_type if row.product_type != "unknown"
-                        else product.product_type.value
-                    )
-                ),
+                product_type=product_type,
                 direction=(
-                    row.direction if row.direction != "unknown" else product.direction.value
+                    product.direction.value if classified_exactly or row.direction == "unknown"
+                    else row.direction
                 ),
                 asset_class=(
                     row.asset_class if row.asset_class != "other" else product.asset_class.value

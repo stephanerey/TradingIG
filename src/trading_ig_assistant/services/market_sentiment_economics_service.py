@@ -405,7 +405,8 @@ def _enter_at_open(
     open_count = ledger.open_exposure_count
     open_risk = ledger.open_risk_amount
     veto, context = _opening_context_veto(
-        comparison.market, variant, direction, sentiment_at, opened_at
+        comparison.market, variant, direction, sentiment_at, opened_at,
+        signal_at_utc=decision.signal.generated_at_utc,
     )
     row = (
         _audit(decision, direction, ReplayEconomicsStatus.NOT_FILLED, veto)
@@ -427,14 +428,14 @@ def _opening_context_veto(
     variant: ReplayEconomicsVariant,
     direction: ConsultativeDirection,
     sentiment_at: Callable[[CanonicalUnderlyingId, datetime], MarketSentiment],
-    at_utc: datetime,
+    at_utc: datetime, *, signal_at_utc: datetime,
 ) -> tuple[str | None, MarketSentiment | None]:
     if variant is ReplayEconomicsVariant.TECHNICAL_ONLY:
         return None, None
     context = sentiment_at(market, at_utc)
     validate_replay_context(context, market, at_utc)
     calendar, calendar_reason, news, news_reason = evaluate_market_sentiment_guards(
-        direction, context
+        direction, context, signal_at_utc=signal_at_utc,
     )
     if calendar is ConsultativeDirection.WAIT:
         return f"OPEN_{calendar_reason}", context

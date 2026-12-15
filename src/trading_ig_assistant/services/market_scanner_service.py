@@ -51,6 +51,7 @@ class MarketScannerInput:
     strategy_profile: ScannerStrategyProfile | None = None
     resolved_strategy_profiles: tuple[ResolvedScannerStrategyProfile, ...] = ()
     watch_evidence: ScannerWatchEvidence | None = None
+    fee_source: str = "manual_fee_per_unit_per_side"
 
     def __post_init__(self) -> None:
         if self.candle_series.selected_product_epic != self.product.epic:
@@ -141,6 +142,7 @@ class MarketScannerService:
                     market_risk_component=market_risk,
                     product_spread=item.product_spread,
                     fee_per_unit_per_side=item.fee_per_unit_per_side,
+                    fee_source=item.fee_source,
                     execution_price_scale_verified=item.execution_price_scale_verified,
                     component_weights=component_weights,
                     candidate_threshold=candidate_threshold,

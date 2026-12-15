@@ -29,6 +29,10 @@ from trading_ig_assistant.adapters.official_rss_news import (
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_watch import (
+    EUROSTAT_CALENDAR_REFERENCE,
+    EUROSTAT_STANDARD_RELEASE_TIME,
+    EUROSTAT_STANDARD_RELEASES,
+    EUROSTAT_STANDARD_TIME_TAG,
     WatchConsensus,
     WatchItem,
     WatchResult,
@@ -42,7 +46,6 @@ BEA_CALENDAR_URL = "https://www.bea.gov/news/schedule/ics/online-calendar-subscr
 BEA_NEWS_URL = "https://apps.bea.gov/rss/rss.xml"
 CENSUS_INDICATORS_URL = "https://www.census.gov/economic-indicators/indicator.xml"
 EUROSTAT_CALENDAR_URL = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=2"
-EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
 INSEE_CONJONCTURE_URL = "https://www.insee.fr/fr/flux/3"
 _EUROSTAT_PORTLET = "estatsearchportlet_WAR_estatsearchportlet_INSTANCE_OaTpFrwlabNK"
 EUROSTAT_EURO_INDICATORS_URL = (
@@ -883,9 +886,20 @@ def _ics_source(config: _Calendar, fetch: RssFetcher) -> WatchSource:
                 if scheduled is None or not _inside_calendar_window(scheduled, now):
                     continue
             identity = event["UID"]
+            tags = (config.region, "calendar")
             if scheduled_date is not None:
                 # Eurostat regenerates iCalendar UIDs between requests.
                 identity = f"{value}\0{event.get('X-THEME', '')}\0{title.casefold()}"
+                if (
+                    config.source_id == "eurostat-release-calendar"
+                    and title.casefold() in EUROSTAT_STANDARD_RELEASES
+                ):
+                    scheduled = datetime.combine(
+                        scheduled_date, EUROSTAT_STANDARD_RELEASE_TIME,
+                        tzinfo=ZoneInfo("Europe/Luxembourg"),
+                    ).astimezone(UTC)
+                    scheduled_date = None
+                    tags += (EUROSTAT_STANDARD_TIME_TAG,)
             item_id = _stable_id(config.source_id, identity)
             rows[item_id] = WatchItem(
                 item_id=item_id,
@@ -896,7 +910,7 @@ def _ics_source(config: _Calendar, fetch: RssFetcher) -> WatchSource:
                 observed_at_utc=now,
                 scheduled_at_utc=scheduled,
                 scheduled_date=scheduled_date,
-                tags=(config.region, "calendar"),
+                tags=tags,
             )
         return WatchResult(items=_ordered_schedule(rows.values(), now))
 

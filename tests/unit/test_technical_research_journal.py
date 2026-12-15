@@ -3,6 +3,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.analysis import (
     ConsensusStatus,
@@ -40,6 +42,7 @@ from trading_ig_assistant.services.scanner_runtime_batch_service import (
     ScannerRuntimeBatchResult,
 )
 from trading_ig_assistant.services.technical_research_journal import (
+    TechnicalResearchJournalError,
     TechnicalResearchRecorder,
 )
 
@@ -222,6 +225,35 @@ def test_recorder_suppresses_deterministic_duplicates_across_instances(tmp_path)
     assert first.appended_events == 3
     assert second.appended_events == 0
     assert second.skipped_events == 3
+
+
+def test_recorder_retries_failed_initialization_and_reuses_the_initialized_store(
+    tmp_path, monkeypatch,
+) -> None:
+    store = SQLiteStore(tmp_path / "research.sqlite")
+    initialize = store.initialize
+    attempts = 0
+
+    def initialize_after_failure():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temporary storage failure")
+        return initialize()
+
+    monkeypatch.setattr(store, "initialize", initialize_after_failure)
+    recorder = TechnicalResearchRecorder(store)
+    result = _runtime_result()
+    scope = {"environment": IGEnvironment.DEMO, "account_id": "ACCOUNT-1"}
+
+    with pytest.raises(TechnicalResearchJournalError, match="technical_journal.write_failed"):
+        recorder.record(result, **scope)
+
+    assert recorder.record(result, **scope).appended_events == 3
+    assert recorder.record(result, **scope).appended_events == 0
+    preinitialized_recorder = TechnicalResearchRecorder(store, store_initialized=True)
+    assert preinitialized_recorder.record(result, **scope).appended_events == 0
+    assert attempts == 2
 
 
 def test_recorder_serializes_real_strategy_profile_durations(tmp_path) -> None:

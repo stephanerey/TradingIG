@@ -9,7 +9,9 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     IGClosedTrade,
     IGClosedTrades,
 )
+from trading_ig_assistant.app.projections.workspace_scanner_readiness import ScannerReadiness
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
+from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.services.manual_demo_execution import (
     QUOTE_LIFETIME,
     DemoAction,
@@ -23,7 +25,10 @@ from trading_ig_assistant.services.trading_workflow import (
     WorkspaceProposal,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
-from trading_ig_assistant.ui.pages.trading_workspace_presenter import render_workflow
+from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
+    _scanner_reason,
+    render_workflow,
+)
 
 _NOW = datetime(2026, 12, 12, 16, tzinfo=UTC)
 
@@ -89,6 +94,35 @@ def test_ready_proposal_displays_ticket_risk_and_independent_ai():
         page, WorkflowSnapshot((ready,)), language=language, now=_NOW + timedelta(minutes=2),
     )
     assert not page.opportunities[0].ready
+    language.close()
+
+
+def test_opportunity_displays_neutral_news_separately_from_missing_news():
+    page = _WorkspaceViews()
+    language = LanguageManager("fr_FR")
+    neutral = WorkspaceProposal(
+        "neutral", replace(_idea(), state="candidate", news=0, reason="NEWS_NEUTRAL"),
+    )
+    missing = WorkspaceProposal(
+        "missing", replace(_idea(), state="waiting", news=None, reason="NEWS_EVIDENCE_UNKNOWN"),
+    )
+    render_workflow(page, WorkflowSnapshot((neutral, missing)), language=language, now=_NOW)
+    neutral_row, missing_row = page.opportunities
+    assert (neutral_row.news, neutral_row.reason) == ("0", "Actualité neutre")
+    assert (missing_row.news, missing_row.reason) == ("", "Actualité insuffisante")
+    language.close()
+
+
+def test_scanner_status_shows_actual_ranking_and_cost_separately():
+    language = LanguageManager("fr_FR")
+    row = ScannerReadiness(
+        "France 40", "watch", None, 25, 24, side=SignalSide.BUY,
+        ranking_score=Decimal("67.65"), execution_cost_percent=Decimal("46.04"),
+    )
+    status = _scanner_reason(row, language)
+    assert "Signal d’achat détecté" in status
+    assert "Classement 67,65/100" in status
+    assert "Coût estimé 46,04 % du gain brut" in status
     language.close()
 
 

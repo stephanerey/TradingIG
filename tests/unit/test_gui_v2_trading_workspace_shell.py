@@ -13,6 +13,7 @@ from trading_ig_assistant.app.config import (
     ApiProviderConfig,
     AppConfig,
     IGEnvironment,
+    ScannerExecutionCostConfig,
     WorkspaceState,
     load_config,
     save_config,
@@ -20,6 +21,11 @@ from trading_ig_assistant.app.config import (
 from trading_ig_assistant.app.projections.catalogue import build_catalogue_projection
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
 from trading_ig_assistant.app.projections.health import HealthServiceVM
+from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
+from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    DEMO_ASSISTED_NEWS_PROVENANCE,
+    qualify_demo_neutral_news,
+)
 from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
@@ -27,16 +33,18 @@ from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWork
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
-from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.domain.instruments import Account, MarketDetails
+from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot, WatchSourceState
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.domain.products import ProductType, TradableProduct
+from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
+from trading_ig_assistant.services.market_sentiment_service import score_market_sentiment
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
 from trading_ig_assistant.services.trading_workflow import (
     TradingIdea,
@@ -132,6 +140,64 @@ def test_daily_shell_routes_tools_and_keeps_settings_separate(compact_shell):
     assert shell.stack.currentWidget() is page
 
 
+def test_new_demo_cfd_gets_four_followed_contracts_and_loads_the_exact_details(
+    compact_shell, monkeypatch,
+):
+    shell, runtime, _trading = compact_shell
+    page = shell.stack.currentWidget()
+    catalogue = qt_catalogue_controller.CatalogueSearchController(runtime)
+    monkeypatch.setattr(shell, "_catalogue_controller", catalogue)
+    monkeypatch.setattr(shell, "_workspace_persistence", True)
+    monkeypatch.setattr(catalogue, "load_cached_inventory", lambda _environment: None)
+    expected = (
+        "IX.D.CAC.IMF.IP", "CS.D.CFEGOLD.CEF.IP", "IX.D.NASDAQ.IFD.IP", "CC.D.CL.UEF.IP",
+    )
+
+    class FixtureCatalogueAdapter:
+        def __init__(self) -> None:
+            self.requests = []
+
+        def get_markets_details(self, epics):
+            self.requests.append(epics)
+            return tuple(MarketDetails(epic, f"Contrat {epic}", {
+                "instrument": {"epic": epic},
+                "snapshot": {"bid": 100, "offer": 101, "marketStatus": "TRADEABLE"},
+            }) for epic in epics)
+
+    def connect(environment, account_id, account_type):
+        adapter = FixtureCatalogueAdapter()
+        connection = ActiveIGConnection(
+            environment, account_id, [Account(account_id, "Fixture", account_type)], adapter,
+        )
+        runtime.replace_ig_connection_for_legacy_migration(connection)
+        runtime.begin_generation()
+        shell._on_runtime_connection_changed(connection)
+        _wait_for(lambda: catalogue._followed_job is None)
+        return adapter.requests
+
+    requests = connect(IGEnvironment.DEMO, "NEW-CFD", "CFD")
+    assert requests == [(*expected, "IX.D.DAX.IFMM.IP")]
+    assert shell.router._followed_product_epics == expected
+    assert {row.epic for row in runtime.read_catalogue().rows}.issuperset(expected)
+    _wait_for(lambda: page.followed_table.model().rowCount() == 4)
+
+    for epic in expected:
+        shell.router._remove_followed_product(epic)
+    connect(IGEnvironment.DEMO, "NEW-CFD", "CFD")
+    assert shell.router._followed_product_epics == ()
+    loaded = load_config(shell._config_path)
+    assert loaded.followed_product_epics["demo:NEW-CFD"] == ()
+
+    shell._config.set_followed_epics(IGEnvironment.DEMO, "EXISTING-CFD", ("CUSTOM.EPIC",))
+    connect(IGEnvironment.DEMO, "EXISTING-CFD", "CFD")
+    assert shell.router._followed_product_epics == ("CUSTOM.EPIC",)
+
+    other_accounts = (IGEnvironment.DEMO, "PHYSICAL"), (IGEnvironment.LIVE, "CFD")
+    for environment, account_type in other_accounts:
+        connect(environment, "OTHER-SCOPE", account_type)
+        assert shell.router._followed_product_epics == ()
+
+
 def test_scanner_fee_settings_persist_and_reach_the_next_scan(compact_shell, tmp_path, monkeypatch):
     shell, runtime, _trading = compact_shell
     config = shell._config
@@ -211,6 +277,62 @@ def test_scanner_fee_settings_persist_and_reach_the_next_scan(compact_shell, tmp
     assert load_config(tmp_path / "settings.json").scanner_execution_costs == costs
 
 
+@pytest.mark.parametrize(
+    ("environment", "quote_age", "override", "expected_fee", "official_rate"),
+    [
+        (IGEnvironment.DEMO, 2, None, Decimal(0), True),
+        (IGEnvironment.DEMO, 60, None, None, False),
+        (IGEnvironment.DEMO, 2, Decimal("0.15"), Decimal("0.15"), False),
+        (IGEnvironment.LIVE, 2, None, None, False),
+    ],
+)
+def test_standard_pilot_fee_requires_a_fresh_demo_price(
+    compact_shell, monkeypatch, environment, quote_age, override, expected_fee, official_rate,
+):
+    _shell, runtime, _trading = compact_shell
+    now = datetime(2026, 12, 14, 14, tzinfo=UTC)
+    adapter = IGRestAdapter(environment=environment, read_only=True, http_client=_NoTransport())
+    runtime.replace_ig_connection_for_legacy_migration(
+        ActiveIGConnection(environment, "FIXTURE-ACCOUNT", [], adapter),
+    )
+    generation = runtime.generation_id
+    config = AppConfig(scanner_execution_costs=ScannerExecutionCostConfig(
+        cash_or_dfb_fee_per_unit_per_side=override,
+    ))
+    scanner = ScannerSessionController(
+        runtime, IGProductMarketBindingRegistry(config.product_market_bindings), config,
+        reference_epics=(PILOT_EPIC,), now_provider=lambda: now,
+    )
+    other_epic = "IX.D.DAX.IMF.IP"
+    products = tuple(TradableProduct(
+        epic, epic, ProductType.CASH_OR_DFB, currency="EUR", asset_class=AssetClass.INDICES,
+    ) for epic in (PILOT_EPIC, other_epic))
+    assert runtime.publish_catalogue(build_catalogue_projection(
+        generation_id=generation, query=None, generated_at_utc=now, products=products,
+    ))
+    runtime.publish_manual_demo_price(generation, Quote(
+        PILOT_EPIC, bid=8300.0, offer=8302.5,
+        timestamp_ms=int((now - timedelta(seconds=quote_age)).timestamp() * 1000),
+    ), now)
+    original_scan = scanner._scanner.scan
+    observed = []
+
+    def capture_inputs(**kwargs):
+        observed.append(kwargs)
+        return original_scan(**kwargs)
+
+    monkeypatch.setattr(scanner._scanner, "scan", capture_inputs)
+    scanner._run_analysis()
+    (inputs,) = observed
+    assert inputs["fee_per_unit_per_side"] == {PILOT_EPIC: expected_fee, other_epic: override}
+    assert (PILOT_EPIC in inputs["fee_source_by_epic"]) is official_rate
+    if environment is IGEnvironment.DEMO:
+        assert inputs["product_spreads"][PILOT_EPIC] == (
+            Decimal("2.5") if quote_age < 30 else None
+        )
+    assert config.scanner_execution_costs.cash_or_dfb_fee_per_unit_per_side == override
+
+
 def _publish_account(shell, runtime, environment: IGEnvironment, account_id: str) -> None:
     adapter = IGRestAdapter(environment=environment, read_only=True, http_client=_NoTransport())
     connection = ActiveIGConnection(environment, account_id, [], adapter)
@@ -287,6 +409,87 @@ def test_switching_accounts_replaces_opportunities_and_session_mode(compact_shel
     assert trading._scope.preferences.mode is TradingMode.READ_ONLY
     assert not page.followed_table.model().rowCount()
     assert "FIXTURE-LIVE-2" not in page._account_label.text()
+
+
+def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monkeypatch):
+    shell, runtime, trading = compact_shell
+    trading._timer.stop()
+    binding = shell._trading_binding
+    controller = shell._market_watch_controller
+    account_id = "FIXTURE-NEUTRAL"
+    _publish_account(shell, runtime, IGEnvironment.DEMO, account_id)
+    binding.set_followed((PILOT_EPIC,))
+    _wait_for(lambda: controller._worker is None)
+
+    now = datetime.now(UTC)
+    market = CanonicalUnderlyingId.FRANCE_40
+    sources = tuple(WatchSourceState(
+        source_id, name, "official", 180, "available", now, now,
+        observed_items=1, useful_items=1, useful_markets=(market,),
+    ) for source_id, name in (
+        ("insee-conjoncture-rss", "Insee"), ("eurostat-euro-indicators-atom", "Eurostat"),
+    ))
+    sentiment = score_market_sentiment(market, (), as_of_utc=now, calendar_covered=True)
+    watch = MarketWatchSnapshot(True, False, False, (), sources, sentiments=(sentiment,))
+    proof = qualify_demo_neutral_news(watch, now=now)
+    assert proof is not None
+    signal = ScannerSignalVM(
+        "fr40-demo-signal", PILOT_EPIC, "momentum_breakout", "buy", "ready",
+        Decimal(99), Decimal(101), Decimal(96), Decimal(110), None, None,
+        (), (), (), now, now + timedelta(minutes=5),
+    )
+    baseline = runtime.read_scanner()
+    france = next(row for row in baseline.rows if row.reference_epic == PILOT_EPIC)
+    candidate = replace(
+        france, technical_score=Decimal(80), recommendation="candidate", reason_codes=(),
+        evaluated_at_utc=now, strategy_signals=(signal,), selected_signal_id=signal.signal_id,
+        context_provenance=(f"{DEMO_ASSISTED_NEWS_PROVENANCE}{proof.proof}",),
+    )
+    monkeypatch.setattr(runtime, "read_scanner", lambda: replace(
+        baseline, generation_id=runtime.generation_id, rows=(candidate,),
+    ))
+    controller.snapshot_changed.emit(watch)
+
+    workspace = shell.stack.currentWidget()
+    table = workspace.followed_table.model()
+    readiness = workspace.findChild(QtWidgets.QLabel, "workspaceScannerReadiness")
+    neutral = shell.language.text("workspace.news.neutral_short")
+    neutral_reason = shell.language.text("monitor.scanner.context.reason.news_neutral")
+    insufficient = shell.language.text("monitor.scanner.context.reason.news_evidence_unknown")
+    _wait_for(lambda: table.index(0, 3).data() == neutral and neutral_reason in readiness.text())
+    (idea,) = trading._ideas(trading._scope, now)
+    assert idea.state == "candidate" and idea.news == 0
+    assert idea.assisted_news_proof == proof.proof
+
+    valid_candidate = candidate
+    candidate = replace(candidate, context_provenance=(f"{DEMO_ASSISTED_NEWS_PROVENANCE}stale",))
+    controller.snapshot_changed.emit(watch)
+    _wait_for(lambda: insufficient in readiness.text())
+    assert table.index(0, 3).data() == neutral
+    candidate = valid_candidate
+
+    paused = replace(watch, running=False)
+    controller.snapshot_changed.emit(paused)
+    _wait_for(lambda: table.index(0, 3).data() != neutral)
+    (idea,) = trading._ideas(trading._scope, now)
+    assert idea.state == "waiting" and idea.news is None
+
+    preferences = shell._config.trading_preferences
+    disabled = replace(preferences, public_watch=False)
+    shell._save_trading_preferences(disabled)
+    shell.router.trading_preferences_changed.emit(disabled)
+    controller.snapshot_changed.emit(watch)
+    (idea,) = trading._ideas(trading._scope, now)
+    assert idea.state == "waiting" and idea.news is None
+
+    shell._save_trading_preferences(preferences)
+    shell.router.trading_preferences_changed.emit(preferences)
+    _publish_account(shell, runtime, IGEnvironment.LIVE, "FIXTURE-LIVE")
+    binding.set_followed((PILOT_EPIC,))
+    controller.snapshot_changed.emit(watch)
+    (idea,) = trading._ideas(trading._scope, now)
+    assert idea.state == "waiting" and idea.news is None
+    _wait_for(lambda: table.rowCount() == 1 and table.index(0, 3).data() != neutral)
 
 
 def test_off_session_followed_contract_displays_dated_reference_analysis(compact_shell):
