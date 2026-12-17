@@ -81,6 +81,7 @@ class ScannerVM:
     availability: Availability
     generated_at_utc: datetime
     paused: bool = False
+    execution_rows: tuple[ScannerMarketRowVM, ...] = ()
 
     def __post_init__(self) -> None:
         if self.generation_id < 0:

@@ -1207,6 +1207,53 @@ def test_scanner_uses_exact_product_candles_after_reference_chart_denial() -> No
     )
 
 
+def test_followed_cfd_variant_uses_own_prices_when_reference_chart_is_available() -> None:
+    _application()
+    now = datetime.fromtimestamp(1_794_234_540, tz=UTC)
+    runtime = _runtime_with_catalogue()
+    reference_epic = "IX.D.NASDAQ.IFD.IP"
+    epics = ("IX.D.NASDAQ.IEN.IP", "TEST.NASDAQ.CFD")
+    config = AppConfig(product_market_bindings=(
+        IGProductMarketBinding(
+            epics[1], CanonicalUnderlyingId.US_TECH_100, reference_epic, ("test:exact-cfd",),
+        ),
+    ))
+    config.set_followed_epics(IGEnvironment.DEMO, "DEMO-A", epics)
+    runtime.publish_catalogue(build_catalogue_projection(
+        generation_id=runtime.generation_id, query=None, generated_at_utc=now,
+        products=tuple(
+            TradableProduct(epic, epic, ProductType.CASH_OR_DFB, asset_class=AssetClass.INDICES)
+            for epic in epics
+        ),
+    ))
+    controller = ScannerSessionController(
+        runtime, IGProductMarketBindingRegistry(config.product_market_bindings), config,
+        reference_epics=(reference_epic,), now_provider=lambda: now,
+    )
+    errors = []
+    controller.error.connect(errors.append)
+
+    for offset, epic in enumerate(epics, start=1):
+        for index in range(25):
+            price = 1000.0 * offset + index
+            controller.ingest_product_chart_update(ChartCandleUpdate(
+                epic=epic, interval="1MINUTE", timestamp_ms=1_794_233_040_000 + index * 60_000,
+                open=price, high=price + 1, low=price - 1, close=price + 0.5,
+                raw={"BID_OPEN": price, "BID_HIGH": price + 1, "BID_LOW": price - 1,
+                     "BID_CLOSE": price + 0.5},
+            ))
+
+    scanner = runtime.read_scanner()
+    assert errors == []
+    exact_rows = {row.reference_epic: row for row in scanner.execution_rows}
+    assert exact_rows.keys() == set(epics)
+    for epic in epics:
+        assert exact_rows[epic].observed_candles == 24
+        assert {signal.product_epic for signal in exact_rows[epic].strategy_signals} == {epic}
+    reference = next(row for row in scanner.rows if row.reference_epic == reference_epic)
+    assert reference.evaluated_at_utc is None
+
+
 def test_scanner_adds_all_reference_markets_as_analysis_only_bindings() -> None:
     configured = IGProductMarketBindingRegistry(())
     reference_epics = (

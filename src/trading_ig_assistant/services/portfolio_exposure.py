@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -12,6 +12,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     PILOT_EXPIRY,
     DemoPosition,
     DemoWorkingOrder,
+    VerifiedCfdContract,
 )
 from trading_ig_assistant.domain.trading_preferences import (
     AccountTradingPreferences,
@@ -28,6 +29,27 @@ class ExposureCheck:
     reason: str | None
     current_amount: Decimal | None
     current_count: int | None
+
+
+@dataclass(frozen=True)
+class ExposureValuation:
+    contract: VerifiedCfdContract
+    mark: Decimal
+
+    def amount(self, exposure: DemoPosition | DemoWorkingOrder, currency: str) -> Decimal | None:
+        contract = self.contract
+        if (
+            exposure.epic != contract.epic or exposure.expiry != contract.expiry
+            or exposure.instrument_type != contract.instrument_type
+            or exposure.currency != contract.currency or contract.currency != currency
+            or not all(_positive(value) for value in (
+                self.mark, exposure.size, exposure.level, contract.point_value,
+            ))
+            or isinstance(exposure, DemoPosition)
+            and exposure.contract_size != contract.contract_size
+        ):
+            return None
+        return exposure.size * contract.point_value * max(exposure.level, self.mark)
 
 
 def pilot_notional(
@@ -48,6 +70,7 @@ def check_opening_exposure(
     unresolved_count: int,
     new_exposure: Decimal | None,
     mark: Decimal | None = None,
+    valuations: Mapping[str, ExposureValuation] | None = None,
 ) -> ExposureCheck:
     """Count pending openings with open positions and veto unresolved submissions."""
     if positions is None or working_orders is None:
@@ -61,12 +84,16 @@ def check_opening_exposure(
         allowed = current_count < preferences.max_positions
         return ExposureCheck(allowed, None if allowed else "position_cap", None, current_count)
 
-    if currency != PILOT_CURRENCY or not _positive(new_exposure):
+    if not _positive(new_exposure) or (valuations is None and currency != PILOT_CURRENCY):
         return ExposureCheck(False, "exposure_unavailable", None, current_count)
 
     current_amount = Decimal(0)
     for exposure in (*positions, *working_orders):
-        amount = _verified_notional(exposure, mark)
+        if valuations is None:
+            amount = _verified_notional(exposure, mark)
+        else:
+            valuation = valuations.get(exposure.epic)
+            amount = valuation.amount(exposure, currency) if valuation is not None else None
         if amount is None:
             return ExposureCheck(False, "exposure_unavailable", None, current_count)
         current_amount += amount

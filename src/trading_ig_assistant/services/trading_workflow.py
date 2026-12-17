@@ -1,7 +1,8 @@
-"""Journal and broker coordination for the workspace's exact CFD pilot."""
+"""Journal and broker coordination for exact CFDs in the trading workspace."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -9,6 +10,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_CURRENCY,
     PILOT_EPIC,
     DemoPosition,
     DemoWorkingOrder,
@@ -26,6 +28,7 @@ from trading_ig_assistant.persistence.repositories import (
 from trading_ig_assistant.services.manual_demo_execution import (
     DEMO_ASSISTED_SCANNER_ORIGIN,
     SCANNER_WORKSPACE_ORIGIN,
+    DemoAction,
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoTicket,
@@ -76,6 +79,7 @@ class WorkspaceLedger:
     orders: tuple[DemoWorkingOrder, ...]
     closed: IGClosedTrades | None
     proposal_links: tuple[tuple[str, str], ...] = ()
+    scanner_position_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,7 @@ class TradingWorkflow:
         automatic_suspended: bool,
         reconcile: bool,
         submissions: tuple[WorkspaceProposal, ...] = (),
+        execution_for_epic: Callable[[str], ManualDemoExecution] | None = None,
     ) -> WorkflowSnapshot:
         observed = self._journal.latest_account_events(self.account_ref, _OBSERVED, limit=_HISTORY)
         previous = {event.correlation_id: _proposal_from_event(event) for event in observed}
@@ -119,21 +124,38 @@ class TradingWorkflow:
                 if (
                     proposal is None or proposal.idea.signal_id != requested.idea.signal_id
                     or proposal.idea.state != "candidate" or requested.ticket is None
+                    or proposal.idea.epic != requested.idea.epic
+                    or requested.ticket.epic != proposal.idea.epic
+                    or requested.ticket.ticket_id != proposal.reference
+                    or requested.ticket.action is not DemoAction.OPEN
+                    or requested.ticket.scanner_signal_id != proposal.idea.signal_id
+                    or requested.ticket.direction.value != proposal.idea.side.upper()
+                    or requested.ticket.entry_band != (
+                        proposal.idea.entry_low, proposal.idea.entry_high,
+                    )
+                    or requested.ticket.scanner_levels != (proposal.idea.stop, proposal.idea.limit)
                     or proposal.idea.assisted_news_proof != requested.ticket.assisted_news_proof
                 ):
                     status = "proposal_changed"
                     continue
-                status = self._submit(execution, requested)
+                try:
+                    selected = _execution_for(requested.idea.epic, execution, execution_for_epic)
+                except ManualDemoError as exc:
+                    status = exc.code
+                    continue
+                status = self._submit(selected, requested)
                 if execution.reconciliation_required():
                     break
 
         proposals = []
         attempted_automatic = bool(submissions)
         for proposal in active:
+            selected = execution
             proposal = self._read_outcome(proposal, previous.get(proposal.reference))
             if proposal.idea.state == "candidate":
-                proposal = self._prepare(
+                proposal, selected = self._prepare(
                     proposal, execution, preferences, automatic_suspended=automatic_suspended,
+                    execution_for_epic=execution_for_epic,
                 )
             if (
                 proposal.ticket is not None and not attempted_automatic
@@ -142,7 +164,7 @@ class TradingWorkflow:
                 attempted_automatic = True
                 self._save(proposal, previous.get(proposal.reference), now)
                 previous[proposal.reference] = proposal
-                status = self._submit(execution, proposal)
+                status = self._submit(selected, proposal)
                 proposal = self._read_outcome(proposal)
             proposals.append(proposal)
             self._save(proposal, previous.get(proposal.reference), now)
@@ -166,14 +188,13 @@ class TradingWorkflow:
         )
 
     def correlate_closures(self, ledger: WorkspaceLedger) -> WorkspaceLedger:
-        if ledger.closed is None:
-            return ledger
         prefix = "live:" if self.environment is IGEnvironment.LIVE else ""
         outcomes = self._journal.latest_account_events(
             self.account_ref, f"ig_{self.environment.value}_confirmed", limit=_HISTORY,
         )
         proposals: dict[str, set[str]] = {}
         closures: dict[str, set[str]] = {}
+        confirmed_positions: set[tuple[str, str]] = set()
         for result in outcomes:
             position_ref = result.payload.get("position_fingerprint")
             if not isinstance(position_ref, str):
@@ -189,10 +210,18 @@ class TradingWorkflow:
                 if event is not None and event.payload.get("origin") in (
                     SCANNER_WORKSPACE_ORIGIN, DEMO_ASSISTED_SCANNER_ORIGIN,
                 ):
+                    confirmed_positions.add((result.instrument_id or "", position_ref))
                     proposals.setdefault(position_ref, set()).add(result.correlation_id)
                     reference = result.payload.get("confirmation_fingerprint")
                     if isinstance(reference, str):
                         proposals.setdefault(reference, set()).add(result.correlation_id)
+        ledger = replace(ledger, scanner_position_ids=frozenset(
+            position.deal_id for position in ledger.positions if (
+                position.epic, sha256(position.deal_id.encode()).hexdigest()
+            ) in confirmed_positions
+        ))
+        if ledger.closed is None:
+            return ledger
         links = []
         for trade in ledger.closed.rows:
             reference = sha256(trade.reference.encode()).hexdigest()
@@ -267,10 +296,11 @@ class TradingWorkflow:
     def _prepare(
         self, proposal: WorkspaceProposal, execution: ManualDemoExecution,
         preferences: AccountTradingPreferences, *, automatic_suspended: bool,
-    ) -> WorkspaceProposal:
+        execution_for_epic: Callable[[str], ManualDemoExecution] | None,
+    ) -> tuple[WorkspaceProposal, ManualDemoExecution]:
         idea = proposal.idea
         reason = None
-        if idea.epic != PILOT_EPIC:
+        if idea.epic != PILOT_EPIC and execution_for_epic is None:
             reason = "product_unsupported"
         elif idea.assisted_news_proof is not None and self.environment is not IGEnvironment.DEMO:
             reason = "context_changed"
@@ -287,21 +317,22 @@ class TradingWorkflow:
             ):
                 reason = "demo_qualification"
         if reason is not None:
-            return _with_status(proposal, "blocked", reason)
+            return _with_status(proposal, "blocked", reason), execution
         if (
             idea.entry_low is None or idea.entry_high is None
             or idea.stop is None or idea.limit is None
         ):
-            return _with_status(proposal, "blocked", "invalid_input")
+            return _with_status(proposal, "blocked", "invalid_input"), execution
         try:
+            execution = _execution_for(idea.epic, execution, execution_for_epic)
             ticket = execution.prepare_scanner_open(
                 proposal.reference, idea.side.upper(), signal_id=idea.signal_id,
                 entry_band=(idea.entry_low, idea.entry_high), stop_level=idea.stop,
                 target_level=idea.limit, assisted_news_proof=idea.assisted_news_proof,
             )
         except ManualDemoError as exc:
-            return _with_status(proposal, "blocked", exc.code)
-        return replace(proposal, ticket=ticket, idea=replace(idea, state="ready"))
+            return _with_status(proposal, "blocked", exc.code), execution
+        return replace(proposal, ticket=ticket, idea=replace(idea, state="ready")), execution
 
     @staticmethod
     def _submit(execution: ManualDemoExecution, proposal: WorkspaceProposal) -> str:
@@ -339,19 +370,33 @@ class TradingWorkflow:
 
 
 def read_workspace_ledger(
-    broker: IGManualDemoAdapter, *, now: datetime, read_history: bool,
+    broker: IGManualDemoAdapter, *, now: datetime, read_history: bool, currency: str | None = None,
 ) -> WorkspaceLedger:
     positions = broker.positions()
     orders = broker.working_orders()
     closed = None
     if read_history:
         end = now.replace(microsecond=0)
-        closed = broker.closed_trades(starts_at_utc=end - timedelta(days=30), ends_at_utc=end)
+        currency_args = {"currency": currency} if currency and currency != PILOT_CURRENCY else {}
+        closed = broker.closed_trades(
+            starts_at_utc=end - timedelta(days=30), ends_at_utc=end, **currency_args,
+        )
     return WorkspaceLedger(positions, orders, closed)
 
 
 def _with_status(proposal: WorkspaceProposal, state: str, reason: str) -> WorkspaceProposal:
     return replace(proposal, ticket=None, idea=replace(proposal.idea, state=state, reason=reason))
+
+
+def _execution_for(
+    epic: str, pilot: ManualDemoExecution,
+    factory: Callable[[str], ManualDemoExecution] | None,
+) -> ManualDemoExecution:
+    if epic == PILOT_EPIC:
+        return pilot
+    if factory is None:
+        raise ManualDemoError("product_unsupported")
+    return factory(epic)
 
 
 def _decimal_text(value: Decimal | None) -> str | None:

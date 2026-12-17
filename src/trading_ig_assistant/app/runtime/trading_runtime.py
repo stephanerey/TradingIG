@@ -112,6 +112,9 @@ class TradingRuntime:
         self._catalogue = self._empty_catalogue()
         self._manual_demo_quote: DemoQuote | None = None
         self._manual_live_quote: tuple[ActiveIGConnection, str, DemoQuote] | None = None
+        self._scanner_cfd_quotes: dict[
+            str, tuple[ActiveIGConnection, str, str | None, DemoQuote]
+        ] = {}
         self._dashboard = self._empty_dashboard()
         self._health: tuple[HealthServiceVM, ...] = ()
         self._macro = self._empty_macro()
@@ -168,6 +171,7 @@ class TradingRuntime:
             self._catalogue = self._empty_catalogue()
             self._manual_demo_quote = None
             self._manual_live_quote = None
+            self._scanner_cfd_quotes.clear()
             self._dashboard = self._empty_dashboard()
             self._health = ()
             self._macro = self._empty_macro()
@@ -271,6 +275,24 @@ class TradingRuntime:
         with self._lock:
             return self._scanner
 
+    def read_scanner_cfd_quote(
+        self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,
+    ) -> DemoQuote | None:
+        connection = self.active_ig_connection
+        with self._lock:
+            evidence = self._scanner_cfd_quotes.get(epic)
+            if (
+                generation_id != self._generation_id or connection is not expected
+                or self._account_header.ig_stream_status != "live" or evidence is None
+            ):
+                return None
+            owner, account_id, quote_currency, quote = evidence
+            if owner is expected and expected.current_account_id == account_id and (
+                quote_currency in (None, "", currency)
+            ):
+                return quote
+            return None
+
     def publish_account_header(self, snapshot: AccountHeaderVM) -> bool:
         with self._lock:
             if snapshot.generation_id != self._generation_id:
@@ -356,9 +378,13 @@ class TradingRuntime:
         generation_id: int,
         quote: Quote,
         received_at_utc: datetime,
+        expected: ActiveIGConnection | None = None,
     ) -> bool:
         with self._lock:
-            if generation_id != self._generation_id:
+            connection = self.active_ig_connection
+            if generation_id != self._generation_id or (
+                expected is not None and connection is not expected
+            ):
                 return False
             snapshot = merge_live_quote(
                 self._catalogue,
@@ -367,6 +393,20 @@ class TradingRuntime:
             )
             if snapshot is None:
                 return False
+            if connection is not None and connection.current_account_id:
+                evidence = _manual_price_evidence(quote, received_at_utc, currency=None)
+                previous = self._scanner_cfd_quotes.get(quote.epic)
+                if evidence is not None and (
+                    previous is None or previous[1] != connection.current_account_id
+                    or evidence.observed_at_utc >= previous[3].observed_at_utc
+                ):
+                    raw_currency = quote.raw.get("CURRENCY0")
+                    self._scanner_cfd_quotes[quote.epic] = (
+                        connection, connection.current_account_id,
+                        raw_currency if isinstance(raw_currency, str) else None, evidence,
+                    )
+                elif evidence is None and (quote.snapshot or quote.delayed is True):
+                    self._scanner_cfd_quotes.pop(quote.epic, None)
             self._catalogue = snapshot
             scanner = build_scanner_projection(
                 generation_id=generation_id,
@@ -432,6 +472,7 @@ class TradingRuntime:
         result: ScannerRuntimeBatchResult,
         binding_registry: IGProductMarketBindingRegistry,
         generated_at_utc: datetime,
+        update_market_rows: bool = True,
     ) -> bool:
         with self._lock:
             if generation_id != self._generation_id:
@@ -441,6 +482,8 @@ class TradingRuntime:
                 result=result,
                 binding_registry=binding_registry,
                 generated_at_utc=generated_at_utc,
+                catalogue=self._catalogue,
+                update_market_rows=update_market_rows,
             )
             self._scanner = scanner
         self._notify("scanner", scanner)
@@ -519,6 +562,8 @@ class TradingRuntime:
         with self._lock:
             if generation_id != self._generation_id:
                 return False
+            for epic in epics:
+                self._scanner_cfd_quotes.pop(epic, None)
             snapshot = mark_stream_rows_stale(
                 self._catalogue,
                 epics=epics,
@@ -552,6 +597,7 @@ class TradingRuntime:
             if status != "live":
                 self._manual_demo_quote = None
                 self._manual_live_quote = None
+                self._scanner_cfd_quotes.clear()
             header = replace(
                 self._account_header,
                 ig_stream_status=status,
@@ -671,7 +717,9 @@ def _merge_health(
     return (*merged, *update_by_id.values())
 
 
-def _manual_price_evidence(quote: Quote, received_at_utc: datetime) -> DemoQuote | None:
+def _manual_price_evidence(
+    quote: Quote, received_at_utc: datetime, *, currency: str | None = PILOT_CURRENCY,
+) -> DemoQuote | None:
     # Exact PRICE ticks can omit DELAY. The execution preflight separately checks
     # the zero-delay market snapshot and the age of the server timestamp.
     delay_is_acceptable = all(
@@ -680,7 +728,7 @@ def _manual_price_evidence(quote: Quote, received_at_utc: datetime) -> DemoQuote
     )
     if (
         not quote.snapshot and delay_is_acceptable
-        and quote.raw.get("CURRENCY0") in (None, "", PILOT_CURRENCY)
+        and (currency is None or quote.raw.get("CURRENCY0") in (None, "", currency))
         and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
         and quote.bid is not None and quote.offer is not None
         and (observed_at := _timestamp_from_epoch_ms(quote.timestamp_ms)) is not None

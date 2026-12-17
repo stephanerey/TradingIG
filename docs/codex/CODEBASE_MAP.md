@@ -21,11 +21,20 @@ docs/prd/                              # PRD produit et addendum GUI V2
 ```
 
 ## Modules critiques
+- `app/qt_market_plans_controller.py`, `services/market_plan_service.py` et
+  `ui/pages/market_plans_panel.py` : plans consultatifs multi-horizons,
+  transitions sur cotation de référence et comparaison des contrats.
+  `services/market_plan_journal.py` conserve les observations avant toute
+  qualification de ticket. `adapters/openai_market_plans.py` fournit la
+  recherche sourcée et les scénarios structurés hors du circuit d’ordres.
 - `ui/pages/trading_workspace.py`, `ui/shell/trading_workspace_binding.py` :
   Tableau de bord opérationnel, carnet et présentation de la preuve par compte.
 - `app/qt_trading_workspace_controller.py`, `services/trading_workflow.py` :
-  propositions du Scanner journalisées, automate de décision et présentation
-  du résultat IG sous réservation du compte.
+  propositions du Scanner journalisées, décision par EPIC et compte,
+  et présentation du résultat IG sous réservation du compte.
+- `services/openai_activity.py`, `ui/pages/diagnostics_page.py` :
+  suivi des requêtes réellement tentées et des réponses OpenAI pendant
+  la session, journal des métadonnées.
 - `domain/trading_preferences.py`, `services/portfolio_exposure.py` :
   autorisation par compte, plafond du nombre d’engagements ou du notionnel.
   `app/config.py` relit aussi le choix historique de démarrage de veille.

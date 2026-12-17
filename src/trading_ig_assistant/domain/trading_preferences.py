@@ -13,6 +13,7 @@ from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 _STRATEGIES = frozenset(strategy.value for strategy in TECHNICAL_STRATEGY_IDS)
 _ACCOUNT_KEY = re.compile(r"(?:demo|live):ig-account:[0-9a-f]{16}")
 _MONEY = re.compile(r"[0-9]+(?:[.,][0-9]{1,2})?")
+_MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
 _SPIN_BOX_LIMIT = 2_147_483_647
 
 
@@ -96,11 +97,21 @@ class TradingPreferences:
     tavily_enabled: bool = False
     x_enabled: bool = False
     ai_daily_limit: int = 0
+    market_plans_enabled: bool = True
+    market_plans_automatic: bool = False
+    market_plans_model: str = "gpt-6.3-astra"
 
     def __post_init__(self) -> None:
         if type(self.ai_daily_limit) is not int or not 0 <= self.ai_daily_limit <= _SPIN_BOX_LIMIT:
             raise ValueError("OpenAI daily limit must be a nonnegative integer")
-        for enabled in (self.public_watch, self.tavily_enabled, self.x_enabled):
+        if not isinstance(self.market_plans_model, str) or not _MODEL.fullmatch(
+            self.market_plans_model
+        ):
+            raise ValueError("market plans require an OpenAI model name")
+        for enabled in (
+            self.public_watch, self.tavily_enabled, self.x_enabled,
+            self.market_plans_enabled, self.market_plans_automatic,
+        ):
             if type(enabled) is not bool:
                 raise ValueError("source permissions must be boolean")
         for key, value in self.accounts:
@@ -132,6 +143,9 @@ class TradingPreferences:
             "tavily_enabled": self.tavily_enabled,
             "x_enabled": self.x_enabled,
             "ai_daily_limit": self.ai_daily_limit,
+            "market_plans_enabled": self.market_plans_enabled,
+            "market_plans_automatic": self.market_plans_automatic,
+            "market_plans_model": self.market_plans_model,
         }
 
     @classmethod
@@ -140,6 +154,7 @@ class TradingPreferences:
             return cls()
         accounts = data.get("accounts")
         daily_limit = data.get("ai_daily_limit")
+        model = data.get("market_plans_model")
         return cls(
             accounts=tuple(
                 sorted(
@@ -151,6 +166,12 @@ class TradingPreferences:
             public_watch=data.get("public_watch") is not False,
             tavily_enabled=data.get("tavily_enabled") is True,
             x_enabled=data.get("x_enabled") is True,
+            market_plans_enabled=data.get("market_plans_enabled") is not False,
+            market_plans_automatic=data.get("market_plans_automatic") is True,
+            market_plans_model=(
+                model if isinstance(model, str) and _MODEL.fullmatch(model)
+                else cls.market_plans_model
+            ),
             ai_daily_limit=(
                 daily_limit
                 if type(daily_limit) is int and 0 <= daily_limit <= _SPIN_BOX_LIMIT

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -91,6 +92,12 @@ def build_scanner_projection(
         availability=_availability(rows),
         generated_at_utc=generated_at_utc,
         paused=scoped_previous.paused if scoped_previous else False,
+        execution_rows=tuple(
+            _row(CanonicalUnderlyingId(row.underlying_id), row.reference_epic, product,
+                 generated_at_utc, row, name=row.name)
+            for row in (scoped_previous.execution_rows if scoped_previous else ())
+            if (product := products.get(row.reference_epic)) is not None
+        ),
     )
 
 
@@ -185,6 +192,8 @@ def _row(
     product: ProductRowVM | None,
     generated_at_utc: datetime,
     previous: ScannerMarketRowVM | None,
+    *,
+    name: str | None = None,
 ) -> ScannerMarketRowVM:
     exact_scope = f"ig-stream:{reference_epic}"
     retained_stream_quote = (
@@ -213,7 +222,7 @@ def _row(
     return ScannerMarketRowVM(
         underlying_id=underlying_id.value,
         reference_epic=reference_epic,
-        name=_MARKET_NAMES[underlying_id],
+        name=name or _MARKET_NAMES[underlying_id],
         asset_class=_ASSET_CLASSES[underlying_id],
         bid=priced.bid if priced is not None else None,
         offer=priced.offer if priced is not None else None,
@@ -309,91 +318,90 @@ def merge_scanner_analysis(
     result: ScannerRuntimeBatchResult,
     binding_registry: IGProductMarketBindingRegistry,
     generated_at_utc: datetime,
+    catalogue: CatalogueVM | None = None,
+    update_market_rows: bool = True,
 ) -> ScannerVM:
-    candidates: dict[str, list[tuple[ScannerResult, StrategySignal]]] = {}
-    indicators_by_underlying: dict[str, list[IndicatorValue | IndicatorSetValue]] = {}
+    market_choices: dict[str, list[tuple[ScannerResult, StrategySignal]]] = {}
+    market_indicators: dict[str, list[IndicatorValue | IndicatorSetValue]] = {}
+    products = {row.epic: row for row in catalogue.rows} if catalogue else {}
+    execution = {row.reference_epic: row for row in snapshot.execution_rows}
     for item in result.batch.items:
+        epic = item.product.epic
         try:
-            binding = binding_registry.resolve(item.product.epic)
+            binding = binding_registry.resolve(epic)
         except Exception:
             continue
-        indicators_by_underlying.setdefault(binding.canonical_underlying_id.value, []).extend(
-            item.preview.indicators
-        )
+        market_id = binding.canonical_underlying_id
+        market_indicators.setdefault(market_id.value, []).extend(item.preview.indicators)
         signals = {signal.signal_id: signal for signal in item.preview.signals}
-        for scored in item.results:
-            signal = signals.get(scored.signal_id)
-            if signal is not None:
-                candidates.setdefault(binding.canonical_underlying_id.value, []).append(
-                    (scored, signal)
-                )
-
-    rows = []
-    for row in snapshot.rows:
-        choices = candidates.get(row.underlying_id, [])
+        choices = [
+            (scored, signal) for scored in item.results
+            if (signal := signals.get(scored.signal_id)) is not None
+        ]
         if not choices:
-            rows.append(row)
             continue
-        scored, selected_signal = min(
-            choices, key=lambda choice: _analysis_sort_key(choice, result.batch.evaluated_at_utc),
-        )
-        components = {component.name: component for component in scored.components}
-        technical = components.get(ScoreComponentName.TECHNICAL)
-        context = components.get(ScoreComponentName.CONTEXT)
-        try:
-            context_projection = result.context_for(
-                selected_signal.instrument_id, selected_signal.signal_id,
+        market_choices.setdefault(market_id.value, []).extend(choices)
+        if binding.reference_epic == epic and (product := products.get(epic)) is not None:
+            row = _row(
+                market_id, epic, product, generated_at_utc, execution.get(epic), name=product.name,
             )
-        except KeyError:
-            context_projection = None
-        rows.append(
-            replace(
+            row = replace(
                 row,
-                technical_score=technical.score if technical is not None else None,
-                ranking_score=scored.ranking_score,
-                context_score=context.score if context is not None else None,
-                context_level=(
-                    context_projection.level.value
-                    if context_projection is not None
-                    else None
+                observed_candles=item.preview.used_closed_candles,
+                required_candles=max(
+                    (required_closed_candles(profile.profile)
+                     for profile in item.resolved_strategy_profiles),
+                    default=row.required_candles,
                 ),
-                context_components=(
-                    context_projection.components
-                    if context_projection is not None
-                    else ()
-                ),
-                context_reason_codes=(
-                    context_projection.reason_codes
-                    if context_projection is not None
-                    else ()
-                ),
-                context_provenance=(
-                    context_projection.provenance
-                    if context_projection is not None
-                    else ()
-                ),
-                context_safety_veto=(
-                    context_projection.safety_veto
-                    if context_projection is not None
-                    else False
-                ),
-                signal_direction=_consensus_signal_direction(choices),
-                recommendation=scored.recommendation.value,
-                reason_codes=scored.reason_codes or ("NO_SCANNER_REASON",),
-                evaluated_at_utc=result.batch.evaluated_at_utc,
-                strategy_signals=_signal_rows(choices),
-                indicators=_indicator_rows(
-                    indicators_by_underlying.get(row.underlying_id, [])
-                ),
-                selected_signal_id=selected_signal.signal_id,
             )
-        )
-    updated = tuple(rows)
+            execution[epic] = _analyzed_row(row, choices, item.preview.indicators, result)
+
+    rows = tuple(
+        _analyzed_row(row, choices, market_indicators.get(row.underlying_id, []), result)
+        if (choices := market_choices.get(row.underlying_id)) else row
+        for row in snapshot.rows
+    ) if update_market_rows else snapshot.rows
     return replace(
         snapshot,
-        rows=updated,
-        availability=_availability(updated),
+        rows=rows,
+        availability=_availability(rows),
         generated_at_utc=generated_at_utc,
+        execution_rows=tuple(execution.values()),
+    )
+
+
+def _analyzed_row(
+    row: ScannerMarketRowVM,
+    choices: list[tuple[ScannerResult, StrategySignal]],
+    indicators: Sequence[IndicatorValue | IndicatorSetValue],
+    result: ScannerRuntimeBatchResult,
+) -> ScannerMarketRowVM:
+    evaluated_at = result.batch.evaluated_at_utc
+    scored, selected = min(choices, key=lambda choice: _analysis_sort_key(choice, evaluated_at))
+    components = {component.name: component for component in scored.components}
+    technical = components.get(ScoreComponentName.TECHNICAL)
+    context = components.get(ScoreComponentName.CONTEXT)
+    try:
+        projection = result.context_for(selected.instrument_id, selected.signal_id)
+    except KeyError:
+        projection = None
+    return replace(
+        row,
+        technical_score=technical.score if technical is not None else None,
+        ranking_score=scored.ranking_score,
+        context_score=context.score if context is not None else None,
+        context_level=projection.level.value if projection is not None else None,
+        context_components=projection.components if projection is not None else (),
+        context_reason_codes=projection.reason_codes if projection is not None else (),
+        context_provenance=projection.provenance if projection is not None else (),
+        context_safety_veto=projection.safety_veto if projection is not None else False,
+        signal_direction=_consensus_signal_direction(choices),
+        recommendation=scored.recommendation.value,
+        reason_codes=scored.reason_codes or ("NO_SCANNER_REASON",),
+        evaluated_at_utc=evaluated_at,
+        strategy_signals=_signal_rows(choices),
+        indicators=_indicator_rows(list(indicators)),
+        selected_signal_id=selected.signal_id,
     )
 
 

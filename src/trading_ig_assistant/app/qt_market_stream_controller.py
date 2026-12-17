@@ -418,6 +418,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
             generation_id=generation_id,
             quote=value,
             received_at_utc=now,
+            expected=self._stream_connection,
         )
         if not published and (not pilot or generation_id != self._runtime.generation_id):
             self.stop()

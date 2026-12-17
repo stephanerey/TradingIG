@@ -378,7 +378,7 @@ def test_gui_supervision_replays_confirmed_simulation_refusal_and_close_from_sql
         assert risk == ProposalRiskAudit(
             currency="EUR",
             budget=Decimal("10"),
-            estimated_loss=Decimal("3.75"),
+            estimated_loss=Decimal("2.50"),
             exposure=RiskExposureFacts(2, 2, 0, 1),
         )
         refused_row = next(

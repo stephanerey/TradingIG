@@ -123,6 +123,38 @@ def test_scanner_status_shows_actual_ranking_and_cost_separately():
     assert "Signal d’achat détecté" in status
     assert "Classement 67,65/100" in status
     assert "Coût estimé 46,04 % du gain brut" in status
+    assert "Historique prêt (25/24 bougies M1 clôturées)" in status
+    language.close()
+
+
+def test_scanner_status_keeps_blockers_after_the_candle_threshold_is_met():
+    language = LanguageManager("fr_FR")
+    row = ScannerReadiness(
+        "France 40", "restricted", None, 127, 24, side=SignalSide.BUY,
+        blockers=("missing_context",),
+    )
+    status = _scanner_reason(row, language)
+    assert "Historique prêt (127/24 bougies M1 clôturées)" in status
+    assert "Contexte du marché indisponible" in status
+    interrupted = _scanner_reason(replace(row, state="data_discontinuous"), language)
+    assert "Bougies manquantes dans la série" in interrupted
+    assert "Historique prêt" not in interrupted
+    language.close()
+
+
+def test_scanner_warmup_shows_exact_deficit_and_omits_an_unknown_threshold():
+    language = LanguageManager("fr_FR")
+    row = ScannerReadiness("US Tech 100", "warming_up", None, 9, 24)
+    status = _scanner_reason(row, language)
+    assert "Préchauffage" in status
+    assert "9/24 bougies M1 clôturées" in status
+    assert "Encore 15 à recevoir" in status
+    assert "Historique prêt" not in status
+    absent = _scanner_reason(replace(row, required_candles=0, observed_candles=0), language)
+    assert "0/0" not in absent
+    quote_missing = _scanner_reason(replace(row, state="await_quote"), language)
+    assert "En attente d’une cotation de référence" in quote_missing
+    assert "Encore 15 à recevoir" in quote_missing
     language.close()
 
 

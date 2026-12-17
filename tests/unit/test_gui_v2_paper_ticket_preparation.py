@@ -513,7 +513,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
             estimated_loss=ready_decision.estimated_loss_reference,
             exposure=ready_decision.exposure,
         )
-        assert ready_risk.estimated_loss == Decimal("3.225")
+        assert ready_risk.estimated_loss == Decimal("2.475")
         assert ready_risk.budget == Decimal("10")
         requested_at = now()
 
@@ -573,7 +573,7 @@ def test_scanner_ticket_waits_for_fed_then_rechecks_before_manual_opening(monkey
         assert before_submission < detail.index("Cycle de la proposition")
         assert detail.index(audit.initial_signal_id) < detail.index(audit.final_signal_id)
         assert "En attente" in detail and "Prêt à confirmer" in detail
-        assert "3,22 EUR" in detail and "10,00 EUR" in detail
+        assert "2,48 EUR" in detail and "10,00 EUR" in detail
     finally:
         window.close()
         deadline = monotonic() + 5

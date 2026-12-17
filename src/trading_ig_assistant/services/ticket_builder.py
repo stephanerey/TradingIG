@@ -47,13 +47,15 @@ class TicketBuilder:
 
         spread_cost = (quote.ask - quote.bid) * quantity
         fee_estimate = assumptions.fee_per_unit_per_side * quantity * Decimal("2")
-        slippage_estimate = assumptions.slippage_points_per_side * quantity * Decimal("2")
-        estimated_loss = abs(entry - stop) * quantity + fee_estimate + slippage_estimate
+        exit_slippage = assumptions.slippage_points_per_side * quantity
+        slippage_estimate = exit_slippage * Decimal("2")
+        # The executable entry already includes the spread and opening slippage.
+        estimated_loss = abs(entry - stop) * quantity + fee_estimate + exit_slippage
         estimated_gain = None
         reward_risk_ratio = None
         if target is not None:
             estimated_gain = max(
-                abs(target - entry) * quantity - fee_estimate - slippage_estimate,
+                abs(target - entry) * quantity - fee_estimate - exit_slippage,
                 Decimal("0"),
             )
             if estimated_loss > 0:
@@ -90,16 +92,18 @@ class TicketBuilder:
 
     @staticmethod
     def risk_request(ticket: TicketDraft, *, maximum_ko_loss: Decimal | None) -> RiskRequest:
-        costs = ticket.spread_cost + ticket.fee_estimate
+        account = ticket.intent.account
+        if account.broker_id != "paper" or account.environment != "paper":
+            raise TicketValidationError("R06 ticket builder accepts only paper accounts")
         stop_loss = abs(ticket.entry_price - ticket.intent.requested_stop) * ticket.intent.quantity
         return RiskRequest(
             intent_id=ticket.intent.intent_id,
-            account=ticket.intent.account,
+            account=account,
             underlying_id=ticket.intent.underlying_id,
             action=RiskAction.OPEN,
             estimated_stop_loss=stop_loss,
-            anticipated_costs=costs,
-            scenario_slippage=ticket.slippage_estimate,
+            anticipated_costs=ticket.fee_estimate,
+            scenario_slippage=ticket.slippage_estimate / Decimal("2"),
             maximum_ko_loss=maximum_ko_loss,
             price_fresh=True,
             market_open=True,

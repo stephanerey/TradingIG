@@ -107,7 +107,7 @@ def build_demo_barrier_observation(
         status=_clean_text(snapshot.get("marketStatus")),
         knockout=knockout,
         currency=_contract_currency(instrument),
-        value_per_point=_point_value(instrument, snapshot),
+        value_per_point=ig_contract_point_value(instrument, snapshot),
         # A family-level quote without a fixed KO does not identify a Barrière premium.
         offer=_positive(snapshot.get("offer")) if knockout is not None else None,
         received_at_utc=received_at,
@@ -144,7 +144,8 @@ def merge_demo_barrier_quote(
     )
 
 
-def _point_value(instrument: dict, snapshot: dict) -> Decimal | None:
+def ig_contract_point_value(instrument: dict, snapshot: dict) -> Decimal | None:
+    """Interpret a broker-reported pip value only on one-point contract scales."""
     one_pip = _clean_text(instrument.get("onePipMeans"))
     if (
         instrument.get("unit") != "CONTRACTS"

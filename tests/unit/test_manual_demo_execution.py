@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -22,6 +23,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoProtocolError,
     DemoWorkingOrder,
     IGManualDemoAdapter,
+    VerifiedCfdContract,
 )
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
@@ -42,6 +44,10 @@ from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoNotSentError,
     ManualDemoTicket,
     preview_pilot_cfd_amount,
+)
+from trading_ig_assistant.services.portfolio_exposure import (
+    ExposureValuation,
+    check_opening_exposure,
 )
 
 EPIC = "IX.D.CAC.IMF.IP"
@@ -448,6 +454,144 @@ def _scanner_ticket(
         entry_band=(Decimal("7998"), Decimal("8005")),
         stop_level=Decimal("7995"), target_level=Decimal("8011"),
     )
+
+
+_GENERIC_CONTRACT = VerifiedCfdContract(
+    "IX.D.TEST.CFD.IP", "-", "INDICES", "EUR", Decimal("0.25"), Decimal(2), Decimal(2),
+)
+
+
+class ScopedFakeBroker(FakeDemoBroker):
+    cfd_contract: VerifiedCfdContract | None = None
+
+    def for_scanner_cfd(self, epic: str, *, currency: str) -> ScopedFakeBroker:
+        assert (epic, currency) == (_GENERIC_CONTRACT.epic, _GENERIC_CONTRACT.currency)
+        scoped = copy(self)
+        scoped.cfd_contract = _GENERIC_CONTRACT
+        scoped.instrument = replace(
+            self.instrument, epic=epic, min_size=_GENERIC_CONTRACT.minimum_size,
+            contract_size=_GENERIC_CONTRACT.contract_size, value_of_one_pip="2",
+        )
+        return scoped
+
+    def market(self, epic: str) -> DemoMarket:
+        assert self.cfd_contract is not None and epic == self.cfd_contract.epic
+        return self.instrument
+
+    def open_position(
+        self, *, epic: str, expiry: str, currency: str, direction: OrderDirection,
+        size: Decimal, stop_distance: Decimal, deal_reference: str,
+        before_send: Callable[[], None] | None = None, limit_distance: Decimal | None = None,
+    ) -> str:
+        contract = self.cfd_contract
+        assert contract is not None and (epic, expiry, currency, size) == (
+            contract.epic, contract.expiry, contract.currency, contract.minimum_size,
+        )
+        self._run_before_send(before_send)
+        self._record_write("open", epic, size)
+        assert direction is OrderDirection.BUY and limit_distance is not None
+        position = DemoPosition(
+            "GENERIC-POSITION", deal_reference, epic, direction, size, currency, OFFER,
+            OFFER - stop_distance, OFFER + limit_distance, False, False,
+            self.instrument.instrument_type, contract.contract_size, "TRADEABLE", expiry,
+        )
+        self.open_positions[position.deal_id] = position
+        self._accept(deal_reference, position, "OPEN", "OPENED", direction)
+        return deal_reference
+
+
+@pytest.mark.parametrize("environment", (IGEnvironment.DEMO, IGEnvironment.LIVE))
+def test_scanner_cfd_attestation_survives_restart_and_stop_close(
+    setup_execution: ExecutionHarness, environment: IGEnvironment,
+) -> None:
+    state = setup_execution
+    broker = ScopedFakeBroker(state.journal.list_events)
+    broker.environment = environment
+    broker.confirmation_available = False
+
+    def execution() -> ManualDemoExecution:
+        return ManualDemoExecution(
+            cast(IGManualDemoAdapter, broker), ACCOUNT,
+            JournalEventRepository(SQLiteStore(state.database)), state.clock.quote,
+            now=lambda: state.clock.now, sleep=lambda _delay: None, environment=environment,
+            live_opening_armed=lambda: True, scanner_authorized=lambda _ticket: True,
+            portfolio_preferences=AccountTradingPreferences(
+                mode=TradingMode.MANUAL, max_positions=3,
+            ),
+        )
+
+    base = execution()
+    child = base.for_scanner_cfd(
+        _GENERIC_CONTRACT.epic, currency="EUR", quote=state.clock.quote,
+        fee_per_side=Decimal("0.1"),
+    )
+    reference = ("TIGD" if environment is IGEnvironment.DEMO else "TIGL") + "a" * 24
+    ticket = _scanner_ticket(child, reference)
+    assert ticket.cfd_contract == _GENERIC_CONTRACT
+    assert ticket.size == Decimal("0.25") and ticket.estimated_loss == Decimal("4.05")
+    assert ticket.estimated_target_gain == Decimal("5")
+    with pytest.raises(ManualDemoNotSentError, match="context_changed"):
+        base.submit(ticket, openings_blocked=False)
+    with pytest.raises(ManualDemoError, match="invalid_input"):
+        child.prepare_open(_GENERIC_CONTRACT.epic, "BUY", "0.25", "6")
+    with pytest.raises(ManualDemoError, match="account"):
+        base.for_scanner_cfd(_GENERIC_CONTRACT.epic, currency="USD", quote=state.clock.quote)
+    with pytest.raises(ManualDemoError, match="uncertain"):
+        child.submit(ticket, openings_blocked=False)
+    broker.confirmation_available = True
+    confirmation = broker.confirmations[reference]
+    broker.confirmations[reference] = replace(confirmation, epic=EPIC)
+    assert not execution().reconcile()
+    broker.confirmations[reference] = confirmation
+    restarted = execution()
+    assert restarted.reconcile()
+    (position,) = restarted.positions()
+    child = restarted.for_scanner_cfd(
+        _GENERIC_CONTRACT.epic, currency="EUR", quote=state.clock.quote,
+    )
+    with pytest.raises(ManualDemoError, match="costs_unavailable"):
+        _scanner_ticket(child, reference)
+    zero_fee = restarted.for_scanner_cfd(
+        _GENERIC_CONTRACT.epic, currency="EUR", quote=state.clock.quote, fee_per_side=Decimal(0),
+    )
+    assert _scanner_ticket(zero_fee, reference).estimated_loss == Decimal(4)
+    with pytest.raises(ManualDemoNotSentError, match="pending"):
+        child.submit(ticket, openings_blocked=False)
+    updated = child.submit(child.prepare_stop(position.deal_id, "7996"), openings_blocked=False)
+    assert updated[0].stop_level == Decimal("7996")
+    assert child.submit(child.prepare_close(position.deal_id), openings_blocked=False) == ()
+    assert [item[0] for item in broker.writes] == ["open", "stop", "close"]
+    assert {event.instrument_id for event in state.journal.list_events()} == {
+        _GENERIC_CONTRACT.epic,
+    }
+
+
+def test_portfolio_amount_values_mixed_epics_in_their_exact_scope() -> None:
+    first = DemoPosition(
+        "FIRST", "FIRST-REF", EPIC, OrderDirection.BUY, SIZE, "EUR", OFFER,
+        None, None, False, False, "INDICES", Decimal(1), "TRADEABLE",
+    )
+    second = replace(
+        first, deal_id="SECOND", epic=_GENERIC_CONTRACT.epic, size=_GENERIC_CONTRACT.minimum_size,
+        contract_size=_GENERIC_CONTRACT.contract_size, level=Decimal("7900"),
+    )
+    pilot = VerifiedCfdContract(EPIC, "-", "INDICES", "EUR", SIZE, Decimal(1), Decimal(1))
+    generic_valuation = ExposureValuation(_GENERIC_CONTRACT, Decimal("8002"))
+    settings = AccountTradingPreferences(
+        mode=TradingMode.MANUAL, limit_kind=ExposureLimitKind.AMOUNT, max_amount=Decimal("9000"),
+    )
+    quotes = {EPIC: ExposureValuation(pilot, OFFER), _GENERIC_CONTRACT.epic: generic_valuation}
+    outside = check_opening_exposure(
+        settings, currency="EUR", positions=(first, second), working_orders=(),
+        unresolved_count=0, new_exposure=Decimal("1000"), valuations=quotes,
+    )
+    assert outside.reason == "amount_cap" and outside.current_amount == Decimal("8001.50")
+    quotes.pop(EPIC)
+    unavailable = check_opening_exposure(
+        settings, currency="EUR", positions=(first, second), working_orders=(),
+        unresolved_count=0, new_exposure=Decimal("1000"), valuations=quotes,
+    )
+    assert unavailable.reason == "exposure_unavailable" and unavailable.current_amount is None
 
 
 def _seed_managed_position(state: ExecutionHarness) -> None:

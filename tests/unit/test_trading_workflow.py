@@ -67,7 +67,8 @@ class FixtureExecution:
             OrderDirection(direction), Decimal("0.5"), self.now,
             stop_distance=abs(quote - stop_level), limit_distance=abs(target_level - quote),
             quote_price=quote, environment=self._environment, entry_band=entry_band,
-            scanner_signal_id=signal_id, assisted_news_proof=assisted_news_proof,
+            scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
+            assisted_news_proof=assisted_news_proof,
         )
         self.prepared.append(ticket)
         return ticket

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from time import monotonic
 
 from PyQt5 import QtCore
@@ -42,6 +44,8 @@ from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
 )
 from trading_ig_assistant.services.manual_demo_execution import (
+    DemoAction,
+    DemoQuote,
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoTicket,
@@ -58,6 +62,7 @@ from trading_ig_assistant.services.trading_workflow import (
 @dataclass(frozen=True)
 class WorkspaceScope:
     connection: ActiveIGConnection
+    account_id: str
     generation: int
     preferences: AccountTradingPreferences
 
@@ -95,12 +100,15 @@ class TradingWorkspaceController(QtCore.QObject):
         self, runtime: TradingRuntime, journal: JournalEventRepository, *,
         candle_repository: MarketCandleRepository | None = None,
         profile_catalog: ScannerProfileCatalog | None = None,
+        cfd_fee_reader: Callable[[], Decimal | None] | None = None,
     ) -> None:
         super().__init__()
         self._runtime = runtime
         self._journal = journal
         self._candle_repository = candle_repository
         self._profile_catalog = profile_catalog
+        self._cfd_fee_reader = cfd_fee_reader or (lambda: None)
+        self._followed_epics: frozenset[str] = frozenset()
         self._scope: WorkspaceScope | None = None
         self._worker: _WorkspaceWorker | None = None
         self._header: AccountHeaderVM | None = None
@@ -135,7 +143,7 @@ class TradingWorkspaceController(QtCore.QObject):
 
     @staticmethod
     def _account_key(scope: WorkspaceScope) -> tuple[IGEnvironment, str | None]:
-        return scope.connection.environment, scope.connection.current_account_id
+        return scope.connection.environment, scope.account_id
 
     def set_scope(
         self, preferences: AccountTradingPreferences, *, explicitly_saved: bool = False,
@@ -143,12 +151,15 @@ class TradingWorkspaceController(QtCore.QObject):
         connection = self._runtime.active_ig_connection
         current = None
         if connection is not None and connection.current_account_id:
-            current = WorkspaceScope(connection, self._runtime.generation_id, preferences)
+            current = WorkspaceScope(
+                connection, connection.current_account_id, self._runtime.generation_id, preferences,
+            )
         previous = self._scope
         if (
             previous is not None and current is not None
             and previous.connection is current.connection
             and previous.generation == current.generation
+            and previous.account_id == current.account_id
         ):
             if previous.preferences == current.preferences:
                 if explicitly_saved and preferences.mode is TradingMode.AUTOMATIC and self.paused:
@@ -170,7 +181,7 @@ class TradingWorkspaceController(QtCore.QObject):
         try:
             return load_archived_technical_notes(
                 self._journal, environment=scope.connection.environment,
-                account_id=scope.connection.current_account_id, now_utc=datetime.now(UTC),
+                account_id=scope.account_id, now_utc=datetime.now(UTC),
                 candle_repository=self._candle_repository, profile_catalog=self._profile_catalog,
             )
         except (OSError, ValueError, sqlite3.Error):
@@ -183,6 +194,9 @@ class TradingWorkspaceController(QtCore.QObject):
     ) -> None:
         self._header, self._scanner = header, scanner
         self._news_context = sentiments, automatic_news, market_watch
+
+    def set_followed_epics(self, epics: tuple[str, ...]) -> None:
+        self._followed_epics = frozenset(epics)
 
     def suspend(self) -> None:
         if self._scope is not None:
@@ -280,6 +294,8 @@ class TradingWorkspaceController(QtCore.QObject):
         return (
             not self._closing and self._scope is scope
             and self._runtime.active_ig_connection is scope.connection
+            and scope.account_id == scope.connection.current_account_id
+            and self._runtime.read_account_header().account_id == scope.account_id
             and self._runtime.generation_id == scope.generation
         )
 
@@ -293,8 +309,13 @@ class TradingWorkspaceController(QtCore.QObject):
         )
 
     def _scanner_allowed(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
-        return self._opening_allowed(scope) and any(
+        return self._opening_allowed(scope) and ticket.action is DemoAction.OPEN and (
+            ticket.epic == PILOT_EPIC or ticket.epic in self._followed_epics
+        ) and any(
             idea.signal_id == ticket.scanner_signal_id and idea.state == "candidate"
+            and idea.epic == ticket.epic and idea.side.upper() == ticket.direction.value
+            and (idea.entry_low, idea.entry_high) == ticket.entry_band
+            and (idea.stop, idea.limit) == ticket.scanner_levels
             and idea.assisted_news_proof == ticket.assisted_news_proof
             for idea in self._ideas(scope, datetime.now(UTC))
         )
@@ -325,11 +346,16 @@ class TradingWorkspaceController(QtCore.QObject):
         scope = worker.scope
         connection = scope.connection
         live = connection.environment is IGEnvironment.LIVE
-        account_id = connection.current_account_id
+        account_id = scope.account_id
         if not account_id or not self._scope_current(scope):
             return WorkflowSnapshot(status="context_changed")
-        if self._header is None or self._header.product_account_type != "CFD":
+        header = self._header
+        if (
+            header is None or header.generation_id != scope.generation
+            or header.product_account_type != "CFD"
+        ):
             return WorkflowSnapshot()
+        currency = header.equity.currency if header.equity is not None else None
         session = self._runtime.manual_live_session if live else self._runtime.manual_demo_session
         read_quote = (
             self._runtime.read_manual_live_quote if live else self._runtime.read_manual_demo_quote
@@ -338,6 +364,13 @@ class TradingWorkspaceController(QtCore.QObject):
             with session(connection, account_id) as broker:
                 def opening_allowed() -> bool:
                     return self._opening_allowed(scope)
+
+                def contract_quote(exact_epic: str) -> DemoQuote | None:
+                    if not currency:
+                        return None
+                    return self._runtime.read_scanner_cfd_quote(
+                        scope.generation, connection, exact_epic, currency,
+                    )
 
                 execution = ManualDemoExecution(
                     broker, account_id, self._journal, lambda: read_quote(scope.generation),
@@ -348,19 +381,43 @@ class TradingWorkspaceController(QtCore.QObject):
                         self._scope_current(scope)
                         and scope.preferences.mode is not TradingMode.READ_ONLY
                     ),
+                    account_currency=currency or "EUR", portfolio_quote=contract_quote,
                 )
+                scoped_executions: dict[str, ManualDemoExecution] = {}
+
+                def execution_for(epic: str, *, opening: bool = True) -> ManualDemoExecution:
+                    if epic == PILOT_EPIC:
+                        return execution
+                    if not self._scope_current(scope) or not currency:
+                        raise ManualDemoError("context_changed")
+                    if opening and epic not in self._followed_epics:
+                        raise ManualDemoError("product_not_followed")
+                    if epic not in scoped_executions:
+                        scoped_executions[epic] = execution.for_scanner_cfd(
+                            epic, currency=currency, quote=lambda: contract_quote(epic),
+                            portfolio_quote=contract_quote, fee_per_side=self._cfd_fee_reader(),
+                        )
+                    return scoped_executions[epic]
                 now = datetime.now(UTC)
                 action_status = ""
                 if worker.positions_action is not None:
                     action, deal_id, new_level = worker.positions_action
                     if self._scope_current(scope):
                         try:
+                            selected = execution
+                            ledger = self.snapshot.ledger
+                            if ledger is not None and deal_id in ledger.scanner_position_ids:
+                                position = next(
+                                    (p for p in ledger.positions if p.deal_id == deal_id), None,
+                                )
+                                if position is not None:
+                                    selected = execution_for(position.epic, opening=False)
                             ticket = (
-                                execution.prepare_stop(deal_id, new_level) if action == "stop"
-                                else execution.prepare_close(deal_id)
+                                selected.prepare_stop(deal_id, new_level) if action == "stop"
+                                else selected.prepare_close(deal_id)
                             )
                             if self._scope_current(scope):
-                                execution.submit(ticket, openings_blocked=True)
+                                selected.submit(ticket, openings_blocked=True)
                         except ManualDemoError as exc:
                             action_status = exc.code
                 workflow = TradingWorkflow(self._journal, connection.environment, account_id)
@@ -368,6 +425,7 @@ class TradingWorkspaceController(QtCore.QObject):
                     now=now, ideas=self._ideas(scope, now), execution=execution,
                     preferences=scope.preferences, automatic_suspended=self.paused,
                     reconcile=worker.refresh_ledger, submissions=worker.submissions,
+                    execution_for_epic=execution_for,
                 )
                 if action_status:
                     result = replace(result, status=action_status)
@@ -377,7 +435,7 @@ class TradingWorkspaceController(QtCore.QObject):
                     return result
                 try:
                     ledger = read_workspace_ledger(
-                        broker, now=now, read_history=worker.refresh_history,
+                        broker, now=now, read_history=worker.refresh_history, currency=currency,
                     )
                 except (IGAPIError, OSError):
                     if not worker.refresh_history:
@@ -397,11 +455,14 @@ def project_trading_ideas(
     now: datetime, *, assisted_news: DemoAssistedNews | None = None,
 ) -> tuple[TradingIdea, ...]:
     ideas = []
+    exact_contracts = bool(scanner.execution_rows)
     observations = project_scanner_observations(
         scanner, now_utc=now, rest_status=header.ig_rest_status,
         stream_status=header.ig_stream_status, sentiments=sentiments,
+        exact_contracts=exact_contracts,
     )
-    for market, row in zip(scanner.rows, observations, strict=True):
+    markets = scanner.execution_rows if exact_contracts else scanner.rows
+    for market, row in zip(markets, observations, strict=True):
         signal, context = row.signal, row.context
         if row.state is not ScannerObservationState.CANDIDATE or signal is None:
             continue

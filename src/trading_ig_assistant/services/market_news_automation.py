@@ -42,11 +42,26 @@ class AutomaticMarketNewsBudget:
         now_utc: datetime,
     ) -> AutoNewsReservation:
         if (
-            type(max_requests_per_day) is not int
-            or not 1 <= max_requests_per_day <= AUTO_MARKET_NEWS_MAX_DAILY_REQUESTS
-            or now_utc.tzinfo is None
-            or now_utc.utcoffset() != UTC.utcoffset(now_utc)
+            now_utc.utcoffset() != timedelta(0)
             or not request.as_of_utc <= now_utc < request.expires_at_utc
+        ):
+            return AutoNewsReservation.DEFERRED
+        return self.reserve_analysis(
+            _evidence_fingerprint(request), max_requests_per_day=max_requests_per_day,
+            now_utc=now_utc,
+        )
+
+    def reserve_analysis(
+        self, fingerprint: str, *, max_requests_per_day: int, now_utc: datetime,
+        request_count: int = 1,
+    ) -> AutoNewsReservation:
+        """Share the daily allowance with grouped analysis calls."""
+        if (
+            not fingerprint or type(max_requests_per_day) is not int
+            or type(request_count) is not int
+            or not 1 <= request_count <= max_requests_per_day
+            or max_requests_per_day > AUTO_MARKET_NEWS_MAX_DAILY_REQUESTS
+            or now_utc.tzinfo is None or now_utc.utcoffset() != UTC.utcoffset(now_utc)
         ):
             return AutoNewsReservation.DEFERRED
         day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -58,9 +73,8 @@ class AutomaticMarketNewsBudget:
             ends_at_utc=day_start + timedelta(days=1, microseconds=-1),
             limit=max_requests_per_day,
         )
-        if len(used) >= max_requests_per_day:
+        if len(used) + request_count > max_requests_per_day:
             return AutoNewsReservation.DEFERRED
-        fingerprint = _evidence_fingerprint(request)
         if any(event.correlation_id == fingerprint for event in used):
             return AutoNewsReservation.ALREADY_REVIEWED
         latest = self._journal.recent_events_for_instrument(
@@ -71,16 +85,16 @@ class AutomaticMarketNewsBudget:
 
         # A concurrent process counting the same reservations contends for the same immutable
         # slot. Only the process that appended it may issue the request.
-        event = JournalEvent(
-            event_id=f"{_SCOPE}:{day_start.date()}:{len(used) + 1}",
+        events = tuple(JournalEvent(
+            event_id=f"{_SCOPE}:{day_start.date()}:{len(used) + offset}",
             timestamp_utc=now_utc,
             event_type=_EVENT_TYPE,
             correlation_id=fingerprint,
             account_ref=_SCOPE,
             instrument_id=_INSTRUMENT_ID,
-        )
+        ) for offset in range(1, request_count + 1))
         try:
-            self._journal.append(event)
+            self._journal.append_many(events)
         except DuplicateJournalEventError:
             return AutoNewsReservation.DEFERRED
         return AutoNewsReservation.RESERVED

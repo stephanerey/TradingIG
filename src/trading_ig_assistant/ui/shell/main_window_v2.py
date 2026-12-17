@@ -8,10 +8,12 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant import __version__
 from trading_ig_assistant.adapters.api_connection_testers import (
     BoundedJsonConnectionTester,
     GdeltConnectionTester,
@@ -20,6 +22,7 @@ from trading_ig_assistant.adapters.api_connection_testers import (
 from trading_ig_assistant.adapters.credentials import (
     KeyringApiKeyStore,
     KeyringCredentialStore,
+    SecretValue,
 )
 from trading_ig_assistant.adapters.gdelt_news import GdeltNewsProvider
 from trading_ig_assistant.adapters.market_watch_discovery import market_watch_discovery_sources
@@ -28,6 +31,7 @@ from trading_ig_assistant.adapters.official_rss_news import (
     ecb_press_news_provider,
     federal_reserve_monetary_news_provider,
 )
+from trading_ig_assistant.adapters.openai_market_plans import analyze_market_plans
 from trading_ig_assistant.adapters.tavily_extract import (
     TavilyExtractConfig,
     TavilyExtractProvider,
@@ -50,6 +54,7 @@ from trading_ig_assistant.app.qt_connection_controller import ReadOnlyConnection
 from trading_ig_assistant.app.qt_ig_profiles_controller import IGProfilesController
 from trading_ig_assistant.app.qt_macro_context_controller import MacroContextController
 from trading_ig_assistant.app.qt_manual_demo_controller import ManualDemoController
+from trading_ig_assistant.app.qt_market_plans_controller import MarketPlansController
 from trading_ig_assistant.app.qt_market_stream_controller import (
     DEFAULT_PRIORITY_REFERENCE_EPICS,
     CatalogueMarketStreamController,
@@ -95,7 +100,9 @@ from trading_ig_assistant.services.market_intelligence_scheduler import (
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
+from trading_ig_assistant.services.market_news_analysis import run_market_news_analysis
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
+from trading_ig_assistant.services.openai_activity import OpenAIActivityJournal
 from trading_ig_assistant.services.quote_candle_fallback_service import (
     QuoteCandleFallbackService,
 )
@@ -110,6 +117,8 @@ from trading_ig_assistant.services.technical_research_journal import (
     TechnicalResearchRecorder,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.market_plans_panel import MarketPlansPanel
+from trading_ig_assistant.ui.pages.market_plans_presenter import render_market_plans
 from trading_ig_assistant.ui.pages.trading_workspace import TradingWorkspace
 from trading_ig_assistant.ui.shell.account_header import AccountHeader
 from trading_ig_assistant.ui.shell.gui_responsiveness_monitor import GuiResponsivenessMonitor
@@ -148,6 +157,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         workspace_persistence: bool = False,
         trading_runtime: TradingRuntime | None = None,
         trading_controller: TradingWorkspaceController | None = None,
+        market_plans_controller: MarketPlansController | None = None,
     ) -> None:
         super().__init__()
         self._config = config or AppConfig()
@@ -155,6 +165,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._workspace_persistence = workspace_persistence
         self._trading_runtime = trading_runtime
         self._trading_controller = trading_controller
+        self._market_plans = market_plans_controller
+        self._market_plans_tray: QtWidgets.QSystemTrayIcon | None = None
         self._trading_binding: TradingWorkspaceBinding | None = None
         self._facade = facade or build_empty_ui_facade()
         self._connection_controller = connection_controller
@@ -237,6 +249,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 self._market_watch_controller.snapshot_changed.connect(
                     self._scanner_session_controller.set_market_watch_snapshot
                 )
+            if self._market_plans is not None:
+                self._market_watch_controller.snapshot_changed.connect(self._market_plans.set_watch)
             self._market_watch_controller.publish_current()
         self._bind_api_credentials_controller()
         self._restore_workspace_state()
@@ -336,6 +350,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._scanner_session_controller.error.connect(self._on_connection_error)
         controller.chart_update_received.connect(self.router.apply_chart_update)
         controller.quote_received.connect(self._on_market_quote)
+        if self._market_plans is not None:
+            controller.quote_received.connect(self._market_plans.ingest_quote)
         if self._paper_session_controller is not None:
             controller.quote_received.connect(
                 self._paper_session_controller.process_market_quote
@@ -558,6 +574,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self.router.page_changed.connect(self._workspace_page_changed)
             self._trading_controller.busy_changed.connect(workspace.set_submission_busy)
             self._sync_manual_workspace_tools()
+            if self._market_plans is not None:
+                self._install_market_plans(workspace, self._market_plans)
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
         self.router.page_changed.connect(self.sidebar.select_page)
@@ -566,10 +584,38 @@ class MainWindowV2(QtWidgets.QMainWindow):
         root_layout.addWidget(body, stretch=1)
         self.setCentralWidget(root)
 
+    def _install_market_plans(
+        self, workspace: TradingWorkspace, controller: MarketPlansController,
+    ) -> None:
+        controller.setParent(self)
+        panel = MarketPlansPanel()
+        workspace.install_market_plans(panel)
+        panel.analysis_requested.connect(controller.analyze_now)
+        controller.changed.connect(lambda: render_market_plans(panel, controller))
+        controller.openai_activity_changed.connect(self.router.set_openai_activity)
+        self.router.set_openai_activity(controller.openai_activity)
+        controller.alert.connect(panel.set_alert)
+        controller.alert.connect(self._show_market_plan_alert)
+        controller.ready_to_close.connect(self.close)
+        render_market_plans(panel, controller)
+
+    def _show_market_plan_alert(self, message: str) -> None:
+        self.statusBar().showMessage(message, 15000)
+        if self.isActiveWindow() or not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        if self._market_plans_tray is None:
+            icon = self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxInformation)
+            self._market_plans_tray = QtWidgets.QSystemTrayIcon(icon, self)
+            self._market_plans_tray.setToolTip("TradingIG · Plans de marché")
+            self._market_plans_tray.show()
+        self._market_plans_tray.showMessage("TradingIG · Plans de marché", message)
+
     def _save_trading_preferences(self, value: TradingPreferences) -> None:
         updated = replace(self._config, trading_preferences=value)
         save_config(updated, self._config_path)
         self._config.trading_preferences = value
+        if self._market_plans is not None:
+            self._market_plans.set_preferences()
         self._sync_manual_workspace_tools()
 
     def _save_scanner_execution_costs(self, value: ScannerExecutionCostConfig) -> None:
@@ -598,7 +644,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.language.set_locale(locale)
 
     def retranslate_ui(self) -> None:
-        self.setWindowTitle(self.language.text("app.title"))
+        self.setWindowTitle(self.language.text("app.title").format(version=__version__))
         self.sidebar.retranslate_ui()
         self.account_header.retranslate_ui()
         self.macro_bar.retranslate_ui()
@@ -610,6 +656,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         if isinstance(snapshot, AccountHeaderVM):
             self.account_header.set_snapshot(snapshot)
+            if self._market_plans is not None:
+                self._market_plans.set_session(snapshot)
             self.router.set_market_data_status(
                 rest_status=snapshot.ig_rest_status,
                 stream_status=snapshot.ig_stream_status,
@@ -635,6 +683,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         from trading_ig_assistant.app.projections.catalogue import CatalogueVM
 
         if isinstance(snapshot, CatalogueVM):
+            if self._market_plans is not None:
+                self._market_plans.set_catalogue(snapshot)
             if self._trading_binding is not None:
                 self._trading_binding.update_evidence()
             self.router.set_catalogue_snapshot(snapshot)
@@ -675,6 +725,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(normalized)
+        if self._market_plans is not None:
+            self._market_plans.set_followed(normalized)
         if self._trading_binding is not None:
             self._trading_binding.set_followed(normalized)
             if self._catalogue_controller is not None:
@@ -707,6 +759,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.set_followed_product_epics(epics)
         if self._trading_binding is not None:
             self._trading_binding.set_followed(epics)
+        if self._market_plans is not None:
+            self._market_plans.set_followed(epics)
         if self._market_stream_controller is not None:
             self._market_stream_controller.track_epics(epics)
         if self._research_reads is not None:
@@ -889,6 +943,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         )
 
     def closeEvent(self, event: QtCore.QEvent) -> None:
+        if self._market_plans is not None and not self._market_plans.close():
+            event.ignore()
+            return
         if self._trading_controller is not None and not self._trading_controller.close():
             event.ignore()
             return
@@ -1033,10 +1090,44 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
     )
     candle_store = SQLiteStore(default_paper_database_path())
     candle_store.initialize()
+    ai_activity = OpenAIActivityJournal(JournalEventRepository(candle_store))
+
+    def plans_analyzer(
+        dossier: dict[str, object], *, api_key: SecretValue, model: str,
+        request_allowed: Callable[[], bool],
+    ):
+        markets = tuple(row["market"] for row in dossier["markets"])
+        return analyze_market_plans(
+            dossier, api_key=api_key, model=model, request_allowed=request_allowed,
+            web_transport=ai_activity.track(
+                kind="plans_web", model=model, markets=markets,
+                on_activity=market_plans.openai_activity_received.emit,
+            ),
+            transport=ai_activity.track(
+                kind="plans_structured", model=model, markets=markets,
+                on_activity=market_plans.openai_activity_received.emit,
+            ),
+        )
+
+    def news_analyzer(request, *, api_key: SecretValue, now_provider, kind: str):
+        return run_market_news_analysis(
+            request, api_key=api_key, now_provider=now_provider,
+            transport=ai_activity.track(
+                kind=kind, model=request.model, markets=(request.market.value,),
+                on_activity=market_plans.openai_activity_received.emit,
+            ),
+        )
+
+    market_plans = MarketPlansController(
+        config, MarketCandleRepository(candle_store), JournalEventRepository(candle_store),
+        key_reader=lambda: enabled_api_key("openai"), analyzer=plans_analyzer,
+        activity_journal=ai_activity,
+    )
     trading_controller = TradingWorkspaceController(
         runtime, JournalEventRepository(candle_store),
         candle_repository=MarketCandleRepository(candle_store),
         profile_catalog=config.scanner_profiles,
+        cfd_fee_reader=lambda: config.scanner_execution_costs.cash_or_dfb_fee_per_unit_per_side,
     )
     manual_demo_controller = ManualDemoController(
         runtime, JournalEventRepository(candle_store),
@@ -1099,6 +1190,8 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             JournalEventRepository(candle_store),
         ),
         openai_key_reader=lambda: enabled_api_key("openai"),
+        analysis_runner=partial(news_analyzer, kind="watch_manual"),
+        automatic_analysis_runner=partial(news_analyzer, kind="watch_automatic"),
         auto_start_public=config.market_intelligence.watch_auto_start,
         save_auto_start_public=save_watch_auto_start,
     )
@@ -1156,6 +1249,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         market_watch_controller=market_watch_controller,
         trading_controller=trading_controller,
         trading_runtime=runtime,
+        market_plans_controller=market_plans,
         manual_demo_controller=manual_demo_controller,
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,

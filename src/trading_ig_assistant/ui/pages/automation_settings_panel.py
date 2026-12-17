@@ -83,9 +83,18 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.public_watch = QtWidgets.QCheckBox()
         self.tavily_enabled = QtWidgets.QCheckBox()
         self.x_enabled = QtWidgets.QCheckBox()
+        self.market_plans_enabled = QtWidgets.QCheckBox()
+        self.market_plans_automatic = QtWidgets.QCheckBox()
+        self.market_plans_model = QtWidgets.QLineEdit()
+        self.market_plans_model.setMaxLength(80)
+        self._market_plans_model_label = QtWidgets.QLabel()
         data_form.addRow(self.public_watch)
         data_form.addRow(self.tavily_enabled)
         data_form.addRow(self.x_enabled)
+        data_form.addRow(self.market_plans_enabled)
+        data_form.addRow(self.market_plans_automatic)
+        data_form.addRow(self._market_plans_model_label, self.market_plans_model)
+        self.market_plans_enabled.toggled.connect(self.market_plans_automatic.setEnabled)
         self.ai_daily_limit = QtWidgets.QSpinBox()
         self.ai_daily_limit.setObjectName("tradingOpenAIDailyLimit")
         self.ai_daily_limit.setRange(0, 2_147_483_647)
@@ -163,6 +172,9 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.public_watch.setText(self._text("public_watch"))
         self.tavily_enabled.setText(self._text("tavily"))
         self.x_enabled.setText(self._text("x"))
+        self.market_plans_enabled.setText(self._text("market_plans_enabled"))
+        self.market_plans_automatic.setText(self._text("market_plans_automatic"))
+        self._market_plans_model_label.setText(self._text("market_plans_model"))
         self.ai_daily_limit.setSpecialValueText(self._text("disabled"))
         self.ai_daily_limit.setToolTip(self._text("ai_daily_scope"))
         self._ai_limit_label.setText(self._text("ai_daily_limit"))
@@ -190,6 +202,10 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.public_watch.setChecked(self._preferences.public_watch)
         self.tavily_enabled.setChecked(self._preferences.tavily_enabled)
         self.x_enabled.setChecked(self._preferences.x_enabled)
+        self.market_plans_enabled.setChecked(self._preferences.market_plans_enabled)
+        self.market_plans_automatic.setEnabled(self._preferences.market_plans_enabled)
+        self.market_plans_automatic.setChecked(self._preferences.market_plans_automatic)
+        self.market_plans_model.setText(self._preferences.market_plans_model)
         self.ai_daily_limit.setValue(self._preferences.ai_daily_limit)
         self._refresh_account_controls()
 
@@ -213,13 +229,20 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self._strategy_group.setEnabled(connected)
 
     def _submit(self) -> None:
-        preferences = replace(
-            self._preferences,
-            public_watch=self.public_watch.isChecked(),
-            tavily_enabled=self.tavily_enabled.isChecked(),
-            x_enabled=self.x_enabled.isChecked(),
-            ai_daily_limit=self.ai_daily_limit.value(),
-        )
+        try:
+            preferences = replace(
+                self._preferences,
+                public_watch=self.public_watch.isChecked(),
+                tavily_enabled=self.tavily_enabled.isChecked(),
+                x_enabled=self.x_enabled.isChecked(),
+                ai_daily_limit=self.ai_daily_limit.value(),
+                market_plans_enabled=self.market_plans_enabled.isChecked(),
+                market_plans_automatic=self.market_plans_automatic.isChecked(),
+                market_plans_model=self.market_plans_model.text().strip(),
+            )
+        except ValueError:
+            self._set_status("market_plans_invalid_model")
+            return
         if self._scope is not None:
             environment, account_id, currency = self._scope
             mode = TradingMode(self.mode.currentData())

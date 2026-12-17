@@ -11,6 +11,26 @@ from PyQt5 import QtCore, QtWidgets
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.utils.money import format_money
 
+STATUS_COLORS = {
+    "preparing": ("#93caff", "#142a43"),
+    "waiting": ("#f8cb82", "#35271a"),
+    "blocked": ("#ff9da1", "#3a222a"),
+    "ready": ("#7be0b6", "#163228"),
+}
+
+
+@dataclass(frozen=True)
+class StatusPart:
+    text: str
+    tone: str = ""
+
+    def html(self) -> str:
+        value = escape(self.text)
+        if self.tone in STATUS_COLORS:
+            foreground, _ = STATUS_COLORS[self.tone]
+            return f'<span style="color:{foreground}">{value}</span>'
+        return value
+
 
 @dataclass(frozen=True)
 class FollowedMarketRow:
@@ -207,7 +227,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._tendency = self._upcoming = self._coverage = ""
         self._followed: tuple[FollowedMarketRow, ...] = ()
         self._opportunities: tuple[OpportunityRow, ...] = ()
-        self._scanner_readiness: tuple[str, ...] = ()
+        self._scanner_readiness: tuple[tuple[StatusPart, ...] | str, ...] = ()
         self._ledger: tuple[LedgerRow, ...] = ()
         self._ledger_summary = ""
         self._ledger_group = "open"
@@ -322,7 +342,14 @@ class TradingWorkspace(QtWidgets.QWidget):
         status_layout.addWidget(self._scanner_readiness_title)
         self._scanner_readiness_body = _label()
         self._scanner_readiness_body.setObjectName("workspaceScannerReadiness")
-        status_layout.addWidget(self._scanner_readiness_body)
+        self._scanner_readiness_body.setTextFormat(QtCore.Qt.RichText)
+        status_scroll = QtWidgets.QScrollArea()
+        status_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        status_scroll.setWidgetResizable(True)
+        status_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        status_scroll.setMaximumHeight(132)
+        status_scroll.setWidget(self._scanner_readiness_body)
+        status_layout.addWidget(status_scroll)
         self._scanner_read_only = _label(muted=True)
         status_layout.addWidget(self._scanner_read_only)
         layout.addWidget(self._scanner_readiness_panel)
@@ -440,7 +467,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._opportunities = rows
         self._render_opportunities()
 
-    def set_scanner_readiness(self, reasons: tuple[str, ...]) -> None:
+    def set_scanner_readiness(self, reasons: tuple[tuple[StatusPart, ...] | str, ...]) -> None:
         if self._scanner_readiness != reasons:
             self._scanner_readiness = reasons
             self._render_opportunities()
@@ -457,6 +484,10 @@ class TradingWorkspace(QtWidgets.QWidget):
     def show_ledger(self) -> None:
         self.tabs.setCurrentIndex(1)
 
+    def install_market_plans(self, panel: QtWidgets.QWidget) -> None:
+        self.tabs.addTab(panel, self._text("market_plans"))
+        self.tabs.setCurrentWidget(panel)
+
     def retranslate_ui(self, *_args: object) -> None:
         self._title.setText(self._text("title"))
         self._followed_title.setText(self._text("followed"))
@@ -465,6 +496,8 @@ class TradingWorkspace(QtWidgets.QWidget):
         self.pause_button.setText(self._text("pause"))
         self.tabs.setTabText(0, self._text("opportunities"))
         self.tabs.setTabText(1, self._text("ledger"))
+        if self.tabs.count() > 2:
+            self.tabs.setTabText(2, self._text("market_plans"))
         self.opportunity_filter.setItemText(0, self._text("all_markets"))
         self.opportunity_filter.setItemText(1, self._text("followed"))
         self.submit_button.setText(self._text("review"))
@@ -527,10 +560,11 @@ class TradingWorkspace(QtWidgets.QWidget):
             "opportunity_empty" if self._opportunities else "scanner.no_proposal"
         ))
         self._opportunity_empty.setVisible(not rows)
-        self._scanner_readiness_panel.setVisible(not self._opportunities and bool(
-            self._scanner_readiness
+        self._scanner_readiness_panel.setVisible(bool(self._scanner_readiness))
+        self._scanner_readiness_body.setText("<br>\n".join(
+            escape(line) if isinstance(line, str) else " · ".join(part.html() for part in line)
+            for line in self._scanner_readiness
         ))
-        self._scanner_readiness_body.setText("\n".join(self._scanner_readiness))
         self._scanner_read_only.setVisible(self._mode == "read_only")
         self.opportunities_table.setVisible(bool(rows))
         self._opportunity_spacer.setVisible(not rows)

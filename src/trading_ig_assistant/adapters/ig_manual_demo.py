@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -31,8 +32,19 @@ _ORDER_HISTORY_PAGE_SIZE = 100
 _MAX_DECIMAL = Decimal("1000000000")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _REFERENCE = re.compile(r"[A-Za-z0-9_-]{1,30}")
+_EPIC = re.compile(r"[A-Za-z0-9._]{6,30}")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_SCANNER_CFD_TYPES = frozenset({
+    "INDICES", "COMMODITIES", "CURRENCIES", "SHARES", "RATES", "SECTORS",
+})
+_CASH_EXPIRIES = frozenset({"-", "DFB"})
+_PIP_MEANING = re.compile(
+    r"(?P<amount>(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)) "
+    r"(?:index points?|points?|(?:[A-Z]{3}|[$€£])(?:\s*/\s*[A-Za-z ]+)?)",
+    re.IGNORECASE,
+)
+_CURRENCY_MARKERS = {"EUR": ("€",), "USD": ("US$", "$"), "GBP": ("£",)}
 _ISO_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
@@ -53,6 +65,12 @@ _EUR_AMOUNT = re.compile(
 
 class DemoScopeError(LiveTradingDisabledError):
     """The active session or trade is outside the authorized manual pilot."""
+
+
+class CfdQualificationError(DemoScopeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__("The exact IG CFD could not be qualified.")
+        self.reason = reason
 
 
 class DemoPreflightError(DemoScopeError):
@@ -92,6 +110,20 @@ class DemoMarket:
     market_order_allowed: bool
     scaling_factor: Decimal = Decimal(1)
     decimal_places: int = 2
+
+
+@dataclass(frozen=True)
+class VerifiedCfdContract:
+    epic: str
+    expiry: str
+    instrument_type: str
+    currency: str
+    minimum_size: Decimal
+    point_value: Decimal
+    contract_size: Decimal
+    lot_size: Decimal = Decimal(1)
+    decimal_places: int = 2
+    scaling_factor: Decimal = Decimal(1)
 
 
 @dataclass(frozen=True)
@@ -207,11 +239,39 @@ class IGManualDemoAdapter:
         self._adapter = adapter
         self._account_id = account_id
         self._session = adapter.session
+        self._cfd_contract: VerifiedCfdContract | None = None
         self._require_scope()
 
     @property
     def environment(self) -> IGEnvironment:
         return self._environment
+
+    @property
+    def cfd_contract(self) -> VerifiedCfdContract | None:
+        return self._cfd_contract
+
+    def for_scanner_cfd(self, epic: str, *, currency: str) -> IGManualDemoAdapter:
+        """Bind one exact cash CFD to the original authenticated account."""
+        _identifier(epic, _EPIC)
+        _currency(currency)
+        if self._cfd_contract is not None:
+            if (epic, currency) != (self._cfd_contract.epic, self._cfd_contract.currency):
+                raise DemoScopeError("The exact CFD scope cannot be widened.")
+            self.market(epic)
+            return self
+        accounts = tuple(
+            account for account in self.accounts() if account.account_id == self._account_id
+        )
+        if len(accounts) != 1 or (
+            accounts[0].account_type != "CFD" or accounts[0].currency != currency
+            or accounts[0].raw.get("status") != "ENABLED"
+        ):
+            raise DemoScopeError("IG did not attest an enabled CFD account in the exact currency.")
+        market, instrument = self._read_market(epic)
+        verified = copy(self)
+        verified._cfd_contract = _verify_cash_cfd(market, instrument, currency)
+        verified._require_scope()
+        return verified
 
     def accounts(self) -> tuple[Account, ...]:
         return tuple(
@@ -220,13 +280,22 @@ class IGManualDemoAdapter:
         )
 
     def market(self, epic: str) -> DemoMarket:
-        if epic != PILOT_EPIC:
-            raise DemoScopeError("Only the pilot market may be read for manual IG execution.")
-        body = self._request("GET", f"/markets/{PILOT_EPIC}", version="3")
+        contract = self._cfd_contract
+        if epic != (contract.epic if contract is not None else PILOT_EPIC):
+            raise DemoScopeError("IG market lies outside the authorized exact contract scope.")
+        market, instrument = self._read_market(epic)
+        if contract is not None and (
+            _verify_cash_cfd(market, instrument, contract.currency) != contract
+        ):
+            raise DemoScopeError("The verified IG CFD contract terms have changed.")
+        return market
+
+    def _read_market(self, epic: str) -> tuple[DemoMarket, dict[str, Any]]:
+        body = self._request("GET", f"/markets/{_identifier(epic, _EPIC)}", version="3")
         market = _parse_market(body)
         if market.epic != epic:
-            raise DemoProtocolError("IG returned a different market from the requested pilot.")
-        return market
+            raise DemoProtocolError("IG returned a different market from the exact EPIC requested.")
+        return market, _object(body.get("instrument"))
 
     def positions(self) -> tuple[DemoPosition, ...]:
         body = self._request("GET", "/positions", version="2")
@@ -260,8 +329,8 @@ class IGManualDemoAdapter:
     def daily_ledger(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str
     ) -> DemoDayLedger:
-        if currency != PILOT_CURRENCY:
-            raise DemoScopeError("Only EUR is authorized for the manual IG ledger.")
+        if currency != self._execution_currency:
+            raise DemoScopeError("The IG ledger must use the authorized account currency.")
         _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(hours=25))
         query = urlencode(
             {
@@ -300,17 +369,20 @@ class IGManualDemoAdapter:
             references.add(reference)
             transaction_type = _string(row.get("transactionType"))
             cash_transaction = _boolean(row.get("cashTransaction"))
-            localized_trade = transaction_type == "ORDRE" and row.get("currency") == "E"
+            localized_trade = (
+                currency == PILOT_CURRENCY and transaction_type == "ORDRE"
+                and row.get("currency") == "E"
+            )
             if (transaction_type != "DEAL" and not localized_trade) or cash_transaction:
                 non_trade = True
                 continue
             if row.get("currency") != currency and not localized_trade:
-                raise DemoProtocolError("IG trade currency differs from the pilot ledger currency.")
+                raise DemoProtocolError("IG trade currency differs from the ledger currency.")
             opened = _utc_datetime(row.get("openDateUtc"))
             if opened > closed:
                 raise DemoProtocolError("IG transaction opening time follows its closing time.")
             overnight |= opened < starts_at_utc
-            net_pnl += _money_eur(row.get("profitAndLoss"), localized=localized_trade)
+            net_pnl += _money_for_currency(row.get("profitAndLoss"), currency, localized_trade)
         return DemoDayLedger(net_pnl, overnight, non_trade, len(rows))
 
     def recent_activity(
@@ -373,9 +445,20 @@ class IGManualDemoAdapter:
             activities.append(_parse_activity(row, occurred, include_trade_fields=True))
         return DemoOrderHistory(tuple(activities), truncated=continuation is not None)
 
-    def closed_trades(self, *, starts_at_utc: datetime, ends_at_utc: datetime) -> IGClosedTrades:
+    def closed_trades(
+        self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str | None = None,
+    ) -> IGClosedTrades:
         """Read one bounded, currency-qualified page of realized broker records."""
         _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(days=30))
+        if currency is None:
+            currency = self._execution_currency
+        elif currency != self._execution_currency:
+            _currency(currency)
+            if self._cfd_contract is not None or not any(
+                account.account_id == self._account_id and account.currency == currency
+                for account in self.accounts()
+            ):
+                raise DemoProtocolError("IG did not attest the history account currency.")
         query = urlencode({
             "type": "ALL_DEAL",
             "from": starts_at_utc.replace(tzinfo=None).isoformat(),
@@ -404,8 +487,10 @@ class IGManualDemoAdapter:
             if transaction_type not in ("DEAL", "ORDRE") or cash_transaction:
                 continue
             localized = transaction_type == "ORDRE"
-            if row.get("currency") != ("E" if localized else PILOT_CURRENCY):
-                raise DemoProtocolError("The EUR workspace cannot consolidate this transaction.")
+            if (localized and currency != PILOT_CURRENCY) or row.get("currency") != (
+                "E" if localized else currency
+            ):
+                raise DemoProtocolError("The account currency cannot consolidate this transaction.")
             closed = _utc_datetime(row.get("dateUtc"))
             reference = _identifier(row.get("reference"), _IDENTIFIER)
             if reference in seen or not starts_at_utc <= closed <= ends_at_utc:
@@ -416,8 +501,8 @@ class IGManualDemoAdapter:
             if opened is not None and opened > closed:
                 raise DemoProtocolError("IG transaction opening time follows its closing time.")
             trades.append(IGClosedTrade(
-                reference, closed, _string(row.get("instrumentName")), PILOT_CURRENCY,
-                _money_eur(row.get("profitAndLoss"), localized=localized),
+                reference, closed, _string(row.get("instrumentName")), currency,
+                _money_for_currency(row.get("profitAndLoss"), currency, localized),
                 _optional_positive(row.get("openLevel")), _optional_positive(row.get("closeLevel")),
                 opened, _closed_trade_size(row.get("size")),
             ))
@@ -436,11 +521,27 @@ class IGManualDemoAdapter:
         limit_distance: Decimal | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> str:
-        _require_pilot_instrument(epic, expiry, currency)
         if not isinstance(direction, OrderDirection):
             raise DemoScopeError("Manual IG requires a recognized order direction.")
-        if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
-            raise DemoScopeError("Manual IG requires the exact pilot trade size.")
+        contract = self._cfd_contract
+        if contract is None:
+            _require_pilot_instrument(epic, expiry, currency)
+            if not isinstance(size, Decimal) or not size.is_finite() or size != PILOT_SIZE:
+                raise DemoScopeError("Manual IG requires the exact pilot trade size.")
+        else:
+            _require_cfd_instrument(contract, epic, expiry, currency)
+            if (
+                not isinstance(size, Decimal) or not size.is_finite()
+                or size != contract.minimum_size
+            ):
+                raise DemoScopeError("Scanner IG requires the verified CFD minimum trade size.")
+            market = self.market(epic)
+            if not (
+                market.status == "TRADEABLE" and market.delay_minutes == 0
+                and market.force_open_allowed and market.stops_limits_allowed
+                and market.market_order_allowed
+            ):
+                raise DemoScopeError("IG does not permit a protected market opening on this CFD.")
         reference = _identifier(deal_reference, _REFERENCE)
         body = {
             "currencyCode": currency,
@@ -472,7 +573,7 @@ class IGManualDemoAdapter:
         *,
         before_send: Callable[[], None] | None = None,
     ) -> str:
-        _require_pilot_position(position)
+        self._require_execution_position(position)
         level = _outbound_decimal(stop_level)
         current = position.stop_level
         if (
@@ -509,6 +610,7 @@ class IGManualDemoAdapter:
         deal_reference: str,
         before_send: Callable[[], None] | None = None,
     ) -> str:
+        self._require_working_order_scope()
         _require_pilot_instrument(epic, PILOT_EXPIRY, PILOT_CURRENCY)
         if not isinstance(direction, OrderDirection):
             raise DemoScopeError("Manual IG requires a recognized order direction.")
@@ -543,6 +645,7 @@ class IGManualDemoAdapter:
         limit_distance: Decimal | None,
         before_send: Callable[[], None] | None = None,
     ) -> str:
+        self._require_working_order_scope()
         _require_pilot_working_order(order)
         body = _working_order_body(
             order.order_type, level, stop_distance, limit_distance, order.good_till_date_utc,
@@ -566,6 +669,7 @@ class IGManualDemoAdapter:
         *,
         before_send: Callable[[], None] | None = None,
     ) -> str:
+        self._require_working_order_scope()
         _require_pilot_working_order(order)
         return self._mutation(
             "DELETE",
@@ -577,7 +681,7 @@ class IGManualDemoAdapter:
     def close_position(
         self, position: DemoPosition, *, before_send: Callable[[], None] | None = None
     ) -> str:
-        _require_pilot_position(position)
+        self._require_execution_position(position)
         direction = (
             OrderDirection.SELL if position.direction is OrderDirection.BUY else OrderDirection.BUY
         )
@@ -602,6 +706,30 @@ class IGManualDemoAdapter:
         body = self._request("GET", f"/confirms/{reference}", version="1")
         return _parse_confirmation(body, reference)
 
+    @property
+    def _execution_currency(self) -> str:
+        return self._cfd_contract.currency if self._cfd_contract is not None else PILOT_CURRENCY
+
+    def _require_working_order_scope(self) -> None:
+        if self._cfd_contract is not None:
+            raise DemoScopeError("Scanner cash CFD scope supports market positions only.")
+
+    def _require_execution_position(self, position: DemoPosition) -> None:
+        contract = self._cfd_contract
+        if contract is None:
+            _require_pilot_position(position)
+            return
+        _require_cfd_instrument(contract, position.epic, position.expiry, position.currency)
+        _identifier(position.deal_id, _IDENTIFIER)
+        if (
+            position.instrument_type != contract.instrument_type
+            or position.contract_size != contract.contract_size
+            or not isinstance(position.direction, OrderDirection)
+            or not isinstance(position.size, Decimal)
+            or not position.size.is_finite() or position.size <= 0
+        ):
+            raise DemoScopeError("IG position does not attest the verified CFD terms.")
+
     def _mutation(
         self,
         method: str,
@@ -624,7 +752,7 @@ class IGManualDemoAdapter:
                 ) from None
             if (
                 session.get("accountId") != self._account_id
-                or session.get("currency") != PILOT_CURRENCY
+                or session.get("currency") != self._execution_currency
             ):
                 raise DemoPreflightError(
                     "IG did not attest the permitted account and currency."
@@ -757,6 +885,43 @@ def _parse_market(body: dict[str, Any]) -> DemoMarket:
         market_order_allowed=preference != "NOT_AVAILABLE",
         scaling_factor=_positive(snapshot.get("scalingFactor")),
         decimal_places=_integer(snapshot.get("decimalPlacesFactor")),
+    )
+
+
+def _verify_cash_cfd(
+    market: DemoMarket, instrument: dict[str, Any], currency: str,
+) -> VerifiedCfdContract:
+    if (
+        market.expiry not in _CASH_EXPIRIES or market.instrument_type not in _SCANNER_CFD_TYPES
+        or instrument.get("unit") != "CONTRACTS"
+    ):
+        raise CfdQualificationError("product_unsupported")
+    currencies = _objects(instrument.get("currencies"))
+    defaults = [row for row in currencies if row.get("isDefault") is True]
+    if len(currencies) != len(set(market.currencies)) or any(
+        "isDefault" in row and type(row["isDefault"]) is not bool for row in currencies
+    ):
+        raise DemoProtocolError("IG CFD currency metadata is ambiguous.")
+    native = defaults[0] if len(defaults) == 1 else None
+    if native is None and len(currencies) == 1 and "isDefault" not in currencies[0]:
+        native = currencies[0]
+    if native is None or native.get("code") != currency:
+        raise CfdQualificationError("cfd_currency")
+
+    pip_meaning = _PIP_MEANING.fullmatch(market.one_pip_means)
+    # IG scales some prices to quote one pip as one level point. Both fields must agree.
+    if pip_meaning is None or (
+        _positive(pip_meaning["amount"]) * market.scaling_factor != Decimal(1)
+    ):
+        raise CfdQualificationError("cfd_price_unit")
+    point_value = _positive(_without_currency_marker(market.value_of_one_pip, currency))
+    _outbound_decimal(market.min_size)
+    if market.decimal_places > 12:
+        raise DemoScopeError("IG CFD price precision exceeds the supported wire precision.")
+    return VerifiedCfdContract(
+        market.epic, market.expiry, market.instrument_type, currency, market.min_size,
+        point_value, market.contract_size, market.lot_size, market.decimal_places,
+        market.scaling_factor,
     )
 
 
@@ -928,6 +1093,13 @@ def _parse_activity(
 def _require_pilot_instrument(epic: str, expiry: str, currency: str) -> None:
     if (epic, expiry, currency) != (PILOT_EPIC, PILOT_EXPIRY, PILOT_CURRENCY):
         raise DemoScopeError("Manual IG is restricted to the France 40 EUR cash pilot.")
+
+
+def _require_cfd_instrument(
+    contract: VerifiedCfdContract, epic: str, expiry: str, currency: str,
+) -> None:
+    if (epic, expiry, currency) != (contract.epic, contract.expiry, contract.currency):
+        raise DemoScopeError("IG operation differs from the verified exact CFD contract.")
 
 
 def _require_pilot_position(position: DemoPosition) -> None:
@@ -1126,6 +1298,27 @@ def _money_eur(value: Any, *, localized: bool = False) -> Decimal:
     if match is None:
         raise DemoProtocolError("IG P/L has an unsupported EUR money format.")
     return _decimal(match["sign"] + match["value"].replace(",", ""))
+
+
+def _without_currency_marker(amount: str, currency: str) -> str:
+    sign = amount[:1] if amount[:1] in ("+", "-") else ""
+    rest = amount[len(sign):].strip()
+    for marker in (currency, *_CURRENCY_MARKERS.get(currency, ())):
+        if rest.startswith(marker):
+            return sign + rest[len(marker):].strip()
+        if rest.endswith(marker):
+            return sign + rest[:-len(marker)].strip()
+    return amount
+
+
+def _money_for_currency(value: Any, currency: str, localized: bool) -> Decimal:
+    if currency == PILOT_CURRENCY:
+        return _money_eur(value, localized=localized)
+    raw = _without_currency_marker(_string(value), currency)
+    pattern = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?"
+    if re.fullmatch(pattern, raw) is None:
+        raise DemoProtocolError("IG P/L has an unsupported amount format for its currency.")
+    return _decimal(raw.replace(",", ""))
 
 
 def _closed_trade_size(value: Any) -> Decimal | None:

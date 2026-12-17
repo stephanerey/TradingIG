@@ -19,6 +19,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     PILOT_EPIC,
     PILOT_EXPIRY,
     PILOT_SIZE,
+    CfdQualificationError,
     DemoConfirmation,
     DemoMarket,
     DemoOrderHistory,
@@ -27,6 +28,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoScopeError,
     DemoWorkingOrder,
     IGManualDemoAdapter,
+    VerifiedCfdContract,
 )
 from trading_ig_assistant.adapters.ig_rest import IGAPIError
 from trading_ig_assistant.app.config import IGEnvironment
@@ -48,7 +50,10 @@ from trading_ig_assistant.persistence.repositories import (
     DuplicateJournalEventError,
     JournalEventRepository,
 )
-from trading_ig_assistant.services.portfolio_exposure import check_opening_exposure
+from trading_ig_assistant.services.portfolio_exposure import (
+    ExposureValuation,
+    check_opening_exposure,
+)
 from trading_ig_assistant.services.risk_engine import RiskEngine
 
 PILOT_INSTRUMENT_TYPE = "INDICES"
@@ -61,6 +66,11 @@ DEMO_ASSISTED_SCANNER_ORIGIN = "scanner_workspace_demo_assisted_news"
 _NUMBER = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,6})?")
 _NEWS_PROOF = re.compile(r"[0-9a-f]{64}")
 _READ_ERRORS = (IGAPIError, DemoScopeError, OSError)
+_PILOT_CONTRACT = VerifiedCfdContract(
+    epic=PILOT_EPIC, expiry=PILOT_EXPIRY, instrument_type=PILOT_INSTRUMENT_TYPE,
+    currency=PILOT_CURRENCY, minimum_size=PILOT_SIZE, lot_size=Decimal(1),
+    point_value=PILOT_EUROS_PER_POINT, contract_size=Decimal(1), decimal_places=2,
+)
 
 
 class ManualDemoError(RuntimeError):
@@ -129,7 +139,9 @@ class ManualDemoTicket:
     risk_percent: Decimal | None = None
     entry_band: tuple[Decimal, Decimal] | None = None
     scanner_signal_id: str | None = None
+    scanner_levels: tuple[Decimal, Decimal] | None = None
     assisted_news_proof: str | None = None
+    cfd_contract: VerifiedCfdContract | None = field(default=None, repr=False)
 
 
 class ManualDemoExecution:
@@ -150,6 +162,10 @@ class ManualDemoExecution:
         opening_authorized: Callable[[], bool] | None = None,
         scanner_authorized: Callable[[ManualDemoTicket], bool] | None = None,
         mutation_authorized: Callable[[], bool] | None = None,
+        account_currency: str = PILOT_CURRENCY,
+        portfolio_quote: Callable[[str], DemoQuote | None] | None = None,
+        fee_per_side: Decimal | None = None,
+        _portfolio_broker: IGManualDemoAdapter | None = None,
     ) -> None:
         if (
             not isinstance(environment, IGEnvironment)
@@ -157,6 +173,17 @@ class ManualDemoExecution:
         ):
             raise ManualDemoError("context_changed")
         self._broker = broker
+        self._scanner_contract = getattr(broker, "cfd_contract", None)
+        self._contract = self._scanner_contract or _PILOT_CONTRACT
+        self._account_currency = account_currency
+        self._portfolio_quote = portfolio_quote
+        self._portfolio_broker = _portfolio_broker or broker
+        if fee_per_side is not None and (
+            not isinstance(fee_per_side, Decimal)
+            or not fee_per_side.is_finite() or fee_per_side < 0
+        ):
+            raise ManualDemoError("invalid_input")
+        self._fee_per_side = fee_per_side
         self._account_id = account_id
         self._environment = environment
         self._live_opening_armed = live_opening_armed
@@ -174,6 +201,33 @@ class ManualDemoExecution:
         self._references = references if references is not None else {}
         self._risk_timezone = risk_timezone
         self._risk = RiskEngine()
+
+    def for_scanner_cfd(
+        self, epic: str, *, currency: str, quote: Callable[[], DemoQuote | None],
+        portfolio_quote: Callable[[str], DemoQuote | None] | None = None,
+        fee_per_side: Decimal | None = None,
+    ) -> ManualDemoExecution:
+        if currency != self._account_currency:
+            raise ManualDemoError("account")
+        try:
+            broker = self._portfolio_broker.for_scanner_cfd(epic, currency=currency)
+        except CfdQualificationError as exc:
+            raise ManualDemoError(exc.reason) from exc
+        except _READ_ERRORS as exc:
+            raise ManualDemoError("market") from exc
+        if broker.cfd_contract is None or broker.cfd_contract.epic != epic:
+            raise ManualDemoError("market")
+        return ManualDemoExecution(
+            broker, self._account_id, self._journal, quote, now=self._now, sleep=self._sleep,
+            references=self._references, risk_timezone=self._risk_timezone,
+            environment=self._environment, live_opening_armed=self._live_opening_armed,
+            portfolio_preferences=self._portfolio_preferences,
+            opening_authorized=self._opening_authorized,
+            scanner_authorized=self._scanner_authorized,
+            mutation_authorized=self._mutation_authorized, account_currency=currency,
+            portfolio_quote=portfolio_quote or self._portfolio_quote, fee_per_side=fee_per_side,
+            _portfolio_broker=self._portfolio_broker,
+        )
 
     def positions(self) -> tuple[DemoPosition, ...]:
         self._account()
@@ -202,7 +256,10 @@ class ManualDemoExecution:
     def prepare_open(
         self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
     ) -> ManualDemoTicket:
-        if epic != PILOT_EPIC or direction not in (OrderDirection.BUY, OrderDirection.SELL):
+        if (
+            self._scanner_contract is not None or epic != PILOT_EPIC
+            or direction not in (OrderDirection.BUY, OrderDirection.SELL)
+        ):
             raise ManualDemoError("invalid_input")
         self._require_clear()
         self._require_opening_account()
@@ -243,10 +300,14 @@ class ManualDemoExecution:
         self._require_clear()
         self._require_opening_account()
         ticket = self._opening_ticket(
-            reference, OrderDirection(direction), PILOT_SIZE, None, entry_band=entry_band,
+            reference, OrderDirection(direction), self._contract.minimum_size, None,
+            entry_band=entry_band,
             scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
         )
-        return replace(ticket, assisted_news_proof=assisted_news_proof)
+        return replace(
+            ticket, assisted_news_proof=assisted_news_proof,
+            scanner_levels=(stop_level, target_level),
+        )
 
     def prepare_stop(self, position_id: str, stop_level: str) -> ManualDemoTicket:
         self._require_clear()
@@ -261,7 +322,8 @@ class ManualDemoExecution:
         stop_distance: str, limit_distance: str = "", good_till_date_utc: datetime | None = None,
     ) -> ManualDemoTicket:
         if (
-            epic != PILOT_EPIC or direction not in (OrderDirection.BUY, OrderDirection.SELL)
+            self._scanner_contract is not None or epic != PILOT_EPIC
+            or direction not in (OrderDirection.BUY, OrderDirection.SELL)
             or order_type not in _WORKING_TYPES
         ):
             raise ManualDemoError("invalid_input")
@@ -281,6 +343,8 @@ class ManualDemoExecution:
     def prepare_pending_edit(
         self, deal_id: str, level: str, stop_distance: str, limit_distance: str = "",
     ) -> ManualDemoTicket:
+        if self._scanner_contract is not None:
+            raise ManualDemoError("invalid_input")
         self._require_clear()
         self._require_opening_account()
         order = self._find_working_order(self.working_orders(), deal_id)
@@ -299,6 +363,8 @@ class ManualDemoExecution:
         )
 
     def prepare_pending_cancel(self, deal_id: str) -> ManualDemoTicket:
+        if self._scanner_contract is not None:
+            raise ManualDemoError("invalid_input")
         self._require_clear()
         order = self._find_working_order(self.working_orders(), deal_id)
         return ManualDemoTicket(
@@ -326,9 +392,15 @@ class ManualDemoExecution:
         if (
             ticket.environment is not self._environment
             or ticket.account_ref != self._account_ref
-            or ticket.epic != PILOT_EPIC
+            or ticket.epic != self._contract.epic
+            or ticket.cfd_contract != self._scanner_contract
         ):
             raise ManualDemoNotSentError("context_changed")
+        if self._scanner_contract is not None and (
+            ticket.action in _PENDING_ACTIONS
+            or ticket.action is DemoAction.OPEN and ticket.scanner_signal_id is None
+        ):
+            raise ManualDemoNotSentError("invalid_input")
         if ticket.assisted_news_proof is not None and (
             self._live or ticket.action is not DemoAction.OPEN
             or not ticket.scanner_signal_id or ticket.entry_band is None
@@ -377,15 +449,19 @@ class ManualDemoExecution:
         return positions
 
     def reconcile(self) -> bool:
-        self._account()
         event = self._pending_event()
         if event is None:
+            self._account()
             return True
+        contract = _event_contract(event)
+        if contract is None:
+            return False
+        self._account(currency=contract.currency)
         reference = self._references.get(self._scoped_id(event.correlation_id))
         if event.payload.get("action") in (DemoAction.OPEN, DemoAction.PENDING_CREATE):
             reference = event.correlation_id
         elif reference is None:
-            reference = self._reference_from_activity(event)
+            reference = self._reference_from_activity(event, contract)
         if reference is None:
             return False
         outcome, _positions = self._resolve(event, reference)
@@ -436,7 +512,7 @@ class ManualDemoExecution:
         if self._mutation_authorized is not None and self._mutation_authorized() is not True:
             raise ManualDemoError("blocked")
 
-    def _account(self) -> Account:
+    def _account(self, *, currency: str | None = None) -> Account:
         try:
             accounts = self._broker.accounts()
             matches = tuple(
@@ -449,15 +525,17 @@ class ManualDemoExecution:
         account = matches[0]
         if (
             account.account_type != "CFD"
-            or account.currency != PILOT_CURRENCY
+            or account.currency != (currency or self._account_currency)
             or account.raw.get("status") != "ENABLED"
         ):
             raise ManualDemoError("account")
         return account
 
     def _market(self, action: DemoAction) -> DemoMarket:
+        if self._scanner_contract is not None and action in _PENDING_ACTIONS:
+            raise ManualDemoError("market")
         try:
-            market = self._broker.market(PILOT_EPIC)
+            market = self._broker.market(self._contract.epic)
         except _READ_ERRORS as exc:
             raise ManualDemoError("market") from exc
         statuses = {
@@ -467,14 +545,15 @@ class ManualDemoExecution:
             DemoAction.STOP: ("TRADEABLE", "EDITS_ONLY"),
             DemoAction.CLOSE: ("TRADEABLE", "CLOSINGS_ONLY", "DEAL_NO_EDIT"),
         }
+        legacy = self._scanner_contract is None
         if (
-            market.epic != PILOT_EPIC
-            or market.expiry != PILOT_EXPIRY
-            or market.instrument_type != PILOT_INSTRUMENT_TYPE
-            or PILOT_CURRENCY not in market.currencies
+            market.epic != self._contract.epic
+            or market.expiry != self._contract.expiry
+            or market.instrument_type != self._contract.instrument_type
+            or self._contract.currency not in market.currencies
             or market.status not in statuses[action]
-            or market.scaling_factor != Decimal(1)
-            or not 0 <= market.decimal_places <= 6
+            or legacy and market.scaling_factor != Decimal(1)
+            or not 0 <= market.decimal_places <= (6 if legacy else 12)
         ):
             raise ManualDemoError("market")
         if action != DemoAction.CLOSE and (
@@ -509,13 +588,16 @@ class ManualDemoExecution:
         action = DemoAction.OPEN
         if order_type is not None:
             action = DemoAction.PENDING_EDIT if working_order else DemoAction.PENDING_CREATE
-        account = self._account()
+        contract = self._contract
+        if contract.epic != PILOT_EPIC and self._fee_per_side is None:
+            raise ManualDemoError("costs_unavailable")
+        account = self._account(currency=contract.currency)
         if self._portfolio_preferences is None:
             self._require_single_exposure(working_order)
         day_start = self._day_start(self._now())
         try:
             ledger = self._broker.daily_ledger(
-                starts_at_utc=day_start, ends_at_utc=self._now(), currency=PILOT_CURRENCY
+                starts_at_utc=day_start, ends_at_utc=self._now(), currency=contract.currency,
             )
         except _READ_ERRORS as exc:
             raise ManualDemoError("ledger") from exc
@@ -543,14 +625,15 @@ class ManualDemoExecution:
         if market is None:
             market = self._market(action)
         if (
-            size != PILOT_SIZE
+            size != contract.minimum_size
             or size != market.min_size
             or not market.force_open_allowed
             or (action == DemoAction.OPEN and not market.market_order_allowed)
-            or market.lot_size != Decimal(1)
-            or market.contract_size != Decimal(1)
-            or not _is_one(market.value_of_one_pip)
-            or not _point_is_one(market.one_pip_means)
+            or market.lot_size != contract.lot_size
+            or market.contract_size != contract.contract_size
+            or self._scanner_contract is None and (
+                not _is_one(market.value_of_one_pip) or not _point_is_one(market.one_pip_means)
+            )
         ):
             raise ManualDemoError("market")
         quote = self._live_quote()
@@ -586,11 +669,11 @@ class ManualDemoExecution:
         reference = AccountRef("ig", self._environment.value, self._account_ref)
         current_equity = min(balance + latent, available)
         snapshot = PortfolioRiskSnapshot(
-            PILOT_CURRENCY,
+            contract.currency,
             (
                 AccountRiskState(
                     reference,
-                    PILOT_CURRENCY,
+                    contract.currency,
                     balance - ledger.net_pnl,
                     current_equity,
                     ledger.net_pnl,
@@ -602,11 +685,11 @@ class ManualDemoExecution:
             RiskRequest(
                 ticket_id,
                 reference,
-                PILOT_EPIC,
+                contract.epic,
                 RiskAction.OPEN,
-                estimated_stop_loss=_cfd_amount(size, stop_distance),
-                anticipated_costs=_cfd_amount(size, quote.offer - quote.bid),
-                scenario_slippage=_cfd_amount(size, SLIPPAGE_POINTS),
+                estimated_stop_loss=self._amount(size, stop_distance),
+                anticipated_costs=self._amount(size, quote.offer - quote.bid) + self._fees(size),
+                scenario_slippage=self._amount(size, SLIPPAGE_POINTS),
             ),
             snapshot,
         )
@@ -616,7 +699,7 @@ class ManualDemoExecution:
             ticket_id,
             action,
             self._account_ref,
-            PILOT_EPIC,
+            contract.epic,
             direction,
             size,
             self._now(),
@@ -625,7 +708,7 @@ class ManualDemoExecution:
             budget=decision.budget_reference,
             quote_price=entry,
             limit_distance=limit_distance,
-            estimated_target_gain=_cfd_amount(size, limit_distance)
+            estimated_target_gain=self._amount(size, limit_distance)
             if limit_distance is not None
             else None,
             order_type=order_type,
@@ -639,7 +722,14 @@ class ManualDemoExecution:
             ),
             entry_band=entry_band,
             scanner_signal_id=scanner_signal_id,
+            cfd_contract=self._scanner_contract,
         )
+
+    def _amount(self, size: Decimal, points: Decimal) -> Decimal:
+        return size * points * self._contract.point_value
+
+    def _fees(self, size: Decimal) -> Decimal:
+        return size * (self._fee_per_side or Decimal(0)) * 2
 
     def _check_portfolio(
         self, working_order: DemoWorkingOrder | None, size: Decimal, new_price: Decimal,
@@ -655,13 +745,38 @@ class ManualDemoExecution:
             if self._find_working_order(orders, working_order.deal_id) != working_order:
                 raise ManualDemoError("working_order_changed")
             orders = tuple(order for order in orders if order.deal_id != working_order.deal_id)
+        valuations = None
+        if (
+            self._portfolio_preferences.limit_kind is ExposureLimitKind.AMOUNT
+            and (self._scanner_contract is not None or self._portfolio_quote is not None)
+        ):
+            valuations = self._portfolio_valuations((*positions, *orders), mark)
         decision = check_opening_exposure(
-            self._portfolio_preferences, currency=PILOT_CURRENCY,
+            self._portfolio_preferences, currency=self._contract.currency,
             positions=positions, working_orders=orders, unresolved_count=0,
-            new_exposure=_cfd_amount(size, new_price), mark=mark,
+            new_exposure=self._amount(size, new_price), mark=mark, valuations=valuations,
         )
         if not decision.allowed:
             raise ManualDemoError(decision.reason or "exposure_unavailable")
+
+    def _portfolio_valuations(
+        self, exposures: tuple[DemoPosition | DemoWorkingOrder, ...], mark: Decimal,
+    ) -> dict[str, ExposureValuation]:
+        current = self._contract
+        values = {current.epic: ExposureValuation(current, mark)}
+        if self._portfolio_quote is None:
+            return values
+        for epic in {item.epic for item in exposures} - {current.epic}:
+            quote = self._portfolio_quote(epic)
+            if quote is None or quote.spread_at(self._now()) is None:
+                continue
+            try:
+                scoped = self._portfolio_broker.for_scanner_cfd(epic, currency=current.currency)
+            except _READ_ERRORS:
+                continue
+            if scoped.cfd_contract is not None:
+                values[epic] = ExposureValuation(scoped.cfd_contract, quote.offer)
+        return values
 
     def _require_single_exposure(self, working_order: DemoWorkingOrder | None) -> None:
         try:
@@ -711,7 +826,9 @@ class ManualDemoExecution:
         market: DemoMarket | None = None,
     ) -> ManualDemoTicket:
         position = next((p for p in self.positions() if p.deal_id == deal_id), None)
-        if position is None or not is_pilot_position(position):
+        if position is None or not _position_matches(position, self._contract) or (
+            self._scanner_contract is None and position.size != PILOT_SIZE
+        ):
             raise ManualDemoError("position")
         if market is None:
             market = self._market(action)
@@ -729,7 +846,7 @@ class ManualDemoExecution:
             self._new_ticket_id(),
             action,
             self._account_ref,
-            PILOT_EPIC,
+            self._contract.epic,
             direction,
             position.size,
             self._now(),
@@ -737,6 +854,7 @@ class ManualDemoExecution:
             quote_price=quote_price,
             position=position,
             environment=self._environment,
+            cfd_contract=self._scanner_contract,
         )
 
     def _revalidate(self, ticket: ManualDemoTicket) -> DemoMarket | None:
@@ -814,9 +932,9 @@ class ManualDemoExecution:
                 raise ManualDemoError("outside_entry")
             # A market order has relative protections. A move in both sides of the
             # quote changes the indicative entry, while the spread affects risk.
-            loss = _cfd_amount(
+            loss = self._amount(
                 ticket.size, ticket.stop_distance + quote.offer - quote.bid + SLIPPAGE_POINTS
-            )
+            ) + self._fees(ticket.size)
             if loss > ticket.estimated_loss:
                 raise ManualDemoError("spread_changed")
             if ticket.action in _PENDING_ACTIONS:
@@ -837,7 +955,7 @@ class ManualDemoExecution:
             return
 
         position = ticket.position
-        if self._live and ticket.action in (DemoAction.STOP, DemoAction.CLOSE):
+        if self._live or self._scanner_contract is not None:
             assert ticket.position is not None
             try:
                 matches = tuple(
@@ -902,13 +1020,23 @@ class ManualDemoExecution:
             payload["risk_percent"] = (
                 str(ticket.risk_percent) if ticket.risk_percent is not None else None
             )
+        if self._scanner_contract is not None:
+            contract = self._scanner_contract
+            payload["cfd_contract"] = {
+                "expiry": contract.expiry, "instrument_type": contract.instrument_type,
+                "currency": contract.currency, "minimum_size": str(contract.minimum_size),
+                "lot_size": str(contract.lot_size), "point_value": str(contract.point_value),
+                "contract_size": str(contract.contract_size),
+                "decimal_places": contract.decimal_places,
+                "scaling_factor": str(contract.scaling_factor),
+            }
         return JournalEvent(
             f"{self._scoped_id(ticket.ticket_id)}:started",
             self._now(),
             f"ig_{self._environment.value}_started",
             ticket.ticket_id,
             self._account_ref,
-            PILOT_EPIC,
+            ticket.epic,
             payload=payload,
         )
 
@@ -944,9 +1072,9 @@ class ManualDemoExecution:
         if ticket.action == DemoAction.OPEN:
             assert ticket.stop_distance is not None
             return self._broker.open_position(
-                epic=PILOT_EPIC,
-                expiry=PILOT_EXPIRY,
-                currency=PILOT_CURRENCY,
+                epic=self._contract.epic,
+                expiry=self._contract.expiry,
+                currency=self._contract.currency,
                 direction=ticket.direction,
                 size=ticket.size,
                 stop_distance=ticket.stop_distance,
@@ -962,7 +1090,9 @@ class ManualDemoExecution:
             )
         return self._broker.close_position(ticket.position, before_send=before_send)
 
-    def _reference_from_activity(self, event: JournalEvent) -> str | None:
+    def _reference_from_activity(
+        self, event: JournalEvent, contract: VerifiedCfdContract,
+    ) -> str | None:
         action = event.payload["action"]
         if action in (DemoAction.PENDING_EDIT, DemoAction.PENDING_CANCEL):
             return self._pending_reference_from_activity(event)
@@ -989,8 +1119,8 @@ class ManualDemoExecution:
             if item.channel == "PUBLIC_WEB_API"
             and item.status == "ACCEPTED"
             and item.activity_type == activity_type
-            and item.epic == PILOT_EPIC
-            and item.currency == PILOT_CURRENCY
+            and item.epic == contract.epic
+            and item.currency == contract.currency
             and item.direction == expected["direction"]
             and item.size == Decimal(expected["size"])
             and (stop is None or item.stop_level == stop)
@@ -1039,6 +1169,9 @@ class ManualDemoExecution:
     def _resolve(self, event: JournalEvent, reference: str) -> tuple[str, tuple[DemoPosition, ...]]:
         action = event.payload["action"]
         pending = action in _PENDING_ACTIONS
+        contract = _event_contract(event)
+        if contract is None or (pending and event.payload.get("cfd_contract") is not None):
+            return "uncertain", ()
         inconclusive_reasons = {"UNKNOWN"}
         if pending or (
             (self._live or self._portfolio_preferences is not None) and action == DemoAction.OPEN
@@ -1049,7 +1182,10 @@ class ManualDemoExecution:
                 self._sleep(delay)
             try:
                 confirmation = self._broker.confirmation(reference)
-                if confirmation.deal_reference != reference:
+                if (
+                    confirmation.deal_reference != reference
+                    or confirmation.epic not in (None, contract.epic)
+                ):
                     continue
                 if (
                     confirmation.deal_status == "REJECTED"
@@ -1065,7 +1201,7 @@ class ManualDemoExecution:
                         )
                     else:
                         effect = "position" if _confirmed_effect(
-                            event, confirmation, positions
+                            event, confirmation, positions, contract,
                         ) else None
                     if effect is not None:
                         self._finish(
@@ -1101,7 +1237,7 @@ class ManualDemoExecution:
                     f"ig_{self._environment.value}_{outcome}",
                     event.correlation_id,
                     self._account_ref,
-                    PILOT_EPIC,
+                    event.instrument_id,
                     payload=payload,
                 )
             )
@@ -1111,14 +1247,35 @@ class ManualDemoExecution:
 
 
 def is_pilot_position(position: DemoPosition) -> bool:
+    return _position_matches(position, _PILOT_CONTRACT) and position.size == PILOT_SIZE
+
+
+def _position_matches(position: DemoPosition, contract: VerifiedCfdContract) -> bool:
     return (
-        position.epic == PILOT_EPIC
-        and position.expiry == PILOT_EXPIRY
-        and position.instrument_type == PILOT_INSTRUMENT_TYPE
-        and position.currency == PILOT_CURRENCY
-        and position.contract_size == 1
-        and position.size == PILOT_SIZE
+        position.epic == contract.epic and position.expiry == contract.expiry
+        and position.instrument_type == contract.instrument_type
+        and position.currency == contract.currency
+        and position.contract_size == contract.contract_size
+        and _positive(position.size)
     )
+
+
+def _event_contract(event: JournalEvent) -> VerifiedCfdContract | None:
+    raw = event.payload.get("cfd_contract")
+    if raw is None:
+        return _PILOT_CONTRACT if event.instrument_id == PILOT_EPIC else None
+    if not isinstance(raw, dict) or not event.instrument_id:
+        return None
+    try:
+        return VerifiedCfdContract(
+            epic=event.instrument_id, expiry=raw["expiry"], instrument_type=raw["instrument_type"],
+            currency=raw["currency"], minimum_size=Decimal(raw["minimum_size"]),
+            lot_size=Decimal(raw["lot_size"]), point_value=Decimal(raw["point_value"]),
+            contract_size=Decimal(raw["contract_size"]), decimal_places=raw["decimal_places"],
+            scaling_factor=Decimal(raw.get("scaling_factor", "1")),
+        )
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
 
 
 def is_pilot_working_order(order: DemoWorkingOrder) -> bool:
@@ -1227,11 +1384,12 @@ def _confirmed_pending_fill(
 
 
 def _confirmed_effect(
-    event: JournalEvent, confirmation: DemoConfirmation, positions: tuple[DemoPosition, ...]
+    event: JournalEvent, confirmation: DemoConfirmation, positions: tuple[DemoPosition, ...],
+    contract: VerifiedCfdContract,
 ) -> bool:
     expected = event.payload
     action = expected["action"]
-    if confirmation.epic != PILOT_EPIC:
+    if confirmation.epic != contract.epic:
         return False
     size = Decimal(expected["size"])
     if action == DemoAction.OPEN:
@@ -1246,7 +1404,8 @@ def _confirmed_effect(
             if (
                 position.deal_id == confirmation.deal_id
                 and position.deal_reference == event.correlation_id
-                and is_pilot_position(position)
+                and _position_matches(position, contract)
+                and position.size == size
                 and position.direction == confirmation.direction
                 and not position.controlled_risk
                 and not position.trailing
@@ -1280,7 +1439,8 @@ def _confirmed_effect(
             return False
         return any(
             _fingerprint(position.deal_id) == target
-            and is_pilot_position(position)
+            and _position_matches(position, contract)
+            and position.size == size
             and position.stop_level == stop
             and not position.trailing
             and not position.controlled_risk

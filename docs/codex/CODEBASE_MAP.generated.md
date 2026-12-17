@@ -5,6 +5,7 @@
 ## Frontend route candidates
 
 ## Backend Python candidates
+- `scripts/audit_scanner_journal.py`
 - `scripts/codex/audit_codex_pack.py`
 - `scripts/codex/audit_sr_project.py`
 - `scripts/codex/audit_sr_task_contracts.py`
@@ -29,6 +30,7 @@
 - `scripts/codex/validate_skills.py`
 - `scripts/codex/validate_sr_contract.py`
 - `scripts/codex/verify_codex_pack.py`
+- `scripts/replay_market_plans.py`
 - `scripts/run_ig_demo_probe.py`
 - `scripts/run_openai_context_probe.py`
 - `src/trading_ig_assistant/__init__.py`
@@ -47,6 +49,7 @@
 - `src/trading_ig_assistant/adapters/official_market_watch.py`
 - `src/trading_ig_assistant/adapters/official_rss_news.py`
 - `src/trading_ig_assistant/adapters/openai_market_context.py`
+- `src/trading_ig_assistant/adapters/openai_market_plans.py`
 - `src/trading_ig_assistant/adapters/tavily_extract.py`
 - `src/trading_ig_assistant/adapters/tavily_news.py`
 - `src/trading_ig_assistant/adapters/trading_economics_calendar.py`
@@ -66,6 +69,8 @@
 - `src/trading_ig_assistant/app/projections/health.py`
 - `src/trading_ig_assistant/app/projections/macro.py`
 - `src/trading_ig_assistant/app/projections/macro_projection.py`
+- `src/trading_ig_assistant/app/projections/market_plan_inputs.py`
+- `src/trading_ig_assistant/app/projections/market_plan_recommendation.py`
 - `src/trading_ig_assistant/app/projections/optimization.py`
 - `src/trading_ig_assistant/app/projections/optimization_projection.py`
 - `src/trading_ig_assistant/app/projections/paper_history.py`
@@ -87,6 +92,7 @@
 - `src/trading_ig_assistant/app/qt_ig_profiles_controller.py`
 - `src/trading_ig_assistant/app/qt_macro_context_controller.py`
 - `src/trading_ig_assistant/app/qt_manual_demo_controller.py`
+- `src/trading_ig_assistant/app/qt_market_plans_controller.py`
 - `src/trading_ig_assistant/app/qt_market_stream_controller.py`
 - `src/trading_ig_assistant/app/qt_market_watch_controller.py`
 - `src/trading_ig_assistant/app/qt_paper_session_controller.py`
@@ -118,6 +124,7 @@
 - `src/trading_ig_assistant/domain/market_history.py`
 - `src/trading_ig_assistant/domain/market_intelligence.py`
 - `src/trading_ig_assistant/domain/market_navigation.py`
+- `src/trading_ig_assistant/domain/market_plans.py`
 - `src/trading_ig_assistant/domain/market_sentiment.py`
 - `src/trading_ig_assistant/domain/market_watch.py`
 - `src/trading_ig_assistant/domain/markets.py`
@@ -178,6 +185,8 @@
 - `src/trading_ig_assistant/services/market_news_analysis.py`
 - `src/trading_ig_assistant/services/market_news_automation.py`
 - `src/trading_ig_assistant/services/market_news_relevance.py`
+- `src/trading_ig_assistant/services/market_plan_journal.py`
+- `src/trading_ig_assistant/services/market_plan_service.py`
 - `src/trading_ig_assistant/services/market_scanner_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_economics_service.py`
 - `src/trading_ig_assistant/services/market_sentiment_replay_service.py`
@@ -187,6 +196,7 @@
 - `src/trading_ig_assistant/services/news_ai_evidence_service.py`
 - `src/trading_ig_assistant/services/news_collection_service.py`
 - `src/trading_ig_assistant/services/news_context_health_service.py`
+- `src/trading_ig_assistant/services/openai_activity.py`
 - `src/trading_ig_assistant/services/openai_context_probe_service.py`
 - `src/trading_ig_assistant/services/openai_context_runtime_service.py`
 - `src/trading_ig_assistant/services/openai_web_research.py`
@@ -269,6 +279,8 @@
 - `src/trading_ig_assistant/ui/pages/manual_demo_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_positions_panel.py`
 - `src/trading_ig_assistant/ui/pages/manual_demo_working_orders_panel.py`
+- `src/trading_ig_assistant/ui/pages/market_plans_panel.py`
+- `src/trading_ig_assistant/ui/pages/market_plans_presenter.py`
 - `src/trading_ig_assistant/ui/pages/market_sentiment_panel.py`
 - `src/trading_ig_assistant/ui/pages/market_watch_panel.py`
 - `src/trading_ig_assistant/ui/pages/paper_ticket_preparation.py`

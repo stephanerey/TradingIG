@@ -61,6 +61,7 @@ def project_scanner_readiness(
     *,
     now_utc: datetime,
     sentiments: tuple[MarketSentiment, ...] = (),
+    followed_epics: frozenset[str] = frozenset(),
 ) -> tuple[ScannerReadiness, ...]:
     if scanner.generation_id != header.generation_id:
         return ()
@@ -74,8 +75,21 @@ def project_scanner_readiness(
         stream_status=header.ig_stream_status, sentiments=sentiments,
         retain_current_during_evaluation=True,
     )
+    markets = list(zip(scanner.rows, observations, strict=True))
+    if followed_epics and scanner.execution_rows:
+        exact = project_scanner_observations(
+            scanner, now_utc=now_utc, rest_status=header.ig_rest_status,
+            stream_status=header.ig_stream_status, sentiments=sentiments,
+            retain_current_during_evaluation=True, exact_contracts=True,
+        )
+        canonical_epics = {row.reference_epic for row in scanner.rows}
+        markets.extend(
+            (row, observation)
+            for row, observation in zip(scanner.execution_rows, exact, strict=True)
+            if row.reference_epic in followed_epics and row.reference_epic not in canonical_epics
+        )
     result = []
-    for market, observation in zip(scanner.rows, observations, strict=True):
+    for market, observation in markets:
         state = observation.state.value
         reason = None
         status_at = None

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from importlib import metadata
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -77,13 +76,8 @@ class AboutDialog(QtWidgets.QDialog):
 
 
 def application_version() -> str:
-    try:
-        package_version = metadata.version("trading-ig-assistant")
-    except metadata.PackageNotFoundError:
-        package_version = __version__
-
     git_suffix = _git_short_sha()
-    return f"{package_version}+{git_suffix}" if git_suffix else package_version
+    return f"{__version__}+{git_suffix}" if git_suffix else __version__
 
 
 def _git_short_sha() -> str | None:

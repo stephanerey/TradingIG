@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-16_market-plans"
+status: verified
+objective: "Livrer les Plans consultatifs, le suivi des requêtes IA et les CFD suivis qualifiés."
+scope:
+  allowed: ["audit SQLite en lecture seule", "analyse consultative", "journal local", "vue et alertes", "exécution Scanner DEMO et LIVE sur contrats qualifiés", "recette simulation"]
+  excluded: ["mutation IG par le nouveau parcours", "activation de connexion", "changement de droits des comptes", "publication Git"]
+requirements: ["cinq références", "prix et plans datés", "budget partagé", "réévaluation locale", "zéro écriture courtier par les Plans"]
+decisions: ["task_plan.md", "decisions.md"]
+evidence: ["audit.md", "findings.md", "verification.md"]
+verification:
+  status: pass
+  checks: ["1 643 tests et intégrations sur Windows", "rejeu 0,54 R", "capture Qt Windows", "contrôles SR 4.1"]
+next_action: "Valider la qualité des analyses et des opportunités en observation sur de nouvelles séances."
+stop_reason: null

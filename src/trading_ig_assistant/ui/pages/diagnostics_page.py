@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.health import HealthServiceVM, public_watch_receptions
@@ -14,8 +14,11 @@ from trading_ig_assistant.app.projections.research_diagnostics import (
 )
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.services.openai_activity import OpenAIRequestActivity
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
+from trading_ig_assistant.ui.theme.tokens import DARK_THEME_TOKENS
 from trading_ig_assistant.utils.money import format_money
 
 _MARKETS_BY_EPIC = {epic: market.value for market, epic in INITIAL_IG_REFERENCE_EPICS}
@@ -23,6 +26,14 @@ _QUALITY_REASONS = {
     "NO_ATTESTED_CANDLES": "diagnostics.quality.no_attested_candles",
     "STALE_SERIES": "diagnostics.quality.stale",
 }
+_ACTIVITY_HEADERS = ("type", "started", "finished", "state", "model", "markets", "detail")
+_ACTIVITY_KINDS = {"plans_web", "plans_structured", "watch_automatic", "watch_manual"}
+_ACTIVITY_COLORS = {
+    "started": DARK_THEME_TOKENS.semantic_warning,
+    "response": DARK_THEME_TOKENS.semantic_profit,
+    "failed": DARK_THEME_TOKENS.semantic_loss,
+}
+_CANONICAL_MARKETS = frozenset(market.value for market in CanonicalUnderlyingId)
 
 
 class DiagnosticsPage(QtWidgets.QWidget):
@@ -40,6 +51,9 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self._health: tuple[HealthServiceVM, ...] = ()
         self._series_health: tuple[MarketSeriesHealthVM, ...] = ()
         self._research: tuple[ResearchExperimentVM, ...] = ()
+        self._openai_activity: tuple[OpenAIRequestActivity, ...] = ()
+        self._displayed_activity: tuple[OpenAIRequestActivity, ...] = ()
+        self._activity_payloads = ("", "")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         self.title = QtWidgets.QLabel()
@@ -97,6 +111,35 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.incident_message.setWordWrap(True)
         incident_layout.addWidget(self.incident_message)
         self.tabs.addTab(incident_panel, "")
+        activity_panel = QtWidgets.QWidget()
+        activity_layout = QtWidgets.QVBoxLayout(activity_panel)
+        self.openai_activity_summary = QtWidgets.QLabel()
+        self.openai_activity_summary.setWordWrap(True)
+        activity_layout.addWidget(self.openai_activity_summary)
+        self.openai_activity_table = QtWidgets.QTableWidget(0, len(_ACTIVITY_HEADERS))
+        self.openai_activity_table.setObjectName("openaiActivityTable")
+        self.openai_activity_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.openai_activity_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.openai_activity_table.verticalHeader().hide()
+        activity_header = self.openai_activity_table.horizontalHeader()
+        activity_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        activity_header.setSectionResizeMode(5, QtWidgets.QHeaderView.Interactive)
+        activity_header.setSectionResizeMode(6, QtWidgets.QHeaderView.Stretch)
+        self.openai_activity_table.setColumnWidth(5, 155)
+        self.openai_activity_table.currentCellChanged.connect(self._refresh_activity_detail)
+        activity_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        activity_splitter.setChildrenCollapsible(False)
+        activity_splitter.addWidget(self.openai_activity_table)
+        payloads = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        payloads.setChildrenCollapsible(False)
+        self.openai_request_label, self.openai_request_text = self._activity_payload_pane(payloads)
+        response_label, response_text = self._activity_payload_pane(payloads)
+        self.openai_response_label, self.openai_response_text = response_label, response_text
+        payloads.setSizes([500, 500])
+        activity_splitter.addWidget(payloads)
+        activity_splitter.setSizes([240, 280])
+        activity_layout.addWidget(activity_splitter)
+        self.tabs.addTab(activity_panel, "")
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
@@ -116,10 +159,16 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self._research = snapshots
         self._refresh_research()
 
+    def set_openai_activity(self, rows: tuple[OpenAIRequestActivity, ...]) -> None:
+        if self._openai_activity == rows:
+            return
+        self._openai_activity = rows
+        self._refresh_openai_activity()
+
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.diagnostics"))
         spec = PAGE_SPEC_BY_KEY["diagnostics"]
-        for index, key in enumerate(spec.tab_keys):
+        for index, key in enumerate((*spec.tab_keys, "tab.openai_activity")):
             self.tabs.setTabText(index, self._language.text(key))
         self.health_table.setHorizontalHeaderLabels(
             tuple(
@@ -156,10 +205,16 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 "DD / incertitudes",
             )
         )
+        self.openai_activity_table.setHorizontalHeaderLabels(tuple(
+            self._language.text(f"diagnostics.openai.{key}") for key in _ACTIVITY_HEADERS
+        ))
+        self.openai_request_label.setText(self._language.text("diagnostics.openai.request_body"))
+        self.openai_response_label.setText(self._language.text("diagnostics.openai.response_body"))
         self.incident_message.setText(self._language.text("diagnostics.no_active_probe"))
         self._refresh()
         self._refresh_data_quality()
         self._refresh_research()
+        self._refresh_openai_activity()
 
     def _refresh(self) -> None:
         rows = [
@@ -297,6 +352,95 @@ class DiagnosticsPage(QtWidgets.QWidget):
             for column, value in enumerate(values):
                 self.research_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
 
+    def _refresh_openai_activity(self) -> None:
+        text = self._language.text
+        current = self._selected_activity()
+        current_id = current.request_id if current is not None else None
+        rows = tuple(sorted(
+            self._openai_activity, key=lambda row: row.started_at_utc, reverse=True,
+        ))
+        self._displayed_activity = rows
+        self.openai_activity_summary.setText(
+            text("diagnostics.openai.notice") if rows else text("diagnostics.openai.empty")
+        )
+        table = self.openai_activity_table
+        with QtCore.QSignalBlocker(table):
+            table.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                values = self._activity_row(row)
+                for column, value in enumerate(values):
+                    cell = QtWidgets.QTableWidgetItem(value)
+                    cell.setToolTip(value)
+                    if column == 3 and row.status in _ACTIVITY_COLORS:
+                        cell.setForeground(QtGui.QColor(_ACTIVITY_COLORS[row.status]))
+                    table.setItem(index, column, cell)
+            if rows:
+                selected = next(
+                    (i for i, row in enumerate(rows) if row.request_id == current_id), 0,
+                )
+                table.setCurrentCell(selected, 0)
+        self._refresh_activity_detail()
+
+    def _activity_row(self, row: OpenAIRequestActivity) -> tuple[str, ...]:
+        text = self._language.text
+        markets = ", ".join(
+            text(f"lab.market.{market}") if market in _CANONICAL_MARKETS else market
+            for market in row.markets
+        )
+        unavailable = text("diagnostics.openai.unavailable")
+        end_time = text("diagnostics.openai.pending") if row.status == "started" else unavailable
+        kind = row.kind if row.kind in _ACTIVITY_KINDS else "unknown"
+        state = row.status if row.status in _ACTIVITY_COLORS else "unknown"
+        return (
+            text(f"diagnostics.openai.kind.{kind}"),
+            _local_text(row.started_at_utc),
+            _local_text(row.finished_at_utc) if row.finished_at_utc is not None else end_time,
+            text(f"diagnostics.openai.state.{state}"),
+            row.model or unavailable,
+            markets or unavailable,
+            row.detail or text("diagnostics.openai.no_detail"),
+        )
+
+    @staticmethod
+    def _activity_payload_pane(
+        splitter: QtWidgets.QSplitter,
+    ) -> tuple[QtWidgets.QLabel, QtWidgets.QPlainTextEdit]:
+        pane = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(pane)
+        label = QtWidgets.QLabel()
+        editor = QtWidgets.QPlainTextEdit()
+        editor.setReadOnly(True)
+        editor.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        label.setBuddy(editor)
+        layout.addWidget(label)
+        layout.addWidget(editor)
+        splitter.addWidget(pane)
+        return label, editor
+
+    def _selected_activity(self) -> OpenAIRequestActivity | None:
+        index = self.openai_activity_table.currentRow()
+        if 0 <= index < len(self._displayed_activity):
+            return self._displayed_activity[index]
+        return None
+
+    def _refresh_activity_detail(self, *_args: object) -> None:
+        item = self._selected_activity()
+        text = self._language.text
+        no_selection = text("diagnostics.openai.select")
+        no_payload = text("diagnostics.openai.body_unavailable")
+        waiting = text("diagnostics.openai.awaiting_response")
+        self.openai_request_text.setPlaceholderText(no_payload if item else no_selection)
+        response_hint = waiting if item and item.status == "started" else no_payload
+        self.openai_response_text.setPlaceholderText(response_hint if item else no_selection)
+        payloads = (item.request_text or "", item.response_text or "") if item else ("", "")
+        for editor, previous, payload in zip(
+            (self.openai_request_text, self.openai_response_text),
+            self._activity_payloads, payloads, strict=True,
+        ):
+            if previous != payload:
+                editor.setPlainText(payload)
+        self._activity_payloads = payloads
+
     def _service_name(self, service_id: str) -> str:
         known = {
             "ig-rest",
@@ -338,3 +482,8 @@ def _utc_text(value: datetime | None) -> str:
     if value is None:
         return "N/A"
     return value.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _local_text(value: datetime) -> str:
+    moment = QtCore.QDateTime.fromMSecsSinceEpoch(int(value.timestamp() * 1000), QtCore.Qt.UTC)
+    return moment.toLocalTime().toString("dd/MM/yyyy HH:mm:ss")

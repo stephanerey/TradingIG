@@ -39,6 +39,7 @@ from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import (
     LedgerRow,
     OpportunityRow,
+    StatusPart,
     TradingWorkspace,
 )
 from trading_ig_assistant.utils.money import format_money
@@ -47,7 +48,8 @@ _PARIS = ZoneInfo("Europe/Paris")
 _WORKFLOW_REASONS = frozenset({
     "amount_cap", "await_fresh_signal", "demo_qualification", "expired",
     "exposure_unresolved", "history_unavailable", "ledger_unavailable", "outside_entry",
-    "position_cap", "product_unsupported",
+    "position_cap", "product_unsupported", "product_not_followed", "costs_unavailable",
+    "cfd_currency", "cfd_price_unit",
     "proposal_changed", "quote_changed", "read_only", "strategy_unapproved", "suspended",
 })
 _MANUAL_ERRORS = frozenset({
@@ -74,6 +76,21 @@ _SCANNER_QUOTE_ISSUES = _SCANNER_REFERENCE_ISSUES | {
 _WORKSPACE_SCANNER_STATES = _SCANNER_QUOTE_ISSUES | {
     "market_closed", "reference_missing", "warming_up",
 }
+_SCANNER_EVALUATED_STATES = frozenset({"candidate", "conflict", "restricted", "wait", "watch"})
+_SCANNER_TONES = {
+    "candidate": "ready",
+    "warming_up": "preparing",
+    "evaluating": "preparing",
+    "paused": "waiting",
+    "wait": "waiting",
+    "watch": "waiting",
+    "expired": "waiting",
+    "await_quote": "waiting",
+    "quote_stale": "waiting",
+    "quote_delayed": "waiting",
+    "reference_reception_stale": "waiting",
+    "reference_reception_delayed": "waiting",
+}
 
 
 def render_scanner_readiness(
@@ -85,15 +102,21 @@ def render_scanner_readiness(
     language: LanguageManager,
     now: datetime | None = None,
     sentiments: tuple[MarketSentiment, ...] = (),
+    followed_epics: frozenset[str] = frozenset(),
 ) -> None:
     rows = project_scanner_readiness(
         scanner, catalogue, header,
         now_utc=now if now is not None else datetime.now(UTC), sentiments=sentiments,
+        followed_epics=followed_epics,
     )
-    workspace.set_scanner_readiness(tuple(_scanner_reason(row, language) for row in rows))
+    workspace.set_scanner_readiness(tuple(_scanner_status(row, language) for row in rows))
 
 
 def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
+    return " · ".join(part.text for part in _scanner_status(row, language))
+
+
+def _scanner_status(row: ScannerReadiness, language: LanguageManager) -> tuple[StatusPart, ...]:
     group = (
         "workspace.scanner"
         if row.state in _WORKSPACE_SCANNER_STATES
@@ -104,53 +127,68 @@ def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
     reason = language.text(f"{group}.{row.state}").format(
         observed=row.observed_candles, required=row.required_candles, time=closed_at,
     )
-    parts = [row.name]
+    parts = [StatusPart(row.name)]
     if row.side is not None:
-        parts.append(language.text(f"workspace.scanner.signal_{row.side.value}"))
-    parts.append(reason)
+        parts.append(StatusPart(language.text(f"workspace.scanner.signal_{row.side.value}"),
+                                "ready"))
+    parts.append(StatusPart(reason, _SCANNER_TONES.get(row.state, "blocked")))
     if row.ranking_score is not None:
-        parts.append(language.text("workspace.scanner.ranking").format(
+        parts.append(StatusPart(language.text("workspace.scanner.ranking").format(
             score=format_money(row.ranking_score, decimal_point=_decimal_point(language)),
-        ))
+        )))
     if row.state == "candidate" and row.reason:
-        parts.append(workflow_status(row.reason, language=language))
+        parts.append(StatusPart(workflow_status(row.reason, language=language)))
     price_state = row.price_state or row.state
+    if price_state in _SCANNER_QUOTE_ISSUES and price_state != row.state:
+        parts.append(StatusPart(language.text(f"workspace.scanner.{price_state}"),
+                                _SCANNER_TONES.get(price_state, "blocked")))
+    evaluated = row.state in _SCANNER_EVALUATED_STATES
+    warming = row.state == "warming_up" or row.state in _SCANNER_QUOTE_ISSUES
+    if row.required_candles > 0 and (evaluated or warming or price_state in _SCANNER_QUOTE_ISSUES):
+        missing = max(0, row.required_candles - row.observed_candles)
+        count_key = "candles_ready" if evaluated and missing == 0 else "candle_count"
+        parts.append(StatusPart(language.text(f"workspace.scanner.{count_key}").format(
+            observed=row.observed_candles, required=row.required_candles,
+        ), "preparing" if missing else "ready"))
+        if missing > 0 and warming:
+            parts.append(StatusPart(language.text("workspace.scanner.candles_missing").format(
+                missing=missing,
+            ), "preparing"))
     if price_state in _SCANNER_QUOTE_ISSUES:
-        if price_state != row.state:
-            parts.append(language.text(f"workspace.scanner.{price_state}"))
-        if row.state != "warming_up":
-            parts.append(language.text("workspace.scanner.candle_count").format(
-                observed=row.observed_candles, required=row.required_candles,
-            ))
         received_at = _time(row.reference_received_at_utc, language)
         if closed_at:
-            parts.append(language.text("workspace.scanner.last_closed").format(time=closed_at))
+            parts.append(StatusPart(language.text("workspace.scanner.last_closed").format(
+                time=closed_at,
+            )))
         elif received_at and price_state in _SCANNER_REFERENCE_ISSUES:
-            parts.append(language.text("workspace.scanner.reference_received_at").format(
+            parts.append(StatusPart(language.text("workspace.scanner.reference_received_at").format(
                 time=received_at,
-            ))
+            )))
         elif quote_at and price_state == "quote_stale":
-            parts.append(language.text("workspace.scanner.quote_at").format(time=quote_at))
-    parts.extend(language.text(f"monitor.scanner.reason.{blocker}") for blocker in row.blockers)
+            parts.append(StatusPart(language.text("workspace.scanner.quote_at").format(
+                time=quote_at,
+            )))
+    parts.extend(StatusPart(language.text(f"monitor.scanner.reason.{blocker}"), "blocked")
+                 for blocker in row.blockers)
     if row.execution_cost_percent is not None:
-        parts.append(language.text("workspace.scanner.cost_share").format(
+        parts.append(StatusPart(language.text("workspace.scanner.cost_share").format(
             ratio=format_money(row.execution_cost_percent, decimal_point=_decimal_point(language)),
-        ))
+        )))
     event = row.calendar_event
     if event is not None:
         if row.calendar_hold_until_utc is not None:
-            parts.append(language.text("workspace.scanner.event_hold").format(
+            parts.append(StatusPart(language.text("workspace.scanner.event_hold").format(
                 event=event.title, time=_time(row.calendar_hold_until_utc, language, short=True),
-            ))
+            ), "waiting"))
         elif event.scheduled_date is not None:
-            parts.append(language.text("workspace.scanner.event_date_only").format(
+            parts.append(StatusPart(language.text("workspace.scanner.event_date_only").format(
                 event=event.title, date=event.scheduled_date.isoformat(),
-            ))
+            ), "waiting"))
         elif event.scheduled_at_utc is not None:
-            parts.append(language.text("workspace.scanner.event_scheduled").format(
+            parts.append(StatusPart(language.text("workspace.scanner.event_scheduled").format(
                 event=event.title, time=_time(event.scheduled_at_utc, language),
-            ))
-    return " · ".join(filter(None, parts))
+            )))
+    return tuple(part for part in parts if part.text)
 
 
 def render_workflow(
@@ -239,7 +277,8 @@ def _opportunity(
         quantity=ticket.size if ticket else None, stop=idea.stop, limit=idea.limit,
         risk=ticket.estimated_loss if ticket else None,
         risk_percent=ticket.risk_percent if ticket else None,
-        gain=ticket.estimated_target_gain if ticket else None, currency="EUR" if ticket else "",
+        gain=ticket.estimated_target_gain if ticket else None,
+        currency=(ticket.cfd_contract.currency if ticket.cfd_contract else "EUR") if ticket else "",
         technical=_score(idea.technical, language), news=_score(idea.news, language, signed=True),
         provenance=provenance, detail=_idea_detail(proposal, language), ai=ai,
     )
@@ -272,7 +311,10 @@ def _account_rows(
     can_manage: bool, now: datetime, attested: Mapping[str, WorkspaceProposal],
 ) -> tuple[LedgerRow, ...]:
     positions = tuple(
-        _position(row, quote, language, can_manage, now, attested.get(row.deal_reference))
+        _position(
+            row, quote, language, can_manage, now, attested.get(row.deal_reference),
+            scanner_managed=row.deal_id in ledger.scanner_position_ids,
+        )
         for row in ledger.positions
     )
     orders = tuple(_working_order(row, language) for row in ledger.orders)
@@ -296,7 +338,8 @@ def _account_rows(
 
 def _position(
     row: DemoPosition, quote: DemoQuote | None, language: LanguageManager,
-    can_manage: bool, now: datetime, matched: WorkspaceProposal | None,
+    can_manage: bool, now: datetime, matched: WorkspaceProposal | None, *,
+    scanner_managed: bool = False,
 ) -> LedgerRow:
     qualifies = is_pilot_position(row)
     pnl = None
@@ -316,7 +359,7 @@ def _position(
         detail=_with_link(
             language.text(key), matched.reference if matched else None, language, matched,
         ),
-        can_manage=can_manage and qualifies,
+        can_manage=can_manage and (qualifies or scanner_managed),
         pnl_estimate=pnl is not None,
     )
 

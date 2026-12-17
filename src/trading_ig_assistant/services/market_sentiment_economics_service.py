@@ -50,7 +50,7 @@ from trading_ig_assistant.services.replay_validation_service import fingerprint_
 from trading_ig_assistant.services.risk_engine import RiskEngine
 from trading_ig_assistant.services.ticket_builder import TicketBuilder, TicketValidationError
 
-REPLAY_OHLC_FILL_MODEL_VERSION = "replay-ohlc-paper-v1"
+REPLAY_OHLC_FILL_MODEL_VERSION = "replay-ohlc-paper-v2"
 
 
 class ReplayEconomicsVariant(StrEnum):

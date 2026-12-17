@@ -30,6 +30,7 @@ from trading_ig_assistant.domain.market_sentiment import MarketSentiment, Sentim
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.risk import ExposureState
 from trading_ig_assistant.domain.trading_preferences import TradingPreferences
+from trading_ig_assistant.services.openai_activity import OpenAIRequestActivity
 from trading_ig_assistant.services.paper_session import PaperTicketSubmission
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.models.scanner_ticket_status import ScannerTicketStatus
@@ -99,6 +100,7 @@ class PageRouter(QtCore.QObject):
         self._scanner_snapshot: ScannerVM | None = None
         self._archived_technical: tuple[ArchivedTechnicalNote, ...] = ()
         self._health_snapshot: tuple[HealthServiceVM, ...] = ()
+        self._openai_activity: tuple[OpenAIRequestActivity, ...] = ()
         self._data_quality_snapshot: tuple[MarketSeriesHealthVM, ...] = ()
         self._research_snapshot: tuple[ResearchExperimentVM, ...] = ()
         self._research_dashboard_snapshot: ResearchDashboardVM | None = None
@@ -233,6 +235,7 @@ class PageRouter(QtCore.QObject):
                     diagnostics.set_public_watch(self._market_watch_snapshot)
                 diagnostics.set_data_quality(self._data_quality_snapshot)
                 diagnostics.set_research(self._research_snapshot)
+                diagnostics.set_openai_activity(self._openai_activity)
                 page = diagnostics
             elif key == "history":
                 history = HistoryPage(self._language, self._strategy_lab_controller)
@@ -505,6 +508,12 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("diagnostics")
         if isinstance(page, DiagnosticsPage):
             page.set_health(snapshots)
+
+    def set_openai_activity(self, rows: tuple[OpenAIRequestActivity, ...]) -> None:
+        self._openai_activity = rows
+        page = self._pages.get("diagnostics")
+        if isinstance(page, DiagnosticsPage):
+            page.set_openai_activity(rows)
 
     @QtCore.pyqtSlot(object)
     def _open_archive_in_strategy_lab(self, selection: MarketSeriesHealthVM) -> None:

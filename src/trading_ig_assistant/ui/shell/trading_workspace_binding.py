@@ -23,6 +23,7 @@ from trading_ig_assistant.app.projections.scanner_assisted_news import (
     demo_news_scope,
     select_demo_pilot_news,
 )
+from trading_ig_assistant.app.projections.scanner_observation import project_scanner_observations
 from trading_ig_assistant.app.projections.trading_market_brief import (
     TradingMarketNote,
     project_trading_market_brief,
@@ -165,6 +166,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
     def set_followed(self, epics: tuple[str, ...]) -> None:
         if epics != self._followed:
             self._followed = epics
+            self.controller.set_followed_epics(epics)
             self._display_references = {
                 epic: reference for epic in epics
                 if (reference := resolve_ig_display_reference(
@@ -297,7 +299,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
             )
         render_scanner_readiness(
             self.workspace, scanner, catalogue, header, language=self.language, now=now,
-            sentiments=sentiments,
+            sentiments=sentiments, followed_epics=frozenset(self._followed),
         )
 
     def _render_market(
@@ -323,13 +325,24 @@ class TradingWorkspaceBinding(QtCore.QObject):
             row.reference_epic: row for row in scanner.rows
             if scanner.generation_id == header.generation_id
         }
+        observed_contracts = project_scanner_observations(
+            scanner, now_utc=now, rest_status=header.ig_rest_status,
+            stream_status=header.ig_stream_status, exact_contracts=True,
+        )
+        exact = {row.reference_epic: row for row in observed_contracts}
         rows = []
         for epic in self._followed:
             reference = self._display_references.get(epic)
             product = products.get(epic)
-            note = notes.get(reference.market) if reference is not None else None
+            contract = exact.get(epic)
+            market = (
+                CanonicalUnderlyingId(contract.underlying_id) if contract is not None
+                else reference.market if reference is not None else None
+            )
+            note = notes.get(market)
             label = product.name if product is not None else (
-                f"{note.name} · {epic}" if note is not None and epic != reference.reference_epic
+                f"{note.name} · {epic}" if note is not None and reference is not None
+                and epic != reference.reference_epic
                 else (note.name if note is not None else epic)
             )
             quote = "—"
@@ -367,7 +380,12 @@ class TradingWorkspaceBinding(QtCore.QObject):
                             f"Reference price {reference.reference_epic} · {source} · {stamp}.",
                         ))
             relation = ""
-            if reference is not None and note is not None:
+            if contract is not None and contract.technical_score is not None:
+                details.append(self._text(
+                    "Indicateurs calculés sur les bougies du contrat suivi.",
+                    "Indicators use candles of the followed contract.",
+                ))
+            elif reference is not None and note is not None:
                 if not reference.verified:
                     relation = self._text(
                         f"Référence indicative · {note.name}",
@@ -382,7 +400,9 @@ class TradingWorkspaceBinding(QtCore.QObject):
             technical = f"{format_money(note.technical_score)}/100" if (
                 note and note.technical_score is not None
             ) else "—"
-            if note is not None and note.technical_basis == "archive":
+            if contract is not None and contract.technical_score is not None:
+                technical = f"{format_money(contract.technical_score)}/100"
+            elif note is not None and note.technical_basis == "archive":
                 technical += self._text(" · archive", " · archive")
                 if note.technical_at_utc is not None:
                     details.append(self._text(
@@ -414,7 +434,10 @@ class TradingWorkspaceBinding(QtCore.QObject):
                         f"Contexte de fond {value} · {background.item.title}",
                         f"Background {value} · {background.item.title}",
                     ))
-            if note is None:
+            if contract is not None and contract.state == "warming_up":
+                counts = f"{contract.observed_candles}/{contract.required_candles}"
+                reason = self._text(f"Bougies M1 clôturées {counts}", f"Closed M1 candles {counts}")
+            elif note is None:
                 reason = self._text("Référence non identifiée", "No reference market identified")
             elif note.next_event is not None:
                 reason = note.next_event.title

@@ -17,6 +17,7 @@ from trading_ig_assistant.ui.pages.trading_workspace import (
 )
 from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
     _scanner_reason,
+    _scanner_status,
     render_scanner_readiness,
 )
 
@@ -103,7 +104,7 @@ def test_auto_hides_order_selection_and_emits_pause_intent(workspace):
     assert page.pause_button.isHidden()
 
 
-def test_empty_opportunities_show_readiness_and_account_change_clears_it(workspace):
+def test_readiness_remains_visible_with_opportunities_and_clears_at_account_change(workspace):
     page, _language = workspace
     page.set_status(account="IG DEMO", mode="read_only", scope="demo-1")
     page.set_scanner_readiness((
@@ -116,7 +117,7 @@ def test_empty_opportunities_show_readiness_and_account_change_clears_it(workspa
     assert page._scanner_read_only.isVisible()
 
     page.set_opportunities((_opportunity(),))
-    assert body.isHidden() or not body.isVisible()
+    assert body.isVisible()
     assert page.opportunities_table.isVisible()
 
     page.set_status(account="IG DEMO", mode="read_only", scope="demo-2")
@@ -199,6 +200,26 @@ def test_scanner_readiness_translates_multiple_blockers_with_the_main_state(work
     assert "Reference market missing from the loaded catalogue" in _scanner_reason(
         reference, language,
     )
+
+
+def test_scanner_readiness_colors_each_check_and_escapes_market_text(workspace):
+    page, language = workspace
+    restricted = ScannerReadiness(
+        "Or <Spot>", "restricted", None, 36, 24,
+        blockers=("execution_cost_input_missing", "missing_context", "missing_market_risk"),
+        price_state="quote_stale", side=SignalSide.BUY,
+    )
+    warming = ScannerReadiness("France 40", "warming_up", None, 5, 24)
+    lines = tuple(_scanner_status(row, language) for row in (restricted, warming))
+    page.set_scanner_readiness(lines)
+    html = page.findChild(QtWidgets.QLabel, "workspaceScannerReadiness").text()
+    assert "Or &lt;Spot&gt;" in html and "Or <Spot>" not in html
+    assert 'color:#7be0b6">Signal d’achat détecté' in html
+    assert 'color:#f8cb82">Cotation de référence périmée' in html
+    for label in ("Coûts d’exécution indisponibles", "Contexte du marché indisponible",
+                  "Risque de marché non évalué"):
+        assert f'color:#ff9da1">{label}' in html
+    assert "#93caff" in html and "5/24 bougies M1 clôturées" in html
 
 
 def test_ledger_keeps_missed_candidates_and_closed_trades_separate(workspace):

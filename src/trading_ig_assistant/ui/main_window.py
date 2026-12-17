@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant import __version__
 from trading_ig_assistant.adapters.credentials import SecretValue, build_default_credential_store
 from trading_ig_assistant.adapters.ig_rest import (
     HistoricalPriceFetchResult,
@@ -476,7 +477,7 @@ class MainWindow(QtWidgets.QMainWindow):
     ) -> None:
         super().__init__()
         LOGGER.debug("MainWindow initialization start")
-        self.setWindowTitle("Trading IG Assistant - analyse et simulation locale")
+        self.setWindowTitle(f"Trading IG Assistant v{__version__} - analyse et simulation locale")
         self.resize(1280, 820)
         self._config_path = default_config_path()
         self._paper_database_path = paper_database_path or default_paper_database_path()

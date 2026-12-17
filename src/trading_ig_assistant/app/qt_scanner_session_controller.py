@@ -68,6 +68,13 @@ from trading_ig_assistant.services.technical_research_journal import (
     TechnicalResearchRecorder,
 )
 
+# Observed IG watchlist contracts. Their own PRICE series supplies levels.
+_WATCHED_CFD_MARKETS = {
+    "IX.D.NASDAQ.IEN.IP": CanonicalUnderlyingId.US_TECH_100,
+    "CC.D.CL.UME.IP": CanonicalUnderlyingId.US_CRUDE,
+    "EN.D.CL.FWE3.IP": CanonicalUnderlyingId.US_CRUDE,
+}
+
 
 class ScannerSessionController(QtCore.QObject):
     """Ingest chart ticks only; never loads history and never creates an order."""
@@ -223,7 +230,7 @@ class ScannerSessionController(QtCore.QObject):
 
     @QtCore.pyqtSlot(object)
     def ingest_product_chart_update(self, value: object) -> None:
-        """Analyze exact-product M1 candles when its reference CHART is unavailable."""
+        """Keep levels on the followed CFD's own series, with a fallback for denied CHARTs."""
 
         if not isinstance(value, ChartCandleUpdate):
             return
@@ -231,10 +238,27 @@ class ScannerSessionController(QtCore.QObject):
         if connection is None:
             return
         try:
-            configured_binding = self._configured_bindings.resolve(value.epic)
+            exact_binding = self._product_fallback_bindings.resolve(value.epic)
         except MarketNavigationCatalogError:
             return
-        if configured_binding.reference_epic not in self._unavailable_reference_epics:
+        references = dict(INITIAL_IG_REFERENCE_EPICS)
+        reference_epic = references[exact_binding.canonical_underlying_id]
+        try:
+            reference_epic = self._configured_bindings.resolve(value.epic).reference_epic
+        except MarketNavigationCatalogError:
+            pass
+        fallback = reference_epic in self._unavailable_reference_epics
+        followed = self._config.followed_epics_for(
+            connection.environment, connection.current_account_id,
+        )
+        exact_variant = (
+            value.epic != reference_epic and value.epic in followed
+            and any(
+                row.epic == value.epic and row.product_type == ProductType.CASH_OR_DFB.value
+                for row in self._runtime.read_catalogue().rows
+            )
+        )
+        if not (fallback or exact_variant):
             return
         try:
             self._product_fallback_candles.ingest_m1_update(
@@ -260,23 +284,27 @@ class ScannerSessionController(QtCore.QObject):
         )
         if observed is None:
             return
-        required = self._required_closed_candles_for_underlying(
-            configured_binding.canonical_underlying_id,
-            connection.current_account_id,
-        )
-        self._runtime.publish_scanner_candle_progress(
-            generation_id=self._runtime.generation_id,
-            reference_epic=configured_binding.reference_epic,
-            observed_candles=observed,
-            required_candles=required,
-            generated_at_utc=self._now_provider(),
-        )
+        if fallback:
+            required = self._required_closed_candles_for_underlying(
+                exact_binding.canonical_underlying_id, connection.current_account_id,
+            )
+            self._runtime.publish_scanner_candle_progress(
+                generation_id=self._runtime.generation_id,
+                reference_epic=reference_epic,
+                observed_candles=observed,
+                required_candles=required,
+                generated_at_utc=self._now_provider(),
+            )
         if observed < 2:
             return
         self._run_analysis(
             scanner=self._product_fallback_scanner,
             binding_registry=self._product_fallback_bindings,
-            provenance_marker="gui-v2:exact-product-price-candle-fallback",
+            provenance_marker=(
+                "gui-v2:exact-product-price-candle-fallback" if fallback
+                else "gui-v2:followed-cfd-price-candles"
+            ),
+            exact_epic=None if fallback else value.epic,
         )
 
     def _changed_closed_candle_count(
@@ -301,7 +329,7 @@ class ScannerSessionController(QtCore.QObject):
 
         observed = len(chart_series_to_closed_indicator_input(series).candles)
         self._candle_progress[key] = (trailing_start, observed)
-        if previous is not None and previous[1] == observed:
+        if previous == (trailing_start, observed):
             return None
         return observed
 
@@ -311,6 +339,7 @@ class ScannerSessionController(QtCore.QObject):
         scanner: ScannerRuntimeBatchService | None = None,
         binding_registry: IGProductMarketBindingRegistry | None = None,
         provenance_marker: str | None = None,
+        exact_epic: str | None = None,
     ) -> None:
         connection = self._runtime.active_ig_connection
         if connection is None:
@@ -318,6 +347,8 @@ class ScannerSessionController(QtCore.QObject):
         generation = self._runtime.generation_id
         now = self._now_provider()
         catalogue = self._runtime.read_catalogue().rows
+        if exact_epic is not None:
+            catalogue = tuple(row for row in catalogue if row.epic == exact_epic)
         products = tuple(_product_from_row(row) for row in catalogue)
         if not products:
             return
@@ -462,6 +493,7 @@ class ScannerSessionController(QtCore.QObject):
             result=result,
             binding_registry=binding_registry or self._bindings,
             generated_at_utc=now,
+            update_market_rows=exact_epic is None,
         )
         if published and self._research_recorder is not None:
             try:
@@ -544,8 +576,16 @@ def _exact_product_analysis_registry(
 ) -> IGProductMarketBindingRegistry:
     """Keep exact product identity when M1 candles originate from its PRICE stream."""
 
-    return IGProductMarketBindingRegistry(
-        tuple(
+    by_product = {
+        epic: IGProductMarketBinding(
+            product_epic=epic, canonical_underlying_id=market, reference_epic=epic,
+            provenance=("local-evidence:ig-followed-cfd-epic",),
+        )
+        for epic, market in _WATCHED_CFD_MARKETS.items()
+    }
+    by_product.update(
+        (
+            binding.product_epic,
             IGProductMarketBinding(
                 product_epic=binding.product_epic,
                 canonical_underlying_id=binding.canonical_underlying_id,
@@ -555,9 +595,10 @@ def _exact_product_analysis_registry(
                     "gui-v2:exact-product-price-candle-fallback",
                 ),
             )
-            for binding in configured.bindings()
         )
+        for binding in configured.bindings()
     )
+    return IGProductMarketBindingRegistry(tuple(by_product.values()))
 
 
 def _enum_or_default(enum_type: object, value: str, default: object) -> object:

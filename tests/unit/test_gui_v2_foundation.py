@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from trading_ig_assistant import __version__
 from trading_ig_assistant.app.config import AppConfig, WorkspaceState, load_config
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.account_projection import (
@@ -182,9 +183,10 @@ def test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime() 
     assert runtime.read_account_header().ig_rest_status == "disconnected"
 
     window.set_locale("en_US")
-    assert window.windowTitle() == "TradingIG — Analysis and Simulation"
+    assert window.windowTitle() == f"TradingIG v{__version__} — Analysis and Simulation"
     assert window.sidebar._buttons["scanner"].text() == "Markets / Scanner"
     window.set_locale("fr_FR")
+    assert window.windowTitle() == f"TradingIG v{__version__} — Analyse et Simulation"
     assert window.sidebar._buttons["scanner"].text() == "Marchés / Scanner"
     window.close()
     app.processEvents()

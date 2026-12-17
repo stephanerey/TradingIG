@@ -44,6 +44,7 @@ class OpenAIContextProviderConfig:
     timeout_seconds: float = 30.0
     max_request_bytes: int = 256_000
     max_response_bytes: int = 1_000_000
+    output_token_limit: int = 2_000
 
     def __init__(
         self,
@@ -55,6 +56,7 @@ class OpenAIContextProviderConfig:
         timeout_seconds: float = 30.0,
         max_request_bytes: int = 256_000,
         max_response_bytes: int = 1_000_000,
+        output_token_limit: int = 2_000,
     ) -> None:
         object.__setattr__(self, "model", model.strip())
         object.__setattr__(
@@ -67,6 +69,7 @@ class OpenAIContextProviderConfig:
         object.__setattr__(self, "timeout_seconds", timeout_seconds)
         object.__setattr__(self, "max_request_bytes", max_request_bytes)
         object.__setattr__(self, "max_response_bytes", max_response_bytes)
+        object.__setattr__(self, "output_token_limit", output_token_limit)
         self._validate()
 
     def _validate(self) -> None:
@@ -76,8 +79,8 @@ class OpenAIContextProviderConfig:
             raise ValueError("OpenAI Responses endpoint must use the pinned official HTTPS URL")
         if self.timeout_seconds <= 0:
             raise ValueError("OpenAI timeout must be positive")
-        if not 1 <= self.max_output_tokens <= 2_000:
-            raise ValueError("OpenAI max output tokens must be between 1 and 2000")
+        if not 1 <= self.max_output_tokens <= self.output_token_limit <= 6_000:
+            raise ValueError("OpenAI max output tokens exceed the configured limit")
         if self.max_request_bytes <= 0 or self.max_response_bytes <= 0:
             raise ValueError("OpenAI request and response limits must be positive")
 

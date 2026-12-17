@@ -60,6 +60,7 @@ def project_scanner_observations(
     stream_status: str,
     sentiments: tuple[MarketSentiment, ...] = (),
     retain_current_during_evaluation: bool = False,
+    exact_contracts: bool = False,
 ) -> tuple[ScannerObservationRow, ...]:
     if not _is_utc(now_utc):
         raise ValueError("scanner observation timestamps must use UTC")
@@ -75,12 +76,13 @@ def project_scanner_observations(
         for assessment in sentiments
         if assessment.horizon is SentimentHorizon.INTRADAY
     }
+    rows = snapshot.execution_rows if exact_contracts else snapshot.rows
     return tuple(
         _with_context(
             _observation(row, now_utc, state, retain_current_during_evaluation),
             assessments.get(row.underlying_id), now_utc,
         )
-        for row in snapshot.rows
+        for row in rows
     )
 
 

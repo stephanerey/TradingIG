@@ -183,6 +183,7 @@ class MarketWatchController(QtCore.QObject):
         *,
         openai_key_reader: Callable[[], str] | None = None,
         analysis_runner: Callable[..., MarketNewsAssessment] = run_market_news_analysis,
+        automatic_analysis_runner: Callable[..., MarketNewsAssessment] | None = None,
         now_provider: Callable[[], datetime] = lambda: datetime.now(UTC),
         auto_start_public: bool = False,
         save_auto_start_public: Callable[[bool], None] | None = None,
@@ -191,6 +192,7 @@ class MarketWatchController(QtCore.QObject):
         self._service = service
         self._openai_key_reader = openai_key_reader or (lambda: "")
         self._analysis_runner = analysis_runner
+        self._automatic_analysis_runner = automatic_analysis_runner or analysis_runner
         self._now = now_provider
         self._news_worker: _MarketNewsAnalysisWorker | None = None
         self._automatic_news_worker: _AutomaticMarketNewsWorker | None = None
@@ -512,7 +514,7 @@ class MarketWatchController(QtCore.QObject):
             preference,
             self._service,
             self._openai_key_reader,
-            self._analysis_runner,
+            self._automatic_analysis_runner,
             self._now,
             self,
         )

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from trading_ig_assistant.app.projections.barrier_demo import (
     DemoBarrierObservation,
+    ig_contract_point_value,
     merge_demo_barrier_quote,
 )
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
@@ -44,6 +45,9 @@ class ProductRowVM:
     metadata_source: str | None = None
     demo_barrier: DemoBarrierObservation | None = None
     status_provenance: MarketStatusEvidence | None = None
+    expiry: str | None = None
+    point_value: Decimal | None = None
+    exact_identity: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,7 @@ def build_catalogue_projection(
                 lot_size=_decimal(product.lot_size),
                 ko_level=_decimal(product.ko_level),
                 strike=_decimal(product.strike),
+                expiry=product.expiry,
                 metadata_source=source,
                 status_provenance=(
                     MarketStatusEvidence(product.status, source, generated_at_utc)
@@ -163,6 +168,12 @@ def merge_catalogue_product_details(
     """Merge one explicit REST details lookup without replacing live quote evidence."""
 
     classified_exactly = exact_product_identity and product.product_type is not ProductType.UNKNOWN
+    details = product.raw.get("details")
+    instrument = details.get("instrument") if isinstance(details, dict) else None
+    quote_details = details.get("snapshot") if isinstance(details, dict) else None
+    point_value = ig_contract_point_value(instrument, quote_details) if (
+        classified_exactly and isinstance(instrument, dict) and isinstance(quote_details, dict)
+    ) else None
     if classified_exactly and product.product_type is not ProductType.BARRIER:
         demo_barrier = None
     rows: list[ProductRowVM] = []
@@ -206,6 +217,9 @@ def merge_catalogue_product_details(
                 lot_size=_decimal(product.lot_size),
                 ko_level=_decimal(product.ko_level),
                 strike=_decimal(product.strike),
+                expiry=product.expiry or row.expiry,
+                point_value=point_value,
+                exact_identity=classified_exactly,
                 metadata_source="ig-rest-market-details",
                 demo_barrier=demo_barrier,
                 status_provenance=status_evidence,

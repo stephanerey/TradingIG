@@ -1,5 +1,40 @@
 # CURRENT_STATE.md — TradingIG
 
+## CFD suivis et journal des requêtes OpenAI — 2026-12-16
+
+- Le Scanner conserve une évaluation par EPIC pour les séries propres
+  aux CFD suivis. DEMO et LIVE utilisent les permissions, plafonds et
+  qualifications du compte. La fiche IG doit confirmer les unités et
+  la valeur du point dans la devise du compte. Les Stops et clôtures
+  des positions du Scanner conservent le même contrat.
+- **Diagnostics → Requêtes IA** indique les heures, le type d’appel,
+  le modèle et la réponse ou l’erreur. Les contenus expurgés sont
+  visibles pendant la session. Le journal conserve les métadonnées.
+- Les étapes du Scanner et les motifs de blocage sont détaillés et
+  colorés dans le Tableau de bord. Le diagnostic historique sur l’or
+  et les conditions du parcours multi-contrat sont documentés.
+  [Constats](codex/tasks/2026-12-16_market-plans/findings.md)
+
+## Plans de marché consultatifs — 2026-12-16
+
+- **Tableau de bord → Plans de marché** présente cinq sous-jacents dès la
+  connexion IG, avant la qualification du Scanner. La vue indique le
+  scénario, la condition de réexamen, la cotation Bid et Ask, les niveaux
+  et les contrats observés. Les alertes locales suivent une transition de
+  plan et restent actives pendant que la fenêtre est en arrière-plan.
+- **Paramètres → Automatisation** configure séparément la vue et son
+  actualisation IA. Une analyse OpenAI utilise une recherche commune et
+  une demande structurée, soit deux unités du budget quotidien partagé.
+  Les deux requêtes passent hors du thread graphique. Au retour, seules
+  les données datées de la session courante peuvent enrichir la vue.
+- Le journal consigne la création et les révisions d’un plan, le contexte
+  reçu, les cotations et les issues observées. Le parcours consultatif
+  ne possède aucune dépendance au circuit de mutation IG.
+- Le simulateur compte le spread et le glissement une fois. Le rejeu
+  France 40 du 15 décembre à 8 h 27 retrouve 0,54 R au prix Ask et le
+  témoin du Scanner à 67,65/100.
+  [Audit du journal et commande de rejeu](codex/tasks/2026-12-16_market-plans/audit.md)
+
 ## Indicateurs des valeurs suivies et calendrier — 2026-12-15
 
 - Les graphiques des valeurs suivies calculent les indicateurs sur les
