@@ -1,0 +1,105 @@
+{
+  "fixture": "Offline, synthetic Responses, no broker",
+  "qt": [
+    "Manuel · Recherche Web en cours · Analyse des plans sur demande · Quota auto restant 0/0 · Clic manuel potentiellement facturé hors quota auto",
+    "Recherche Web · TIMEOUT · Couverture Web dégradée · Relance disponible · Analyse des plans sur demande · Quota auto restant 0/0 · Clic manuel potentiellement facturé hors quota auto · Dernière tentative IA 17/12 07:42:00 UTC",
+    "Manuel · Recherche Web en cours · Analyse des plans sur demande · Quota auto restant 0/0 · Clic manuel potentiellement facturé hors quota auto · Dernière tentative IA 17/12 07:42:00 UTC",
+    "Manuel · synthèse des cinq marchés en cours · Analyse des plans sur demande · Quota auto restant 0/0 · Clic manuel potentiellement facturé hors quota auto · Dernière tentative IA 17/12 07:43:50 UTC",
+    "Analyse OpenAI validée · 0 plan exploitable · voir les motifs dans chaque fiche · Analyse des plans sur demande · Quota auto restant 0/0 · Clic manuel potentiellement facturé hors quota auto · Dernière tentative IA 17/12 07:44:55 UTC · Dernier succès 17/12 07:45:15 UTC"
+  ],
+  "requests": [
+    {
+      "request_id": "5e955e97b4fc4ccf85a1e20051c3884a",
+      "kind": "plans_web",
+      "model": "gpt-6.3-astra",
+      "markets": [
+        "FRANCE_40",
+        "GERMANY_40",
+        "SPOT_GOLD",
+        "US_CRUDE",
+        "US_TECH_100"
+      ],
+      "started_at_utc": "2026-12-17 07:42:00+00:00",
+      "finished_at_utc": "2026-12-17 07:43:50+00:00",
+      "status": "failed",
+      "detail": "TIMEOUT",
+      "origin": "manual",
+      "cycle_id": "58cfcbc509fe43b59c2afaca5a4a3491",
+      "provider_request_id": "",
+      "timeout_seconds": 110.0,
+      "duration_seconds": 110.0,
+      "delivery": "no_response",
+      "validation": "TIMEOUT",
+      "scenario_count": null,
+      "rejections": [],
+      "retained": 0,
+      "cycle_status": "failed"
+    },
+    {
+      "request_id": "372e574ea4574d148fb544fe37aa4292",
+      "kind": "plans_web",
+      "model": "gpt-6.3-astra",
+      "markets": [
+        "FRANCE_40",
+        "GERMANY_40",
+        "SPOT_GOLD",
+        "US_CRUDE",
+        "US_TECH_100"
+      ],
+      "started_at_utc": "2026-12-17 07:43:50+00:00",
+      "finished_at_utc": "2026-12-17 07:44:55+00:00",
+      "status": "response",
+      "detail": "",
+      "origin": "manual",
+      "cycle_id": "6dc99b2d4f2b4cbcad964a7faea4b9ef",
+      "provider_request_id": "req_fixture",
+      "timeout_seconds": 110.0,
+      "duration_seconds": 65.0,
+      "delivery": "received",
+      "validation": "VALID",
+      "scenario_count": null,
+      "rejections": [
+        "FRANCE_40_WAIT",
+        "GERMANY_40_WAIT",
+        "SPOT_GOLD_WAIT",
+        "US_CRUDE_WAIT",
+        "US_TECH_100_WAIT"
+      ],
+      "retained": 0,
+      "cycle_status": "validated"
+    },
+    {
+      "request_id": "eba774a0a63a46b5b01f0421d2b63034",
+      "kind": "plans_structured",
+      "model": "gpt-6.3-astra",
+      "markets": [
+        "FRANCE_40",
+        "GERMANY_40",
+        "SPOT_GOLD",
+        "US_CRUDE",
+        "US_TECH_100"
+      ],
+      "started_at_utc": "2026-12-17 07:44:55+00:00",
+      "finished_at_utc": "2026-12-17 07:45:15+00:00",
+      "status": "response",
+      "detail": "",
+      "origin": "manual",
+      "cycle_id": "6dc99b2d4f2b4cbcad964a7faea4b9ef",
+      "provider_request_id": "req_fixture",
+      "timeout_seconds": 60.0,
+      "duration_seconds": 20.0,
+      "delivery": "received",
+      "validation": "VALID",
+      "scenario_count": 5,
+      "rejections": [
+        "FRANCE_40_WAIT",
+        "GERMANY_40_WAIT",
+        "SPOT_GOLD_WAIT",
+        "US_CRUDE_WAIT",
+        "US_TECH_100_WAIT"
+      ],
+      "retained": 0,
+      "cycle_status": "validated"
+    }
+  ]
+}

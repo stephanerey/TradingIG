@@ -43,6 +43,42 @@ _GENERAL_US_TECH = {
 }
 
 
+_SOCIAL = (
+    "x.com", "twitter.com", "truthsocial.com", "facebook.com", "fb.com", "instagram.com",
+    "tiktok.com", "reddit.com", "threads.net", "t.co",
+)
+_RUMOR = re.compile(r"\b(?:rumou?rs?|rumou?red|reportedly|unconfirmed|rumeurs?|non confirme\w*)\b")
+_POLICY_CHANGE = re.compile(
+    r"\b(?:cuts?|raises?|raised|hikes?|hiked|reduce[ds]?|lowers?|lowered|increase[ds]?|"
+    r"holds?|held|maintain\w*|unchanged|tighten\w*|easing|reduc\w*|releve\w*|baisse\w*)\b"
+)
+_POLICY_SUBJECT = re.compile(
+    r"\b(?:rates?|yields?|monetary policy|asset purchases?|bond purchases?|"
+    r"quantitative (?:easing|tightening)|taux|politique monetaire)\b"
+)
+
+
+def trusted_market_source(title: str, url: str | None, verification: str) -> bool:
+    """Only independent, attributed evidence may stand for a rumour or a social post."""
+    return bool(verification == "official" and url and independent_reference(title, url))
+
+
+def independent_reference(title: str, url: str) -> bool:
+    """A social platform or a headline reporting hearsay cannot corroborate a claim."""
+    if _RUMOR.search(normalize_headline(title)):
+        return False
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    return bool(host) and not any(host == site or host.endswith("." + site) for site in _SOCIAL)
+
+
+def monetary_policy_change(item: WatchItem) -> bool:
+    if any(tag in {"fed-rate-action:raise", "fed-rate-action:lower", "fed-rate-action:maintain"}
+           for tag in item.tags):
+        return True
+    title = normalize_headline(item.title)
+    return bool(_POLICY_SUBJECT.search(title) and _POLICY_CHANGE.search(title))
+
+
 def official_policy_markets(source_id: str, headline: str) -> tuple[Market, ...]:
     title = normalize_headline(headline)
     if source_id == "council-eu-press-rss":
@@ -104,6 +140,11 @@ def market_news_relevance_rank(market: Market, item: WatchItem) -> int:
             or (url.hostname == "www.consilium.europa.eu" and _ENERGY_POLICY.search(title))
             else 0
         )
+    if (
+        item.category is Category.CENTRAL_BANK and not monetary_policy_change(item)
+        and not _POLICY_SUBJECT.search(title) and "fomc" not in title
+    ):
+        return 0
     if market is Market.SPOT_GOLD:
         return 2 if item.category in _GENERIC_GOLD else 0
     return 2 if item.category in _GENERAL_US_TECH else 0

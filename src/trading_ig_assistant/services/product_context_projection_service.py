@@ -25,10 +25,14 @@ from trading_ig_assistant.domain.macro_context import (
     MacroRibbonState,
     MarketRegime,
 )
-from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+from trading_ig_assistant.domain.market_navigation import (
+    SPOT_GOLD_REFERENCE_EPIC,
+    IGProductMarketBinding,
+)
 from trading_ig_assistant.domain.products import (
     AssetClass,
     ProductDirection,
+    ProductType,
     TradableProduct,
 )
 from trading_ig_assistant.services.macro_context_service import MacroContextService
@@ -246,7 +250,10 @@ def _market_bias(
     macro_state: MacroRibbonState,
 ) -> tuple[str, DirectionalBias]:
     normalized_name = _normalize(product.name)
-    if "gold" in normalized_name or "or spot" in normalized_name:
+    if (
+        product.epic == SPOT_GOLD_REFERENCE_EPIC and product.asset_class is AssetClass.COMMODITIES
+        and product.product_type is ProductType.CASH_OR_DFB and product.expiry in (None, "-", "DFB")
+    ) or "gold" in normalized_name or "or spot" in normalized_name:
         return "gold", macro_state.gold_bias
     if product.asset_class is AssetClass.INDICES:
         return "index", macro_state.index_bias

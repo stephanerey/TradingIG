@@ -64,3 +64,71 @@ def test_concurrent_process_reservations_cannot_claim_the_same_slot(tmp_path):
         results = list(executor.map(reserve, range(4)))
     assert results.count(AutoNewsReservation.RESERVED) == 1
     assert results.count(AutoNewsReservation.DEFERRED) == 3
+
+
+def test_phased_budget_only_counts_sent_requests_even_after_reopening(tmp_path):
+    store = SQLiteStore(tmp_path / "phases.sqlite")
+    store.initialize()
+
+    def ledger():
+        return AutomaticMarketNewsBudget(JournalEventRepository(store))
+
+    options = dict(max_requests_per_day=2, now_utc=_NOW)
+    assert ledger().status(max_requests_per_day=0, now_utc=_NOW).reason == "disabled"
+    assert ledger().status(
+        max_requests_per_day=1, now_utc=_NOW, request_count=2,
+    ).reason == "insufficient_limit"
+    cancelled = ledger().claim_analysis("plan", request_count=2, **options)
+    assert ledger().status(**options).remaining == 0
+    assert ledger().claim_news(_request(), **options).reason == "daily_limit"
+    cancelled.release()
+    cancelled.release()
+    assert ledger().status(**options).reason == "ready"
+    assert ledger().status(**options).remaining == 2
+
+    timeout = ledger().claim_analysis("plan", request_count=2, **options)
+    assert timeout.status is AutoNewsReservation.RESERVED
+    timeout.mark_sent()
+    timeout.release()
+    status = ledger().status(**options)
+    assert status.remaining == 1 and status.reason == "cooldown"
+    assert status.next_utc == _NOW + timedelta(minutes=5)
+    options["now_utc"] = status.next_utc
+    assert ledger().claim_analysis("plan", **options).reason == "duplicate"
+    assert ledger().claim_analysis("new", request_count=2, **options).reason == "daily_limit"
+    assert ledger().reserve(_request(), **options) is AutoNewsReservation.RESERVED
+    assert ledger().status(**options).remaining == 0
+
+
+def test_last_slot_shared_by_plans_and_watch_cannot_be_overdrawn(tmp_path):
+    store = SQLiteStore(tmp_path / "race.sqlite")
+    store.initialize()
+    budget = AutomaticMarketNewsBudget(JournalEventRepository(store))
+    assert budget.reserve_analysis(
+        "prior", max_requests_per_day=2, now_utc=_NOW - timedelta(minutes=5),
+    ) is AutoNewsReservation.RESERVED
+
+    def claim(index):
+        current = AutomaticMarketNewsBudget(JournalEventRepository(store))
+        options = dict(max_requests_per_day=2, now_utc=_NOW)
+        if index % 2:
+            return current.claim_analysis("group", request_count=2, **options)
+        return current.claim_news(_request(), **options)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(claim, range(6)))
+    assert all(lease.reason == "daily_limit" for lease in results[1::2])
+    assert sum(lease.status is AutoNewsReservation.RESERVED for lease in results) == 1
+    assert budget.status(max_requests_per_day=2, now_utc=_NOW).remaining == 0
+
+
+def test_automatic_cooldown_crosses_utc_midnight_but_the_daily_count_resets(tmp_path):
+    store = SQLiteStore(tmp_path / "midnight.sqlite")
+    store.initialize()
+    budget = AutomaticMarketNewsBudget(JournalEventRepository(store))
+    before = _NOW.replace(hour=23, minute=59, second=30)
+    budget.reserve_analysis("last", max_requests_per_day=1, now_utc=before)
+    after = before + timedelta(seconds=30)
+    status = budget.status(max_requests_per_day=1, now_utc=after)
+    assert status.remaining == 1 and status.reason == "cooldown"
+    assert status.next_utc == before + timedelta(minutes=5)

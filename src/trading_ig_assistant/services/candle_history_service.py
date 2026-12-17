@@ -69,6 +69,18 @@ class CandleHistoryService:
             tuple[CandleSource, ...],
         ] = {}
 
+    def snapshot_for_scan(self) -> CandleHistoryService:
+        # The values are immutable tuples of frozen candles. Subsequent ticks
+        # replace whole tuples. No worker accesses the live session dictionaries.
+        view = CandleHistoryService(
+            market_candle_repository=self._market_candle_repository,
+            now_provider=self._now_provider,
+        )
+        view._session_m1_candles = self._session_m1_candles.copy()
+        view._hydrated_session_keys = self._hydrated_session_keys.copy()
+        view._session_sources = self._session_sources.copy()
+        return view
+
     @property
     def current_series(self) -> ChartCandleSeries | None:
         return self._current_series

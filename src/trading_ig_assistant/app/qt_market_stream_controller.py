@@ -12,6 +12,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_E
 from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.adapters.ig_streaming import IGStreamingAdapter, StreamingEventSink
 from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.app.projections.cfd_fx_quote import EUR_USD_EPIC
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.streaming_bridge import StreamingEventBridge
@@ -69,7 +70,7 @@ DEFAULT_PRIORITY_REFERENCE_EPICS = (
     "IX.D.SPTRD.IFE.IP",  # US 500
     "IX.D.DOW.IFE.IP",  # Wall Street
     "IX.D.FTSE.IFE.IP",  # FTSE 100
-    "CS.D.EURUSD.CEF.IP",  # EUR/USD
+    EUR_USD_EPIC,
     "CS.D.GBPUSD.CFD.IP",  # GBP/USD
 )
 
@@ -81,6 +82,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
     chart_update_received = QtCore.pyqtSignal(object)
     chart_market_unavailable = QtCore.pyqtSignal(str)
     quote_received = QtCore.pyqtSignal(object)
+    reference_price = QtCore.pyqtSignal(object)
+    reference_coverage = QtCore.pyqtSignal(object)
     error = QtCore.pyqtSignal(str)
 
     def __init__(
@@ -92,6 +95,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
         item_budget: int = CATALOGUE_STREAM_ITEM_BUDGET,
         priority_epics: tuple[str, ...] = DEFAULT_PRIORITY_REFERENCE_EPICS,
         chart_epics: tuple[str, ...] = (),
+        plan_price_epics: tuple[str, ...] = (),
         manual_demo_enabled: bool = False,
         manual_live_enabled: bool = False,
     ) -> None:
@@ -102,9 +106,18 @@ class CatalogueMarketStreamController(QtCore.QObject):
         self._adapter: MarketStreamAdapter | None = None
         self._bridge: StreamingEventBridge | None = None
         self._stream_connection: ActiveIGConnection | None = None
+        self._stream_session: IGSession | None = None
+        self._stream_account_id: str | None = None
+        self._focused_epic = ""
+        self._fx_only: set[str] = set()
         self._generation_id: int | None = None
         self._epics: tuple[str, ...] = ()
         self._catalogue_total = 0
+        self._plan_prices = tuple(dict.fromkeys(epic for epic in plan_price_epics if epic))
+        self._advisory_only: frozenset[str] = frozenset()
+        self._last_coverage: dict[str, tuple[str, str]] | None = None
+        self._stopping = False
+        self.coverage_changed.connect(self._reference_status)
         self._state = "disconnected"
         self._chart_epics = tuple(dict.fromkeys(epic for epic in chart_epics if epic))
         price_capacity = CATALOGUE_STREAM_ITEM_BUDGET - len(self._chart_epics)
@@ -137,6 +150,27 @@ class CatalogueMarketStreamController(QtCore.QObject):
     @property
     def subscribed_epics(self) -> tuple[str, ...]:
         return self._epics
+
+    def _reference_status(self, state: str, *_counts: int) -> None:
+        if not self._plan_prices:
+            return
+
+        def status(epic: str, scope: tuple[str, ...], denied: set[str]) -> str:
+            if epic in denied:
+                return "refusé"
+            if state in ("disconnected", "failed", "stale"):
+                return "interrompu"
+            return "demandé" if epic in scope else "hors abonnement"
+
+        coverage = {
+            epic: (
+                status(epic, self._epics, self._unavailable_price_epics),
+                status(epic, self._chart_epics, self._unavailable_chart_epics),
+            ) for epic in self._plan_prices
+        }
+        if coverage != self._last_coverage:
+            self._last_coverage = coverage
+            self.reference_coverage.emit(coverage)
 
     def sync_inventory(self, snapshot: object) -> None:
         from trading_ig_assistant.app.projections.catalogue import CatalogueVM
@@ -195,9 +229,32 @@ class CatalogueMarketStreamController(QtCore.QObject):
         )
         self._apply_scope()
 
+    @QtCore.pyqtSlot(str)
+    def focus_contract(self, epic: str) -> None:
+        """Reserve PRICE for one exact catalogue selection, including a CHART reference."""
+        if epic != self._focused_epic:
+            self._focused_epic = epic
+            self._apply_scope()
+
+    def _same_session(self, connection: ActiveIGConnection | None) -> bool:
+        return bool(
+            connection is not None and connection is self._stream_connection
+            and self._stream_account_id == connection.current_account_id
+            and self._stream_session is getattr(connection.adapter, "session", None)
+        )
+
     def _apply_scope(self) -> None:
-        requested = self._requested_epics
+        if self._stopping:
+            return
         connection = self._runtime.active_ig_connection
+        generation_id = self._runtime.generation_id
+        if self._adapter is not None and (
+            not self._same_session(connection) or self._generation_id != generation_id
+        ):
+            # Subscription refusals belong to one connection only. Clear them
+            # before computing the new PRICE scope, including the first cycle.
+            self.stop()
+        requested = self._requested_epics
         manual_enabled = connection is not None and (
             (connection.environment is IGEnvironment.DEMO and self._manual_demo_enabled)
             or (connection.environment is IGEnvironment.LIVE and self._manual_live_enabled)
@@ -232,12 +289,27 @@ class CatalogueMarketStreamController(QtCore.QObject):
             for epic in self._tracked_epics
             if epic in known_epics and epic not in self._unavailable_price_epics
         )
+        # CHART closes never stand in for two-sided PRICE. Keep additional
+        # analysis-only subscriptions out of the catalogue and execution streams.
+        plan_prices = tuple(
+            epic for epic in self._plan_prices if epic not in self._unavailable_price_epics
+        )
+        focus = self._focused_epic
+        focused = (focus,) if (
+            focus in known_epics and focus not in self._unavailable_price_epics
+        ) else ()
+        previously_advisory = self._advisory_only
+        self._advisory_only = frozenset(plan_prices).difference(
+            protected, pilot, tracked, price_priorities, focused,
+        )
+        demoted = (self._advisory_only - previously_advisory).intersection(self._epics)
         normalized = tuple(
             dict.fromkeys(
                 (
                     *protected,
                     *pilot,
                     *tracked,
+                    *plan_prices,
                     *price_priorities,
                     *(
                         epic
@@ -246,14 +318,42 @@ class CatalogueMarketStreamController(QtCore.QObject):
                         and epic not in self._chart_epics
                         and epic not in self._unavailable_price_epics
                     ),
+                    *focused,
                 )
             )
         )[: self._item_budget]
+        # Do not reorder or restart existing subscriptions when the selected contract
+        # is already covered. Under saturation retain protected positions and the pilot.
+        if focused and focus not in normalized and self._item_budget:
+            retained = tuple(dict.fromkeys((*protected, *pilot)))
+            if len(retained) < self._item_budget:
+                normalized = (*normalized[:-1], focus)
+        priority_scope = frozenset((
+            *price_priorities, *protected, *pilot, *tracked, *plan_prices, *focused,
+        ))
+        # FX may replace a background search result only. All protected PRICE
+        # and CHART slots, the selection and the watchlist retain precedence.
+        self._fx_only.clear()
+        for candidate in self._runtime.cfd_fx_requests(self._tracked_epics, focus).values():
+            if not candidate or candidate in self._unavailable_price_epics:
+                continue
+            if candidate not in normalized:
+                if len(normalized) < self._item_budget:
+                    normalized = (*normalized, candidate)
+                else:
+                    for epic in reversed(normalized):
+                        if epic not in priority_scope:
+                            normalized = tuple(
+                                candidate if item == epic else item for item in normalized
+                            )
+                            break
+            if candidate not in known_epics and candidate in normalized:
+                self._fx_only.add(candidate)
+            priority_scope = priority_scope.union((candidate,))
         self._manual_price_environment = (
             connection.environment
             if connection is not None and pilot and PILOT_EPIC in normalized else None
         )
-        priority_scope = frozenset((*price_priorities, *protected, *pilot, *tracked))
         self._active_priority_count = (
             len(self._chart_epics) - len(self._unavailable_chart_epics)
         ) + sum(
@@ -287,12 +387,16 @@ class CatalogueMarketStreamController(QtCore.QObject):
             self.error.emit("stream.unavailable")
             self.coverage_changed.emit("failed", 0, self._catalogue_total, 0)
             return
-        generation_id = self._runtime.generation_id
-        same_stream = (
-            self._adapter is not None and self._generation_id == generation_id
-            and self._stream_connection is connection
-        )
-        if same_stream and normalized == self._epics:
+        if self._adapter is not None and normalized == self._epics:
+            if demoted:
+                # The physical subscription did not change, but this price no
+                # longer belongs to the Scanner or to the execution cache.
+                self._runtime.mark_catalogue_stream_stale(
+                    generation_id=generation_id,
+                    epics=demoted,
+                    received_at_utc=self._now_provider(),
+                    reason_code="STREAM_SCOPE_RELEASED",
+                )
             self.coverage_changed.emit(
                 self._state,
                 self._coverage_count,
@@ -300,8 +404,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 self._active_priority_count,
             )
             return
-        if not same_stream:
-            self.stop()
+        if self._adapter is None:
             bridge = StreamingEventBridge(generation_id)
             bridge.quote_received.connect(self._on_quote)
             bridge.account_metrics_received.connect(self._on_account_metrics)
@@ -316,6 +419,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
             self._generation_id = generation_id
             self._bridge = bridge
             self._stream_connection = connection
+            self._stream_account_id = connection.current_account_id
+            self._stream_session = session
             try:
                 self._adapter.start()
             except Exception as exc:
@@ -323,7 +428,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
                 self.error.emit(str(exc))
                 return
         previous_epics = self._epics
-        removed = frozenset(previous_epics) - frozenset(normalized)
+        removed = (frozenset(previous_epics) - frozenset(normalized)) | demoted
         # Commit the new scope before publishing stale catalogue rows.  That publication is
         # synchronous on the GUI thread and calls sync_inventory(), which may re-enter this
         # method.  Keeping the previous scope until after the publication caused the same rows
@@ -358,14 +463,28 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     @QtCore.pyqtSlot()
     def stop(self) -> None:
+        # Marking old rows stale may synchronously trigger sync_inventory.
+        if self._stopping:
+            return
+        self._stopping = True
+        try:
+            self._stop_stream()
+        finally:
+            self._stopping = False
+
+    def _stop_stream(self) -> None:
         adapter = self._adapter
         generation_id = self._generation_id
         stale_epics = frozenset((*self._epics, *self._chart_epics))
         self._adapter = None
         self._bridge = None
         self._stream_connection = None
+        self._stream_account_id = None
+        self._stream_session = None
+        self._fx_only.clear()
         self._generation_id = None
         self._epics = ()
+        self._advisory_only = frozenset()
         self._state = "disconnected"
         self._active_priority_count = 0
         self._chart_permission_fallback_attempted = False
@@ -395,17 +514,35 @@ class CatalogueMarketStreamController(QtCore.QObject):
             )
         self.coverage_changed.emit("disconnected", 0, self._catalogue_total, 0)
 
+    def _current_stream(self, generation_id: int) -> bool:
+        # A queued Qt event can outlive its stream, including a reconnect
+        # on the very same account and runtime generation.
+        return (
+            self._bridge is not None
+            and self.sender() is self._bridge
+            and generation_id == self._generation_id == self._runtime.generation_id
+            and self._same_session(self._runtime.active_ig_connection)
+        )
+
     @QtCore.pyqtSlot(int, object)
     def _on_quote(self, generation_id: int, value: object) -> None:
-        sender = self.sender()
         if (
             not isinstance(value, Quote)
-            or generation_id != self._generation_id
+            or not self._current_stream(generation_id)
             or value.epic not in self._epics
-            or (sender is not None and sender is not self._bridge)
+            or value.epic in self._unavailable_price_epics
         ):
             return
         now = self._now_provider()
+        if self._stream_connection is not None and value.epic.startswith("CS.D."):
+            self._runtime.publish_cfd_fx_price(
+                generation_id, self._stream_connection, value, now,
+            )
+            if value.epic in self._fx_only:
+                return
+        if value.epic in self._advisory_only:
+            self.reference_price.emit(value)
+            return
         pilot = self._manual_price_environment is not None and value.epic == PILOT_EPIC
         if pilot and self._manual_price_environment is IGEnvironment.LIVE:
             connection = self._stream_connection
@@ -439,7 +576,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     @QtCore.pyqtSlot(int, object)
     def _on_account_metrics(self, generation_id: int, value: object) -> None:
-        if not isinstance(value, AccountMetricsUpdate) or generation_id != self._generation_id:
+        if not isinstance(value, AccountMetricsUpdate) or not self._current_stream(generation_id):
             return
         if not self._runtime.publish_account_metrics_update(
             generation_id=generation_id,
@@ -460,8 +597,9 @@ class CatalogueMarketStreamController(QtCore.QObject):
     def _on_chart(self, generation_id: int, value: object) -> None:
         if (
             not isinstance(value, ChartCandleUpdate)
-            or generation_id != self._generation_id
+            or not self._current_stream(generation_id)
             or value.epic not in self._chart_epics
+            or value.epic in self._unavailable_chart_epics
         ):
             return
         now = self._now_provider()
@@ -488,19 +626,26 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     @QtCore.pyqtSlot(int, str)
     def _on_status(self, generation_id: int, status: str) -> None:
-        if generation_id != self._generation_id:
+        if not self._current_stream(generation_id):
             return
         normalized = _normalize_stream_status(status)
         self._publish_status(normalized)
 
     @QtCore.pyqtSlot(int, str)
     def _on_error(self, generation_id: int, message: str) -> None:
-        if generation_id != self._generation_id:
+        if not self._current_stream(generation_id):
             return
         normalized = message.upper()
+        # A plan-only PRICE may lack entitlements even though the followed
+        # product is available. Isolate the refusal once, as for invalid groups.
+        price_permission = (
+            (self._fx_only or bool(self._advisory_only.intersection(self._epics)))
+            and "INSUFFICIENT PERMISSIONS" in normalized
+            and "SUBSCRIPTION ERROR FOR PRICE: " in normalized
+        )
         if (
             not self._price_group_fallback_attempted
-            and "SUBSCRIPTION ERROR FOR PRICE: 21 INVALID GROUP" in normalized
+            and ("SUBSCRIPTION ERROR FOR PRICE: 21 INVALID GROUP" in normalized or price_permission)
             and self._adapter is not None
         ):
             self._price_group_fallback_attempted = True
@@ -522,7 +667,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
             if invalid_price_epic not in self._unavailable_price_epics:
                 self._unavailable_price_epics.add(invalid_price_epic)
                 priority_epics = frozenset(
-                    (*self._priority_epics, *self._protected_epics, *self._tracked_epics)
+                    (*self._priority_epics, *self._protected_epics, *self._tracked_epics,
+                     *self._plan_prices)
                 )
                 if invalid_price_epic in priority_epics:
                     self._active_priority_count = max(0, self._active_priority_count - 1)
@@ -578,12 +724,14 @@ class CatalogueMarketStreamController(QtCore.QObject):
             if denied_epic not in self._unavailable_chart_epics:
                 self._unavailable_chart_epics.add(denied_epic)
                 self._active_priority_count = max(0, self._active_priority_count - 1)
-                self._runtime.mark_catalogue_stream_stale(
-                    generation_id=generation_id,
-                    epics=frozenset((denied_epic,)),
-                    received_at_utc=self._now_provider(),
-                    reason_code="STREAM_PERMISSION_DENIED",
-                )
+                # A CHART refusal does not revoke a separate PRICE subscription.
+                if denied_epic not in self._epics:
+                    self._runtime.mark_catalogue_stream_stale(
+                        generation_id=generation_id,
+                        epics=frozenset((denied_epic,)),
+                        received_at_utc=self._now_provider(),
+                        reason_code="STREAM_PERMISSION_DENIED",
+                    )
                 self.coverage_changed.emit(
                     self._state,
                     self._coverage_count,
@@ -600,7 +748,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
 
     def _denied_individual_chart_epic(self, normalized_message: str) -> str | None:
         if (
-            not self._chart_permission_fallback_active
+            (not self._chart_permission_fallback_active and len(self._chart_epics) != 1)
             or "INSUFFICIENT PERMISSIONS" not in normalized_message
         ):
             return None
@@ -612,12 +760,13 @@ class CatalogueMarketStreamController(QtCore.QObject):
     def _invalid_individual_price_epic(self, normalized_message: str) -> str | None:
         if (
             not self._price_group_fallback_active
-            or "21 INVALID GROUP" not in normalized_message
+            or ("21 INVALID GROUP" not in normalized_message
+                and "INSUFFICIENT PERMISSIONS" not in normalized_message)
         ):
             return None
-        for row in self._runtime.read_catalogue().rows:
-            if row.epic and f"PRICE:{row.epic.upper()}:" in normalized_message:
-                return row.epic
+        for epic in self._epics:
+            if f"PRICE:{epic.upper()}:" in normalized_message:
+                return epic
         return None
 
     def _publish_status(self, status: str) -> None:

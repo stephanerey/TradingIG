@@ -1,5 +1,8 @@
 import json
+import socket
+import ssl
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -11,7 +14,10 @@ from trading_ig_assistant.adapters.openai_market_context import (
 )
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
-from trading_ig_assistant.services.openai_activity import OpenAIActivityJournal
+from trading_ig_assistant.services.openai_activity import (
+    OpenAIActivityJournal,
+    failure_detail,
+)
 
 _NOW = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 _FIXTURE_KEY = "fixture-provider-header-value"
@@ -56,7 +62,8 @@ def test_dispatch_tracks_both_times_and_only_keeps_sanitized_bodies_in_memory(re
     })
 
     def transport(endpoint, forwarded_headers, forwarded_body, timeout, response_limit):
-        assert endpoint == OPENAI_RESPONSES_URL and forwarded_headers is headers
+        assert endpoint == OPENAI_RESPONSES_URL
+        assert forwarded_headers == {**headers, "X-Client-Request-Id": seen[0].request_id}
         assert forwarded_body == body and timeout == 60 and response_limit == 10_000
         assert activity.recent()[0].status == "started"
         assert seen[0].request_text and not seen[0].response_text
@@ -154,3 +161,60 @@ def test_recent_shows_latest_state_once_and_body_preview_is_bounded(repository):
     assert seen[-1].response_text.endswith("[Contenu abrégé]")
     assert [item.kind for item in activity.recent(limit=2)] == ["plans_structured", "plans_web"]
     assert all(item.status == "response" for item in activity.recent(limit=2))
+
+@pytest.mark.parametrize(("cause", "detail", "delivery"), [
+    (URLError(socket.gaierror("private")), "DNS", "not_sent"),
+    (URLError(ssl.SSLCertVerificationError("private")), "TLS_HANDSHAKE", "not_sent"),
+    (ssl.SSLError("private"), "TLS", "no_response"),
+    (URLError(ConnectionRefusedError("private")), "CONNECTION_REFUSED", "not_sent"),
+    (ConnectionResetError("private"), "CONNECTION_INTERRUPTED", "no_response"),
+    (URLError(TimeoutError("private")), "TIMEOUT", "no_response"),
+])
+def test_transport_diagnostics_omit_network_exception_messages(repository, cause, detail, delivery):
+    def transport(*_args):
+        raise OpenAIContextProviderError("private") from cause
+
+    accounted = []
+    send = OpenAIActivityJournal(repository, now=lambda: _NOW).track(
+        kind="watch_automatic", model="fixture", markets=("SPOT_GOLD",),
+        transport=transport, on_dispatch=accounted.append,
+    )
+    with pytest.raises(OpenAIContextProviderError) as error:
+        send(OPENAI_RESPONSES_URL, {}, b"{}", 110., 10_000)
+    assert failure_detail(error.value) == detail
+    record, = OpenAIActivityJournal(repository).recent()
+    assert record.delivery == delivery and record.detail == detail
+    assert accounted == ([] if delivery == "not_sent" else ["watch_automatic"])
+    assert "private" not in repr(repository.list_events())
+
+
+@pytest.mark.parametrize(("status", "code", "detail"), [
+    (401, None, "HTTP 401"), (403, None, "HTTP 403"), (503, None, "HTTP 503"),
+    (429, "insufficient_quota", "HTTP 429 QUOTA"),
+    (429, "rate_limit_exceeded", "HTTP 429 RATE_LIMIT"),
+    (429, "nonstandard", "HTTP 429"),
+])
+def test_only_safe_http_metadata_survives(repository, status, code, detail):
+    def transport(*_args):
+        raise HTTPError(
+            OPENAI_RESPONSES_URL, status, "private",
+            {"retry-after": "9", "X-Request-ID": "req_fixture", "Set-Cookie": "private"},
+            BytesIO(_encoded({"error": {"code": code, "message": "private"}})),
+        )
+
+    records = []
+    accounted = []
+    send = OpenAIActivityJournal(repository, now=lambda: _NOW).track(
+        kind="watch_manual", model="fixture", markets=("SPOT_GOLD",),
+        transport=transport, on_activity=records.append, on_dispatch=accounted.append,
+    )
+    with pytest.raises(HTTPError) as error:
+        send(OPENAI_RESPONSES_URL, {}, b"{}", 110., 10_000)
+    assert failure_detail(error.value) == detail + " Retry-After 9s"
+    assert accounted == ["watch_manual"]
+    record, = OpenAIActivityJournal(repository).recent()
+    assert record.delivery == "received"
+    assert record.provider_request_id == "req_fixture"
+    assert record.detail == detail + " Retry-After 9s"
+    assert records[-1].response_text == ""
+    assert "private" not in repr(repository.list_events())

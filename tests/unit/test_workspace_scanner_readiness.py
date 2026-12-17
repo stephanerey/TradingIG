@@ -187,9 +187,9 @@ def test_unqualified_signal_retains_cost_and_the_current_date_only_event():
     ))
     market = CanonicalUnderlyingId.FRANCE_40
     event = WatchItem(
-        "unknown-hour", "Job vacancy", "Eurostat",
+        "unknown-hour", "Inflation (HICP)", "Eurostat",
         "https://ec.europa.eu/eurostat/web/main/news/release-calendar",
-        ContextCategory.EMPLOYMENT, _NOW, scheduled_date=_NOW.date(), markets=(market,),
+        ContextCategory.INFLATION, _NOW, scheduled_date=_NOW.date(), markets=(market,),
     )
     sentiment = score_market_sentiment(market, (event,), as_of_utc=_NOW, calendar_covered=True)
     row = _france_40(_readiness(catalogue, scanner=evaluation, sentiments=(sentiment,)))
@@ -297,3 +297,56 @@ def test_reference_fiche_requires_ready_candles_and_same_generation_catalogue():
 
     warming = _scanner_with_reference_quote(catalogue, observed_candles=23)
     assert _france_40(_readiness(catalogue, scanner=warming)).state == "warming_up"
+
+
+def test_daily_desk_shows_current_execution_blocker_before_advisory_status():
+    from PyQt5 import QtCore, QtWidgets
+
+    from trading_ig_assistant.app.config import AppConfig
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.daily_workspace import DailyWorkspace
+    from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow
+    from trading_ig_assistant.ui.pages.trading_workspace_presenter import render_scanner_readiness
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    catalogue = _catalogue(_product())
+    header = replace(
+        TradingRuntime(now_provider=lambda: _NOW).read_account_header(),
+        ig_rest_status="connected", ig_stream_status="live", ig_environment="DEMO",
+        account_id="FAKE", product_account_type="CFD",
+    )
+    scanner = _scanner_with_evaluation(catalogue)
+    exact = replace(
+        _france_40(scanner.rows),
+        reason_codes=("MISSING_EXECUTION_COST", "CFD_FX_QUOTE_MISSING", "MISSING_CONTEXT"),
+    )
+    language = LanguageManager()
+    desk = DailyWorkspace(language, AppConfig())
+    desk.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    desk.split.addWidget(desk.right)
+    try:
+        desk.set_session(header)
+        desk.set_market(followed=(FollowedMarketRow(_FRANCE_40, "France 40"),))
+        desk.set_catalogue(catalogue)
+        for row in (exact, replace(exact, reason_codes=(), ranking_score=Decimal("72.06"))):
+            render_scanner_readiness(
+                desk, replace(scanner, execution_rows=(row,)), catalogue, header,
+                language=language, now=_NOW, followed_epics=frozenset({_FRANCE_40}),
+                candidate_threshold=Decimal(75),
+            )
+            app.processEvents()
+            cell = desk.followed_table.model().index(0, 6)
+            if row.ranking_score is None:
+                assert "Scanner bloqué · Cours de change" in cell.data()
+                assert "Contexte du marché" in desk.scanner_info.toPlainText()
+                assert cell.data(QtCore.Qt.ForegroundRole).name() == "#ff9da1"
+                desk.list_filter.setCurrentIndex(1)
+                assert desk.followed_table.model().rowCount() == 0
+                desk.list_filter.setCurrentIndex(0)
+            else:
+                assert "72,06 < 75,00" in cell.data()
+                assert cell.data(QtCore.Qt.ForegroundRole).name() == "#f8cb82"
+        desk.set_session(replace(header, generation_id=1))
+        assert not desk._scanner_summaries and not desk._scanner_blocked
+    finally:
+        desk.close()

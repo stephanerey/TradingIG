@@ -55,6 +55,7 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self._news_preview: QtWidgets.QDialog | None = None
         self._active_news: MarketNewsAssessment | None = None
         self._background_only = False
+        self._automatic_news_busy = False
         self._evidence_from_news = False
         layout = QtWidgets.QVBoxLayout(self)
 
@@ -203,6 +204,11 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self.news_analysis_bar.show()
         self._render()
 
+    @QtCore.pyqtSlot(bool)
+    def set_automatic_news_busy(self, busy: bool) -> None:
+        self._automatic_news_busy = busy
+        self._render()
+
     def set_background_only(self) -> None:
         self._background_only = True
         self.news_analysis_button.hide()
@@ -289,7 +295,9 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         self.open_source.setText(text("watch.open_link"))
         self.open_event_source.setText(text("sentiment.open_event_source"))
         self.news_analysis_button.setText(text("sentiment.news.action"))
-        self.news_analysis_button.setToolTip(text("sentiment.news.action_hint"))
+        self.news_analysis_button.setToolTip(
+            text("sentiment.news.action_hint") + " " + text("sentiment.news.preview.notice")
+        )
         self.example_button.setText(text("sentiment.example.button"))
         self.example_title.setText(text("sentiment.example.title"))
         self.example_body.setText(text("sentiment.example.body"))
@@ -318,7 +326,7 @@ class MarketSentimentPanel(QtWidgets.QWidget):
         text = self._language.text
         state = self._news_states.get((market, horizon))
         self.news_analysis_button.setEnabled(
-            self._news_preview is None
+            self._news_preview is None and not self._automatic_news_busy
             and not any(state.status == "busy" for state in self._news_states.values())
         )
         status = state.status if state is not None else "idle"
@@ -345,6 +353,11 @@ class MarketSentimentPanel(QtWidgets.QWidget):
                 )
         if self._background_only:
             self.news_analysis_bar.setVisible(news is not None)
+        if self._automatic_news_busy:
+            details = (
+                "Veille automatique en cours…"
+                if self._language.locale.startswith("fr") else "Automatic review in progress…"
+            )
         self.news_analysis_status.setText(details)
         return news
 

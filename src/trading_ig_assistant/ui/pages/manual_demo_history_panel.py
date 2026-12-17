@@ -132,7 +132,7 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
             elif not snapshot.rows and not snapshot.truncated:
                 parts.append(text("positions.history.empty"))
             if snapshot.checked_at_utc is not None:
-                timestamp = snapshot.checked_at_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+                timestamp = snapshot.checked_at_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
                 parts.append(text("positions.history.checked").format(timestamp=timestamp))
             if snapshot.truncated:
                 parts.append(text("positions.history.truncated"))
@@ -147,7 +147,7 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
         for index, row in enumerate(rows):
             direction = text(f"manual_demo.{row.direction.lower()}") if row.direction else "—"
             values = (
-                row.timestamp_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                row.timestamp_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
                 text(f"positions.history.{row.kind}"),
                 row.market,
                 direction,
@@ -158,6 +158,8 @@ class ManualDemoHistoryPanel(QtWidgets.QWidget):
             )
             for column, value in enumerate(values):
                 item = QtWidgets.QTableWidgetItem(value)
+                if column == 0:
+                    item.setToolTip(row.timestamp_utc.strftime("%Y-%m-%d %H:%M:%S UTC"))
                 if column in (4, 5):
                     item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 self.table.setItem(index, column, item)

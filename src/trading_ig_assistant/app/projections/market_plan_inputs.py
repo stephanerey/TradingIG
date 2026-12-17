@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from trading_ig_assistant.app.config import AppConfig
+from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import ProductRowVM
 from trading_ig_assistant.domain.macro_context import EventRisk
 from trading_ig_assistant.domain.market_data import Candle, Quote
@@ -37,12 +37,18 @@ from trading_ig_assistant.domain.market_watch import (
     WatchValue,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.domain.products import ProductDirection, ProductType
-from trading_ig_assistant.services.market_sentiment_service import earliest_calendar_event_utc
+from trading_ig_assistant.domain.products import AssetClass, ProductDirection, ProductType
+from trading_ig_assistant.services.cfd_commission import resolve_cash_cfd_fee
+from trading_ig_assistant.services.market_plan_sources import trusted_market_source
+from trading_ig_assistant.services.market_sentiment_service import (
+    FED_HOLD_AFTER,
+    FED_HOLD_BEFORE,
+    earliest_calendar_event_utc,
+)
 from trading_ig_assistant.utils.redaction import is_secret_key
 
-_EARLY = timedelta(minutes=30)
-_LATE = timedelta(minutes=15)
+_EARLY = FED_HOLD_BEFORE
+_LATE = FED_HOLD_AFTER
 _HORIZON = SENTIMENT_HORIZONS[SentimentHorizon.INTRADAY]
 # Five dossiers and at most eight new public sources per market admit at most
 # 5 × 6100 + 40 × 790 bytes plus the envelope under OpenAI's 64 KB boundary.
@@ -50,7 +56,8 @@ _MAX_MARKET_BYTES = 6_100
 _MAX_SOURCE_BYTES = 790
 _MAX_EVENTS = 8
 _MATERIAL = re.compile(
-    r"fomc meeting|fomc press conference|monetary policy decision|interest rate decision|"
+    r"fomc meeting|fomc press conference|fomc rate decision|flash estimate inflation euro area|"
+    r"monetary policy decision|interest rate decision|"
     r"employment situation|nonfarm payroll|consumer price index|inflation \(hicp\)|"
     r"gross domestic product.*advance estimate|weekly petroleum status report|"
     r"opec.*(?:meeting|decision)",
@@ -106,39 +113,59 @@ def exact_stream_quote(value: Quote, received_at: datetime) -> MarketQuote | Non
     if value.bid is None or value.offer is None or value.snapshot:
         return None
     try:
-        observed_at = (
-            datetime.fromtimestamp(value.timestamp_ms / 1000, tz=UTC)
-            if value.timestamp_ms is not None and value.timestamp_ms >= 100_000_000_000
-            else received_at
-        )
+        if value.timestamp_ms is None or value.timestamp_ms < 100_000_000_000:
+            return None
+        observed_at = datetime.fromtimestamp(value.timestamp_ms / 1000, tz=UTC)
         return MarketQuote(
             value.epic,
             Decimal(str(value.bid)),
             Decimal(str(value.offer)),
             observed_at,
             received_at,
-            "IG STREAM" if observed_at != received_at else "IG STREAM · réception",
+            "IG STREAM",
             delayed=value.delayed is True,
         )
     except (ValueError, ArithmeticError, OverflowError, OSError):
         return None
 
 
+def _plan_events(watch: MarketWatchSnapshot, now: datetime) -> tuple[WatchItem, ...]:
+    # The GUI agenda is capped and drops past announcements immediately. The scoring
+    # calendar has revision-aware history, including elapsed events in their hold.
+    items = {item.item_id: item for item in watch.events if _received(item) <= now}
+    for item in watch.calendar_evidence:
+        if _received(item) <= now and _is_material_calendar(item):
+            items[item.item_id] = item
+    for report in watch.sentiments:
+        item = report.next_event
+        if (
+            report.horizon is SentimentHorizon.INTRADAY and report.as_of_utc <= now
+            and item is not None and _received(item) <= now
+            and (report.event_risk is EventRisk.HIGH or _is_material_calendar(item))
+        ):
+            items.setdefault(item.item_id, item)
+    return tuple(items.values())
+
+
 def material_news_ids(watch: MarketWatchSnapshot | None, now: datetime) -> frozenset[str]:
     if watch is None or not watch.running or watch.error:
         return frozenset()
+    # The scheduled instant invalidates pre-event research once. This phase is only
+    # a cache key. It neither asserts publication nor changes the cited source ID.
     return frozenset(
-        _source_id(item)
-        for item in watch.events
+        _source_id(item) + (
+            ":due" if item.scheduled_at_utc is not None and item.scheduled_at_utc <= now else ""
+        )
+        for item in _plan_events(watch, now)
         if item.markets
-        and _received(item) <= now
         and (
             (
                 _is_material_calendar(item)
                 and item.scheduled_at_utc is not None
                 and -_LATE * 2 <= item.scheduled_at_utc - now <= _EARLY
             )
-            or (_is_material_news(item) and now - _received(item) <= _EARLY)
+            or (_is_material_news(item) and now - _received(item) <= _EARLY
+                and trusted_market_source(item.title, item.source_url, item.verification))
         )
     )
 
@@ -152,7 +179,7 @@ def watch_inputs(
         return None, False, ()
     events = tuple(
         sorted(
-            (item for item in watch.events if market in item.markets and _received(item) <= now),
+            (item for item in _plan_events(watch, now) if market in item.markets),
             key=lambda item: _watch_order(item, now),
         )
     )
@@ -162,6 +189,7 @@ def watch_inputs(
             item
             for item in watch.sentiments
             if item.market is market and item.horizon is SentimentHorizon.INTRADAY
+            and item.as_of_utc <= now
         ),
         None,
     )
@@ -194,12 +222,31 @@ def watch_inputs(
     ]
     if sentiment.last_hold_end_utc is not None and sentiment.last_hold_end_utc <= now:
         closed.append(sentiment.last_hold_end_utc)
+    # A scored hold is authoritative even when its event left the visible agenda.
+    # Other material schedules can extend this hold, never shorten it.
+    scored_until = sentiment.hold_until_utc if sentiment.event_risk is EventRisk.HIGH else None
+    if scored_until is not None and scored_until <= now:
+        closed.append(scored_until)
+        scored_until = None
     last_hold_end = max(closed, default=None)
     covered = sentiment.calendar_covered
-    if active:
+    if active or scored_until is not None:
         timing, risk = "hold", EventRisk.HIGH
-        focus = active[0]
-        until = active[-1].scheduled_at_utc + _LATE
+        focus = sentiment.next_event if scored_until else None
+        ends = [scored_until] if scored_until is not None else []
+        if active:
+            focus = focus or active[0]
+            ends.append(active[-1].scheduled_at_utc + _LATE)
+        until = max(ends)
+    elif (
+        sentiment.event_risk is EventRisk.MEDIUM and sentiment.next_event is not None
+        and sentiment.next_event.scheduled_at_utc is not None
+        and sentiment.next_event.scheduled_at_utc > now
+        and (upcoming is None or sentiment.next_event.scheduled_at_utc
+             <= earliest_calendar_event_utc(upcoming))
+    ):
+        timing, risk = sentiment.timing, sentiment.event_risk
+        focus, until = sentiment.next_event, None
     elif upcoming is not None:
         focus, until = upcoming, None
         if earliest_calendar_event_utc(upcoming) - _EARLY > now + _HORIZON:
@@ -216,6 +263,8 @@ def watch_inputs(
         and sentiment.score is None
         and not sentiment.evidence
         and focus is None
+        and until is None
+        and last_hold_end is None
         and not covered
     ):
         return None, False, events
@@ -231,6 +280,37 @@ def watch_inputs(
         coverage,
         events,
     )
+
+
+def watch_health(
+    watch: MarketWatchSnapshot | None, market: CanonicalUnderlyingId, now: datetime,
+) -> dict[str, int]:
+    """Report source failures separately from a successful poll without a catalyst."""
+    if watch is None or not watch.running:
+        return {"offline": 1}
+    if watch.error:
+        return {"failed": 1}
+    counts: dict[str, int] = {}
+    for state in watch.sources:
+        if state.kind != "official" or (
+            state.source_id not in _NEWS_SOURCES[market] and market not in state.useful_markets
+        ):
+            continue
+        if _source_covers(state, market, now):
+            code = "current"
+        elif state.status == "partial":
+            code = "partial"
+        elif state.status == "stale" or (
+            state.status == "available" and state.last_success_at_utc
+            and now - state.last_success_at_utc > timedelta(seconds=state.interval_seconds * 2)
+        ):
+            code = "stale"
+        elif state.status in ("unavailable", "quota"):
+            code = "failed"
+        else:
+            code = "unknown"
+        counts[code] = counts.get(code, 0) + 1
+    return counts or {"unknown": 1}
 
 
 def _source_covers(state: WatchSourceState, market: CanonicalUnderlyingId, now: datetime) -> bool:
@@ -286,8 +366,13 @@ def terms_by_market(
     rows: tuple[ProductRowVM, ...],
     quotes: dict[str, MarketQuote],
     account_currency: str | None,
+    *,
+    environment: IGEnvironment | None = None,
+    followed: tuple[str, ...] = (),
+    account_type: str | None = None,
 ) -> dict[CanonicalUnderlyingId, tuple[ContractTerms, ...]]:
     markets: dict[CanonicalUnderlyingId, list[ContractTerms]] = {}
+    estimates = dict(getattr(getattr(config, "trading_preferences", None), "plan_estimates", ()))
     for row in rows:
         reference = resolve_ig_display_reference(row.epic, config.product_market_bindings)
         if reference is None or row.product_type == ProductType.UNKNOWN:
@@ -298,6 +383,45 @@ def terms_by_market(
         exact = row.exact_identity
         currency = (barrier.currency if barrier is not None else None) or row.currency
         direction = ProductDirection(row.direction)
+        minimum_size = row.min_size
+        expiry = row.expiry
+        fee = config.scanner_execution_costs.fee_for_product_type(row.product_type)
+        fee_source = "manual_fee_per_unit_per_side" if fee is not None else None
+        minimum_notional = None
+        slippage = financing = None
+        native = getattr(row, "cfd_terms", None)
+        is_reference = row.epic == reference.reference_epic and reference.verified
+        verified = False
+        if row.product_type == ProductType.CASH_OR_DFB and is_reference and exact:
+            if native is not None:
+                # The catalogue may display the first of several currencies. Only the exact
+                # instrument parser verifies the broker's default currency and the pip scale.
+                verified = (
+                    native.epic == row.epic and native.expiry in {"-", "DFB"}
+                    and row.expiry in (None, native.expiry)
+                    and row.min_size in (None, native.minimum_size)
+                    and row.point_value in (None, native.point_value)
+                    and native.instrument_type in {"INDICES", "COMMODITIES"}
+                    and account_type == "CFD" and environment is not None
+                )
+                if verified:
+                    minimum_size, point_value = native.minimum_size, native.point_value
+                    currency, expiry = native.currency, native.expiry
+                    if quote is not None and quote.epic == row.epic:
+                        costs = resolve_cash_cfd_fee(
+                            fee, environment=environment, account_currency=account_currency,
+                            contract_currency=currency,
+                            asset_class=AssetClass(native.instrument_type.lower()), expiry=expiry,
+                            exact_followed_contract=row.epic in followed, size=minimum_size,
+                            point_value=point_value, prices=(quote.bid, quote.ask),
+                        )
+                        if costs is not None:
+                            fee, fee_source = costs.per_unit_per_side, costs.source
+                            minimum_notional = costs.minimum_notional
+            estimate = estimates.get(reference.market)
+            if estimate is not None and verified:
+                slippage = estimate.slippage_points_per_side
+                financing = estimate.financing_per_unit * minimum_size
         markets.setdefault(reference.market, []).append(
             ContractTerms(
                 epic=row.epic,
@@ -305,21 +429,28 @@ def terms_by_market(
                 quote=quote,
                 direction=direction,
                 currency=currency,
-                minimum_size=row.min_size,
+                minimum_size=minimum_size,
                 point_value=point_value,
                 account_accessible=True if exact else None,
-                commission_per_unit_per_side=config.scanner_execution_costs.fee_for_product_type(
-                    row.product_type,
+                commission_per_unit_per_side=fee,
+                commission_source=fee_source,
+                fee_minimum_notional=minimum_notional,
+                slippage_points_per_side=slippage,
+                financing_cost=financing,
+                followed=row.epic in followed,
+                verified_cfd=verified,
+                tradeable=(
+                    row.status == "TRADEABLE" if row.status_provenance is not None
+                    and getattr(row.status_provenance, "status", row.status) == row.status else None
                 ),
-                tradeable=row.status == "TRADEABLE" if row.status_provenance is not None else None,
-                price_scale_verified=row.epic == reference.reference_epic or (
+                price_scale_verified=is_reference or (
                     reference.verified and exact and barrier is not None
                     and barrier.value_per_point is not None and barrier.knockout is not None
                 ),
                 source_market=reference.market,
                 knock_out=row.ko_level,
                 strike=row.strike,
-                expiry=row.expiry,
+                expiry=expiry,
                 conversion_rate=Decimal(1) if currency and currency == account_currency else None,
                 conversion_currency=account_currency,
             )
@@ -329,6 +460,8 @@ def terms_by_market(
             sorted(
                 items,
                 key=lambda item: (
+                    not item.followed,
+                    not item.verified_cfd,
                     item.quote is None,
                     item.account_accessible is not True,
                     item.quote.spread if item.quote is not None else Decimal(0),
@@ -516,6 +649,10 @@ def dossier_market(
             "atr": _number(item.atr),
             "bars_utc_ohlc": [_bar(c) for c in item.candles[-8:]],
             "gap": item.excluded_pre_gap,
+            "closed": len(item.candles),
+            "change_last_bar": (
+                _number(item.candles[-1].close - item.candles[-1].open) if item.candles else None
+            ),
         }
         for item in snapshot.horizons[:4]
     ]
@@ -528,6 +665,9 @@ def dossier_market(
                 "currency": (term.currency or "")[:3] or None,
                 "minimum_size": _number(term.minimum_size),
                 "point_value": _number(term.point_value),
+                "fresh": term.quote.is_fresh_at(snapshot.as_of_utc) if term.quote else False,
+                "observed_utc": _date(term.quote.observed_at_utc) if term.quote else None,
+                "received_utc": _date(term.quote.received_at_utc) if term.quote else None,
                 "bid": _number(term.quote.bid) if term.quote else None,
                 "ask": _number(term.quote.ask) if term.quote else None,
                 "ko": _number(term.knock_out),
@@ -557,6 +697,10 @@ def dossier_market(
         "missing": [_bounded_text(code, 36) for code in snapshot.missing[:12]],
         "watch": _bounded_text(snapshot.context_reason, 48),
         "event_risk": snapshot.event_risk.value,
+        "next_event": _bounded_text(snapshot.next_event.title, 120)
+        if snapshot.next_event else None,
+        "event_time_utc": _date(snapshot.next_event.scheduled_at_utc)
+        if snapshot.next_event else None,
         "event_hold_until_utc": _date(snapshot.hold_until_utc),
         "session_status": (
             _bounded_text(snapshot.market_status, 30) if snapshot.market_status else None
@@ -569,7 +713,8 @@ def dossier_market(
                 "scenario": plan.scenario.value,
                 "decision": plan.decision.value,
                 "zone_ref": f"{plan.plan_id}:zone" if plan.zone_low is not None else None,
-                "valid_until": _date(plan.expires_at_utc),
+                "valid_until": _date(plan.entry_until_utc),
+                "thesis_until": _date(plan.expires_at_utc),
             }
             for plan in plans
         ],
@@ -583,7 +728,16 @@ def dossier_market(
     }
     while _packet_size(packet) > _MAX_MARKET_BYTES:
         oldest = max((row["bars_utc_ohlc"] for row in horizons), key=len, default=[])
-        if len(oldest) > 2 or (oldest and len(contracts) <= 2):
+        if len(contracts) > 2:
+            contracts.pop()
+        elif len(oldest) > 2:
+            oldest.pop(0)
+        elif len(contracts) > 1:
+            contracts.pop()
+        elif extra := next((level for level in levels if "frame" in level), None):
+            # Local plan references are indispensable to safely decode the proposal.
+            levels.remove(extra)
+        elif oldest:
             oldest.pop(0)
         elif contracts:
             contracts.pop()

@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import socket
+import ssl
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead, RemoteDisconnected
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
@@ -18,6 +23,7 @@ from trading_ig_assistant.adapters.openai_market_context import (
     ResponsesTransport,
     _fetch_response,
 )
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
@@ -69,6 +75,131 @@ class OpenAIRequestActivity:
     detail: str = ""
     request_text: str = field(default="", repr=False)
     response_text: str = field(default="", repr=False)
+    origin: AnalysisOrigin | None = None
+    cycle_id: str = ""
+    provider_request_id: str = ""
+    timeout_seconds: float | None = None
+    duration_seconds: float | None = None
+    delivery: str = ""
+    validation: str = ""
+    scenario_count: int | None = None
+    rejections: tuple[str, ...] = ()
+    retained: int | None = None
+    cycle_status: str = ""
+
+    def with_cycle(self, event: JournalEvent) -> OpenAIRequestActivity:
+        """Attach local conversion separately from provider schema acceptance."""
+        if event.correlation_id != self.cycle_id or event.event_type != "market_plan_cycle":
+            return self
+        count = event.payload.get("retained")
+        status = event.payload.get("status")
+        reasons = event.payload.get("refusals")
+        outcomes = ("cancelled", "expired", "validated", "failed")
+        return replace(
+            self, retained=count if type(count) is int and count >= 0 else None,
+            cycle_status=status if status in outcomes else "",
+            rejections=tuple(dict.fromkeys((
+                *self.rejections,
+                *(_safe_code(x) for x in reasons if _safe_code(x)),
+            ))) if isinstance(reasons, list) else self.rejections,
+        )
+
+
+@dataclass
+class ActivityTransport:
+    """One attempt at a time. Application validation follows the HTTP response."""
+
+    kind: OpenAIRequestKind
+    model: str
+    markets: tuple[str, ...]
+    send: ResponsesTransport
+    journal: OpenAIActivityJournal | None = None
+    observer: Callable[[OpenAIRequestActivity], None] | None = None
+    origin: AnalysisOrigin | None = None
+    cycle_id: str = ""
+    on_dispatch: Callable[[str], None] | None = None
+    monotonic: Callable[[], float] = time.monotonic
+    deadline: float | None = None
+    allowed: Callable[[], bool] | None = None
+    last: OpenAIRequestActivity | None = field(init=False, default=None)
+
+    def _emit(self, activity: OpenAIRequestActivity) -> None:
+        self.last = activity
+        if self.journal is not None:
+            self.journal._report(activity, self.observer)
+
+    def _now(self) -> datetime:
+        return self.journal._stamp() if self.journal else datetime.now(UTC)
+
+    def check(self, now: float) -> None:
+        if self.deadline is not None and now >= self.deadline:
+            raise OpenAIContextProviderError("Expired", reason_code="AI_PLAN_EXPIRED")
+        if self.allowed is not None and not self.allowed():
+            raise OpenAIContextProviderError("Cancelled", reason_code="AI_PLAN_CANCELLED")
+
+    def __call__(
+        self, url: str, headers: Mapping[str, str], body: bytes,
+        timeout_seconds: float, max_response_bytes: int,
+    ) -> OpenAIHttpResponse:
+        secrets = _header_secrets(headers)
+        request_id = uuid4().hex
+        headers = {**headers, "X-Client-Request-Id": request_id}
+        started = OpenAIRequestActivity(
+            request_id, self.kind, self.model, self.markets, self._now(),
+            request_text=_display_text(body, secrets) if self.journal else "",
+            origin=self.origin, cycle_id=_safe_id(self.cycle_id) or request_id,
+            timeout_seconds=timeout_seconds, delivery="sending",
+        )
+        self._emit(started)
+        start = self.monotonic()
+        sent = False
+        try:
+            self.check(start)
+            if self.deadline is not None:
+                timeout_seconds = min(timeout_seconds, self.deadline - start)
+            sent = True
+            response = self.send(url, headers, body, timeout_seconds, max_response_bytes)
+        except Exception as exc:
+            detail = failure_detail(exc)
+            http = _http_error(exc)
+            sent = sent and detail not in {"DNS", "TLS_HANDSHAKE", "CONNECTION_REFUSED"}
+            delivery = "received" if http else "no_response" if sent else "not_sent"
+            provider_id = _http_header(http, "x-request-id")
+            self._emit(replace(
+                started, status="failed", detail=detail, delivery=delivery,
+                provider_request_id=_safe_id(provider_id, secrets),
+                timeout_seconds=timeout_seconds, duration_seconds=max(0., self.monotonic() - start),
+                finished_at_utc=max(started.started_at_utc, self._now()),
+            ))
+            raise
+        else:
+            finish = self.monotonic()
+            self._emit(replace(
+                started, status="response", delivery="received",
+                timeout_seconds=timeout_seconds, duration_seconds=max(0., finish - start),
+                provider_request_id=_safe_id(response.provider_request_id, secrets),
+                finished_at_utc=max(started.started_at_utc, self._now()),
+                response_text=_display_text(response.body, secrets) if self.journal else "",
+            ))
+            self.check(finish)
+            if finish - start >= timeout_seconds:
+                raise OpenAIContextProviderError("Late response", reason_code="TIMEOUT")
+            return response
+        finally:
+            # The automatic lease already holds the capacity. Count an uncertain dispatch
+            # conservatively, but release unstarted phases and proven connection refusals.
+            if sent and self.on_dispatch is not None:
+                self.on_dispatch(self.kind)
+
+    def validate(
+        self, status: str, *, scenario_count: int | None = None, rejections: tuple[str, ...] = (),
+    ) -> None:
+        if self.last is None or self.last.validation:
+            return
+        self._emit(replace(
+            self.last, validation=_safe_code(status), scenario_count=scenario_count,
+            rejections=tuple(_safe_code(code) for code in rejections),
+        ))
 
 
 class OpenAIActivityJournal:
@@ -82,39 +213,19 @@ class OpenAIActivityJournal:
         self, *, kind: OpenAIRequestKind, model: str, markets: tuple[str, ...],
         transport: ResponsesTransport | None = None,
         on_activity: Callable[[OpenAIRequestActivity], None] | None = None,
-    ) -> ResponsesTransport:
+        origin: AnalysisOrigin | None = None,
+        cycle_id: str = "",
+        on_dispatch: Callable[[str], None] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> ActivityTransport:
         if kind not in _KINDS:
             raise ValueError("Unknown OpenAI activity kind")
-        model = _safe_model(model)
-        markets = _safe_markets(markets)
-        send = transport or _fetch_response
-
-        def dispatch(
-            url: str, headers: Mapping[str, str], body: bytes,
-            timeout_seconds: float, max_response_bytes: int,
-        ) -> OpenAIHttpResponse:
-            secrets = _header_secrets(headers)
-            request_text = _display_text(body, secrets)
-            started = OpenAIRequestActivity(
-                uuid4().hex, kind, model, markets, self._stamp(), request_text=request_text,
-            )
-            self._report(started, on_activity)
-            try:
-                response = send(url, headers, body, timeout_seconds, max_response_bytes)
-            except Exception as exc:
-                self._report(replace(
-                    started, status="failed", detail=_failure_detail(exc),
-                    finished_at_utc=max(started.started_at_utc, self._stamp()),
-                ), on_activity)
-                raise
-            self._report(replace(
-                started, status="response",
-                finished_at_utc=max(started.started_at_utc, self._stamp()),
-                response_text=_display_text(response.body, secrets),
-            ), on_activity)
-            return response
-
-        return dispatch
+        if origin is None and kind.startswith("watch_"):
+            origin = AnalysisOrigin(kind.removeprefix("watch_"))
+        return ActivityTransport(
+            kind, _safe_model(model), _safe_markets(markets), transport or _fetch_response,
+            self, on_activity, origin, cycle_id, on_dispatch, monotonic,
+        )
 
     def recent(self, *, limit: int = 20) -> tuple[OpenAIRequestActivity, ...]:
         """Return the latest status of each recently active request, newest first."""
@@ -122,7 +233,7 @@ class OpenAIActivityJournal:
             raise ValueError("OpenAI activity history requires a bounded limit")
         events = self._repository.recent_events_for_instrument(
             account_ref=_SCOPE, instrument_id=_INSTRUMENT, event_types=(_EVENT_TYPE,),
-            limit=limit * 2,
+            limit=limit * 3,
         )
         activities: dict[str, OpenAIRequestActivity] = {}
         for event in events:
@@ -130,6 +241,15 @@ class OpenAIActivityJournal:
                 activities[event.correlation_id] = activity
                 if len(activities) == limit:
                     break
+        if any(a.kind.startswith("plans_") and a.cycle_id for a in activities.values()):
+            cycles = self._repository.recent_events_for_instrument(
+                account_ref="market-plans:analysis", instrument_id="market-plans:analysis",
+                event_types=("market_plan_cycle",), limit=limit * 3,
+            )
+            indexed = {event.correlation_id: event for event in cycles}
+            for key, activity in activities.items():
+                if cycle := indexed.get(activity.cycle_id):
+                    activities[key] = activity.with_cycle(cycle)
         return tuple(activities.values())
 
     def _stamp(self) -> datetime:
@@ -152,7 +272,7 @@ class OpenAIActivityJournal:
                 _LOGGER.debug("OpenAI activity observer unavailable")
         try:
             self._repository.append(JournalEvent(
-                f"{_SCOPE}:{activity.request_id}:{activity.status}",
+                f"{_SCOPE}:{activity.request_id}:{activity.validation or activity.status}",
                 activity.finished_at_utc or activity.started_at_utc, _EVENT_TYPE,
                 activity.request_id, _SCOPE, _INSTRUMENT,
                 payload={
@@ -162,23 +282,121 @@ class OpenAIActivityJournal:
                     "started_at_utc": activity.started_at_utc.isoformat(),
                     "status": activity.status,
                     "detail": activity.detail,
+                    "origin": activity.origin.value if activity.origin is not None else None,
+                    "cycle_id": activity.cycle_id,
+                    "provider_request_id": activity.provider_request_id,
+                    "timeout_seconds": activity.timeout_seconds,
+                    "duration_seconds": activity.duration_seconds,
+                    "delivery": activity.delivery,
+                    "validation": activity.validation,
+                    "scenario_count": activity.scenario_count,
+                    "rejections": list(activity.rejections),
                 },
             ))
         except Exception:
             _LOGGER.debug("OpenAI activity journal unavailable")
 
 
-def _failure_detail(error: Exception) -> str:
-    cause = error.__cause__
-    http = error if isinstance(error, HTTPError) else cause
-    if isinstance(http, HTTPError) and type(http.code) is int and 100 <= http.code <= 599:
-        return f"HTTP {http.code}"
-    if isinstance(error, (URLError, OSError)) or isinstance(cause, (URLError, OSError)) or (
-        isinstance(error, OpenAIContextProviderError)
-        and error.reason_code == "AI_PROVIDER_UNREACHABLE"
-    ):
+def _causes(error: BaseException):
+    for _ in range(8):
+        yield error
+        reason = error.reason if isinstance(error, URLError) else None
+        cause = reason if isinstance(reason, BaseException) else error.__cause__
+        if cause is None:
+            return
+        error = cause
+
+
+def _http_error(error: Exception) -> HTTPError | None:
+    return next((e for e in _causes(error) if isinstance(e, HTTPError)), None)
+
+
+def _http_header(http: HTTPError | None, key: str) -> str:
+    if http is None or not http.headers:
+        return ""
+    return next((v for k, v in http.headers.items() if k.lower() == key.lower()), "")
+
+
+def _http_detail(http: HTTPError) -> str:
+    detail = getattr(http, "_safe_openai_detail", None)
+    if detail is not None:
+        return detail
+    if type(http.code) is not int or not 100 <= http.code <= 599:
+        return "HTTP"
+    detail = f"HTTP {http.code}"
+    if http.code == 429:
+        try:
+            body = json.loads(http.read(16_384))
+            reason = body["error"].get("code") or body["error"].get("type")
+            if reason in {"insufficient_quota", "billing_hard_limit_reached"}:
+                detail += " QUOTA"
+            elif reason in {"rate_limit_exceeded", "rate_limit_error"}:
+                detail += " RATE_LIMIT"
+        except (ValueError, KeyError, TypeError, RecursionError, AttributeError, OSError,
+                IncompleteRead):
+            pass
+    retry = _http_header(http, "Retry-After")
+    if retry:
+        if re.fullmatch(r"[0-9]{1,9}", retry):
+            detail += f" Retry-After {retry}s"
+        else:
+            try:
+                instant = parsedate_to_datetime(retry).astimezone(UTC)
+                detail += f" Retry-After {instant:%Y-%m-%dT%H:%M:%SZ}"
+            except (TypeError, ValueError, OverflowError):
+                pass
+    http._safe_openai_detail = detail
+    return detail
+
+
+def failure_detail(error: Exception) -> str:
+    """Retain a bounded diagnostic from the exception chain, never exception strings."""
+    network = False
+    for cause in _causes(error):
+        if isinstance(cause, HTTPError):
+            return _http_detail(cause)
+        if isinstance(cause, socket.gaierror):
+            return "DNS"
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return "TLS_HANDSHAKE"
+        if isinstance(cause, ssl.SSLError):
+            return "TLS"
+        if isinstance(cause, TimeoutError):
+            return "TIMEOUT"
+        if isinstance(cause, ConnectionRefusedError):
+            return "CONNECTION_REFUSED"
+        if isinstance(cause, (ConnectionError, IncompleteRead, RemoteDisconnected)):
+            return "CONNECTION_INTERRUPTED"
+        if isinstance(cause, (json.JSONDecodeError, UnicodeDecodeError)):
+            return "INVALID_JSON"
+        network |= isinstance(cause, OSError)
+    code = getattr(error, "reason_code", "")
+    if network or code == "AI_PROVIDER_UNREACHABLE":
         return "NETWORK"
-    return "TRANSPORT_FAILURE"
+    return _safe_code(code) if code else "TRANSPORT_FAILURE"
+
+
+def _safe_code(value: object) -> str:
+    if not isinstance(value, str) or _CREDENTIAL_SIGNATURE.search(value):
+        return ""
+    if re.fullmatch(
+        r"HTTP [1-5][0-9]{2}(?: QUOTA| RATE_LIMIT)?"
+        r"(?: Retry-After (?:[0-9]{1,9}s|[0-9T:Z-]{20}))?|[A-Z0-9_]{1,96}", value,
+    ):
+        return value
+    return ""
+
+
+def _safe_id(value: object, secrets: tuple[str, ...] = ()) -> str:
+    if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+            and not _CREDENTIAL_SIGNATURE.search(value)
+            and not any(secret in value for secret in secrets)):
+        return value
+    return ""
+
+
+def _seconds(value: object) -> float | None:
+    return float(value) if type(value) in (float, int) and 0 <= value < 86400 else None
 
 
 def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
@@ -194,15 +412,24 @@ def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
         return None
     if started.utcoffset() != UTC.utcoffset(started) or event.timestamp_utc < started:
         return None
-    detail = payload.get("detail")
-    if not isinstance(detail, str) or not re.fullmatch(
-        r"(?:HTTP [1-5][0-9]{2}|NETWORK|TRANSPORT_FAILURE)?", detail,
-    ):
-        detail = ""
+    origin = payload.get("origin")
+    delivery = payload.get("delivery")
+    count = payload.get("scenario_count")
+    rejections = payload.get("rejections")
     return OpenAIRequestActivity(
         event.correlation_id, kind, _safe_model(payload.get("model")),
         _safe_markets(payload.get("markets")), started,
-        event.timestamp_utc if status != "started" else None, status, detail,
+        event.timestamp_utc if status != "started" else None, status,
+        _safe_code(payload.get("detail")),
+        origin=AnalysisOrigin(origin) if origin in ("manual", "automatic") else None,
+        cycle_id=_safe_id(payload.get("cycle_id")),
+        provider_request_id=_safe_id(payload.get("provider_request_id")),
+        timeout_seconds=_seconds(payload.get("timeout_seconds")),
+        duration_seconds=_seconds(payload.get("duration_seconds")),
+        delivery=delivery if delivery in ("received", "not_sent", "sending", "no_response") else "",
+        validation=_safe_code(payload.get("validation")),
+        scenario_count=count if type(count) is int and count >= 0 else None,
+        rejections=tuple(_safe_code(x) for x in rejections) if isinstance(rejections, list) else (),
     )
 
 
@@ -275,7 +502,10 @@ def _display_text(body: bytes, secrets: tuple[str, ...]) -> str:
     if len(body) > _JSON_LIMIT:
         return "[Contenu trop volumineux]"
     try:
-        value = _safe_content(json.loads(body), secrets)
+        document = json.loads(body)
+        if isinstance(document, dict) and document.get("error"):
+            return "[Corps d’erreur omis]"
+        value = _safe_content(document, secrets)
         pretty = json.dumps(value, ensure_ascii=False, indent=2)
     except (ValueError, UnicodeError, TypeError, RecursionError):
         return "[Contenu JSON indisponible]"

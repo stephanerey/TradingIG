@@ -1,0 +1,2357 @@
+{
+  "fixture": "Offline synthetic EUR contracts, controlled clock and calendar",
+  "web": "Marché à analyser : FRANCE_40, GERMANY_40, SPOT_GOLD, US_CRUDE, US_TECH_100. Synthèse commune au 2026-12-17T07:40:00+00:00\nVérifie les changements récents et les démentis. Recherche d’abord les faits communs puis couvre explicitement chacun des marchés demandés, même sans piste fournie. Pour les indices européens, privilégie annonces économiques et politiques, change et secteurs touchés. Pour le Nasdaq, taux, grandes capitalisations et semi-conducteurs. Pour l'or, dollar et taux réels. Pour le pétrole, inventaires, offre et flux physiques. Pour chaque fait, cite une source primaire et l’heure publique si connue. Un post ou une rumeur ne constitue pas un fait sans corroboration indépendante. Signale les marchés non couverts. Pistes non fiables à vérifier uniquement : [{\"title\":\"FOMC Meeting\",\"url\":\"https://www.federalreserve.gov/newsevents/calendar.htm\",\"scheduled\":\"2026-12-17T11:40:00+00:00\",\"markets\":[\"SPOT_GOLD\",\"US_TECH_100\"]},{\"title\":\"Weekly Petroleum Status Report\",\"url\":\"https://www.eia.gov/petroleum/supply/weekly/\",\"scheduled\":\"2026-12-17T11:40:00+00:00\",\"markets\":[\"US_CRUDE\"]}]",
+  "dossier": {
+    "as_of_utc": "2026-12-17T07:40:02+00:00",
+    "analysis_trigger": "analyse demandée",
+    "markets": [
+      {
+        "market": "FRANCE_40",
+        "reference_epic": "IX.D.CAC.IMF.IP",
+        "price_basis": "BID",
+        "quote": {
+          "bid": "8005.5",
+          "ask": "8006.5",
+          "observed_at_utc": "2026-12-17T07:40:00+00:00",
+          "received_at_utc": "2026-12-17T07:40:00+00:00",
+          "fresh": true
+        },
+        "levels": [
+          {
+            "id": "801033aa992fc184ed039c8f",
+            "role": "support",
+            "frame": "M1",
+            "price": "8005.5",
+            "basis": "BID"
+          },
+          {
+            "id": "a74601f395d2a47a20e9bb01",
+            "role": "resistance",
+            "frame": "M1",
+            "price": "8027.5",
+            "basis": "BID"
+          },
+          {
+            "id": "d872decdb73d5a7f70d0ab9e",
+            "role": "support",
+            "frame": "M5",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "8f128afd206a7e63783d47b2",
+            "role": "resistance",
+            "frame": "M5",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "54e7e6f8d8342c985ac474a8",
+            "role": "support",
+            "frame": "M15",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "149963a5ac7ab34ff56cdb24",
+            "role": "resistance",
+            "frame": "M15",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "39cc05f765b9a17e42e0b91e",
+            "role": "support",
+            "frame": "H1",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "0cfd881946e3ff990f124f25",
+            "role": "resistance",
+            "frame": "H1",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "f227558cf3c49933c9351eda:zone",
+            "role": "zone",
+            "price": "8010.736408286862915996579935",
+            "low": "8009.5",
+            "high": "8011.972816573725831993159868",
+            "basis": "BID"
+          },
+          {
+            "id": "f227558cf3c49933c9351eda:trigger",
+            "role": "trigger",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "f227558cf3c49933c9351eda:invalidation",
+            "role": "invalidation",
+            "price": "7999.608733705096672027360528",
+            "basis": "BID"
+          },
+          {
+            "id": "f227558cf3c49933c9351eda:target",
+            "role": "target",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "9fc0b65487cba7e0e5247587:zone",
+            "role": "zone",
+            "price": "8008.263591713137084003420065",
+            "low": "8007.027183426274168006840132",
+            "high": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "9fc0b65487cba7e0e5247587:trigger",
+            "role": "trigger",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "9fc0b65487cba7e0e5247587:invalidation",
+            "role": "invalidation",
+            "price": "8019.391266294903327972639472",
+            "basis": "BID"
+          },
+          {
+            "id": "9fc0b65487cba7e0e5247587:target",
+            "role": "target",
+            "price": "7967.5",
+            "basis": "BID"
+          }
+        ],
+        "missing": [
+          "HISTORY_H1_INSUFFICIENT"
+        ],
+        "watch": "WATCH_CALM",
+        "event_risk": "low",
+        "next_event": null,
+        "event_time_utc": null,
+        "event_hold_until_utc": null,
+        "session_status": "TRADEABLE",
+        "horizons": [
+          {
+            "frame": "M1",
+            "bias": "bearish",
+            "atr": "3.0",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:32:00+00:00",
+                "8013.0",
+                "8014.5",
+                "8011.5",
+                "8012.5"
+              ],
+              [
+                "2026-12-17T07:33:00+00:00",
+                "8012.0",
+                "8013.5",
+                "8010.5",
+                "8011.5"
+              ],
+              [
+                "2026-12-17T07:34:00+00:00",
+                "8011.0",
+                "8012.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8010.0",
+                "8011.5",
+                "8008.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T07:36:00+00:00",
+                "8009.0",
+                "8010.5",
+                "8007.5",
+                "8008.5"
+              ],
+              [
+                "2026-12-17T07:37:00+00:00",
+                "8008.0",
+                "8009.5",
+                "8006.5",
+                "8007.5"
+              ],
+              [
+                "2026-12-17T07:38:00+00:00",
+                "8007.0",
+                "8008.5",
+                "8005.5",
+                "8006.5"
+              ],
+              [
+                "2026-12-17T07:39:00+00:00",
+                "8006.0",
+                "8007.5",
+                "8004.5",
+                "8005.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 245,
+            "change_last_bar": "-0.5"
+          },
+          {
+            "frame": "M5",
+            "bias": "bearish",
+            "atr": "9.89126629490332797263947185",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8045.0",
+                "8046.5",
+                "8039.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T07:05:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8034.5",
+                "8035.5"
+              ],
+              [
+                "2026-12-17T07:10:00+00:00",
+                "8035.0",
+                "8036.5",
+                "8029.5",
+                "8030.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8030.0",
+                "8031.5",
+                "8024.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T07:20:00+00:00",
+                "8025.0",
+                "8026.5",
+                "8019.5",
+                "8020.5"
+              ],
+              [
+                "2026-12-17T07:25:00+00:00",
+                "8020.0",
+                "8021.5",
+                "8014.5",
+                "8015.5"
+              ],
+              [
+                "2026-12-17T07:30:00+00:00",
+                "8015.0",
+                "8016.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8010.0",
+                "8011.5",
+                "8004.5",
+                "8005.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 49,
+            "change_last_bar": "-4.5"
+          },
+          {
+            "frame": "M15",
+            "bias": "bearish",
+            "atr": "25.15816326530612244897959184",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T05:30:00+00:00",
+                "8015.0",
+                "8051.5",
+                "8009.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T05:45:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8024.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8026.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T06:15:00+00:00",
+                "8050.0",
+                "8051.5",
+                "8034.5",
+                "8035.5"
+              ],
+              [
+                "2026-12-17T06:30:00+00:00",
+                "8035.0",
+                "8036.5",
+                "8019.5",
+                "8020.5"
+              ],
+              [
+                "2026-12-17T06:45:00+00:00",
+                "8020.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ],
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8045.0",
+                "8046.5",
+                "8029.5",
+                "8030.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8030.0",
+                "8031.5",
+                "8014.5",
+                "8015.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 15,
+            "change_last_bar": "-14.5"
+          },
+          {
+            "frame": "H1",
+            "bias": "bullish",
+            "atr": null,
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T04:00:00+00:00",
+                "8025.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ],
+              [
+                "2026-12-17T05:00:00+00:00",
+                "8045.0",
+                "8051.5",
+                "8009.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 3,
+            "change_last_bar": "20.5"
+          }
+        ],
+        "plans": [
+          {
+            "id": "f227558cf3c49933c9351eda",
+            "side": "buy",
+            "scenario": "STRUCTURE_REBOUND",
+            "decision": "CONDITIONAL",
+            "zone_ref": "f227558cf3c49933c9351eda:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          },
+          {
+            "id": "9fc0b65487cba7e0e5247587",
+            "side": "sell",
+            "scenario": "BREAKOUT_RETEST",
+            "decision": "CONDITIONAL",
+            "zone_ref": "9fc0b65487cba7e0e5247587:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          }
+        ],
+        "events": [],
+        "contracts": [
+          {
+            "contract_id": "IX.D.CAC.IMF.IP",
+            "type": "cash_or_dfb",
+            "direction": "unknown",
+            "currency": "EUR",
+            "minimum_size": "1",
+            "point_value": "1",
+            "fresh": true,
+            "observed_utc": "2026-12-17T07:40:00+00:00",
+            "received_utc": "2026-12-17T07:40:00+00:00",
+            "bid": "8005.5",
+            "ask": "8006.5",
+            "ko": null,
+            "strike": null,
+            "expiry": "-"
+          }
+        ],
+        "source_health": {
+          "failed": 1,
+          "current": 1
+        }
+      },
+      {
+        "market": "GERMANY_40",
+        "reference_epic": "IX.D.DAX.IFMM.IP",
+        "price_basis": "BID",
+        "quote": {
+          "bid": "8044.5",
+          "ask": "8045.5",
+          "observed_at_utc": "2026-12-17T07:40:00+00:00",
+          "received_at_utc": "2026-12-17T07:40:00+00:00",
+          "fresh": true
+        },
+        "levels": [
+          {
+            "id": "a962809913d15b65fa46c8f6",
+            "role": "support",
+            "frame": "M1",
+            "price": "8022.5",
+            "basis": "BID"
+          },
+          {
+            "id": "ca498be2d0cf23c1d65df1fc",
+            "role": "resistance",
+            "frame": "M1",
+            "price": "8044.5",
+            "basis": "BID"
+          },
+          {
+            "id": "18bc09ebdfbd843ebbb865b1",
+            "role": "support",
+            "frame": "M5",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "9cee33a2c40cfd35790f297b",
+            "role": "resistance",
+            "frame": "M5",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "7e3cba66d6a11c474744ed16",
+            "role": "support",
+            "frame": "M15",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "087cde0d4c8f327d823ff1f8",
+            "role": "resistance",
+            "frame": "M15",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "67699c90368ed4581d0a294f",
+            "role": "support",
+            "frame": "H1",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "acee95f0e8000132cb66ae0b",
+            "role": "resistance",
+            "frame": "H1",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "76eca7817522390a743734d1:zone",
+            "role": "zone",
+            "price": "8041.736408286862915996579935",
+            "low": "8040.5",
+            "high": "8042.972816573725831993159868",
+            "basis": "BID"
+          },
+          {
+            "id": "76eca7817522390a743734d1:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "76eca7817522390a743734d1:invalidation",
+            "role": "invalidation",
+            "price": "8030.608733705096672027360528",
+            "basis": "BID"
+          },
+          {
+            "id": "76eca7817522390a743734d1:target",
+            "role": "target",
+            "price": "8082.5",
+            "basis": "BID"
+          },
+          {
+            "id": "2c3dfd4c4557e6b464a3507f:zone",
+            "role": "zone",
+            "price": "8039.263591713137084003420065",
+            "low": "8038.027183426274168006840132",
+            "high": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "2c3dfd4c4557e6b464a3507f:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "2c3dfd4c4557e6b464a3507f:invalidation",
+            "role": "invalidation",
+            "price": "8050.391266294903327972639472",
+            "basis": "BID"
+          },
+          {
+            "id": "2c3dfd4c4557e6b464a3507f:target",
+            "role": "target",
+            "price": "7998.5",
+            "basis": "BID"
+          }
+        ],
+        "missing": [
+          "HISTORY_H1_INSUFFICIENT"
+        ],
+        "watch": "WATCH_CALM",
+        "event_risk": "low",
+        "next_event": null,
+        "event_time_utc": null,
+        "event_hold_until_utc": null,
+        "session_status": "TRADEABLE",
+        "horizons": [
+          {
+            "frame": "M1",
+            "bias": "bullish",
+            "atr": "3.0",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:32:00+00:00",
+                "8037.0",
+                "8038.5",
+                "8035.5",
+                "8037.5"
+              ],
+              [
+                "2026-12-17T07:33:00+00:00",
+                "8038.0",
+                "8039.5",
+                "8036.5",
+                "8038.5"
+              ],
+              [
+                "2026-12-17T07:34:00+00:00",
+                "8039.0",
+                "8040.5",
+                "8037.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8038.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T07:36:00+00:00",
+                "8041.0",
+                "8042.5",
+                "8039.5",
+                "8041.5"
+              ],
+              [
+                "2026-12-17T07:37:00+00:00",
+                "8042.0",
+                "8043.5",
+                "8040.5",
+                "8042.5"
+              ],
+              [
+                "2026-12-17T07:38:00+00:00",
+                "8043.0",
+                "8044.5",
+                "8041.5",
+                "8043.5"
+              ],
+              [
+                "2026-12-17T07:39:00+00:00",
+                "8044.0",
+                "8045.5",
+                "8042.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 245,
+            "change_last_bar": "0.5"
+          },
+          {
+            "frame": "M5",
+            "bias": "bullish",
+            "atr": "9.89126629490332797263947185",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8010.5",
+                "8003.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T07:05:00+00:00",
+                "8010.0",
+                "8015.5",
+                "8008.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T07:10:00+00:00",
+                "8015.0",
+                "8020.5",
+                "8013.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8025.5",
+                "8018.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T07:20:00+00:00",
+                "8025.0",
+                "8030.5",
+                "8023.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T07:25:00+00:00",
+                "8030.0",
+                "8035.5",
+                "8028.5",
+                "8034.5"
+              ],
+              [
+                "2026-12-17T07:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "8033.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8045.5",
+                "8038.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 49,
+            "change_last_bar": "4.5"
+          },
+          {
+            "frame": "M15",
+            "bias": "bullish",
+            "atr": "25.15816326530612244897959184",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T05:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "7998.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T05:45:00+00:00",
+                "8010.0",
+                "8025.5",
+                "8008.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "8023.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T06:15:00+00:00",
+                "8000.0",
+                "8015.5",
+                "7998.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T06:30:00+00:00",
+                "8015.0",
+                "8030.5",
+                "8013.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T06:45:00+00:00",
+                "8030.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8020.5",
+                "8003.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8035.5",
+                "8018.5",
+                "8034.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 15,
+            "change_last_bar": "14.5"
+          },
+          {
+            "frame": "H1",
+            "bias": "bearish",
+            "atr": null,
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T04:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T05:00:00+00:00",
+                "8005.0",
+                "8040.5",
+                "7998.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 3,
+            "change_last_bar": "-20.5"
+          }
+        ],
+        "plans": [
+          {
+            "id": "76eca7817522390a743734d1",
+            "side": "buy",
+            "scenario": "BREAKOUT_RETEST",
+            "decision": "CONDITIONAL",
+            "zone_ref": "76eca7817522390a743734d1:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          },
+          {
+            "id": "2c3dfd4c4557e6b464a3507f",
+            "side": "sell",
+            "scenario": "STRUCTURE_REBOUND",
+            "decision": "CONDITIONAL",
+            "zone_ref": "2c3dfd4c4557e6b464a3507f:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          }
+        ],
+        "events": [],
+        "contracts": [
+          {
+            "contract_id": "IX.D.DAX.IFMM.IP",
+            "type": "cash_or_dfb",
+            "direction": "unknown",
+            "currency": "EUR",
+            "minimum_size": "1",
+            "point_value": "1",
+            "fresh": true,
+            "observed_utc": "2026-12-17T07:40:00+00:00",
+            "received_utc": "2026-12-17T07:40:00+00:00",
+            "bid": "8044.5",
+            "ask": "8045.5",
+            "ko": null,
+            "strike": null,
+            "expiry": "-"
+          }
+        ],
+        "source_health": {
+          "failed": 1,
+          "current": 1
+        }
+      },
+      {
+        "market": "SPOT_GOLD",
+        "reference_epic": "CS.D.CFEGOLD.CEF.IP",
+        "price_basis": "BID",
+        "quote": {
+          "bid": "8005.5",
+          "ask": "8006.5",
+          "observed_at_utc": "2026-12-17T07:40:00+00:00",
+          "received_at_utc": "2026-12-17T07:40:00+00:00",
+          "fresh": true
+        },
+        "levels": [
+          {
+            "id": "9ff2dba2e5b53a0dc15f8cb2",
+            "role": "support",
+            "frame": "M1",
+            "price": "8005.5",
+            "basis": "BID"
+          },
+          {
+            "id": "1ec8c788f0574466be863e5e",
+            "role": "resistance",
+            "frame": "M1",
+            "price": "8027.5",
+            "basis": "BID"
+          },
+          {
+            "id": "fc4842440fe0b6c2097a352a",
+            "role": "support",
+            "frame": "M5",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "591a2175d0d0052a50a4f52d",
+            "role": "resistance",
+            "frame": "M5",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "a294079e6f7f1c354c325148",
+            "role": "support",
+            "frame": "M15",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "79ae6ddce36f0b44959ac6e5",
+            "role": "resistance",
+            "frame": "M15",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "b9837aaca1ddca135e39ba44",
+            "role": "support",
+            "frame": "H1",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "e3b39d8b35e9d0815f1776d0",
+            "role": "resistance",
+            "frame": "H1",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "b3a26b5b99d3455db57c45ae:zone",
+            "role": "zone",
+            "price": "8010.736408286862915996579935",
+            "low": "8009.5",
+            "high": "8011.972816573725831993159868",
+            "basis": "BID"
+          },
+          {
+            "id": "b3a26b5b99d3455db57c45ae:trigger",
+            "role": "trigger",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "b3a26b5b99d3455db57c45ae:invalidation",
+            "role": "invalidation",
+            "price": "7999.608733705096672027360528",
+            "basis": "BID"
+          },
+          {
+            "id": "b3a26b5b99d3455db57c45ae:target",
+            "role": "target",
+            "price": "8051.5",
+            "basis": "BID"
+          },
+          {
+            "id": "bfce657bddd205ce85d9a398:zone",
+            "role": "zone",
+            "price": "8008.263591713137084003420065",
+            "low": "8007.027183426274168006840132",
+            "high": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "bfce657bddd205ce85d9a398:trigger",
+            "role": "trigger",
+            "price": "8009.5",
+            "basis": "BID"
+          },
+          {
+            "id": "bfce657bddd205ce85d9a398:invalidation",
+            "role": "invalidation",
+            "price": "8019.391266294903327972639472",
+            "basis": "BID"
+          },
+          {
+            "id": "bfce657bddd205ce85d9a398:target",
+            "role": "target",
+            "price": "7967.5",
+            "basis": "BID"
+          }
+        ],
+        "missing": [
+          "HISTORY_H1_INSUFFICIENT"
+        ],
+        "watch": "WATCH_CALM",
+        "event_risk": "medium",
+        "next_event": "FOMC Meeting",
+        "event_time_utc": "2026-12-17T11:40:00+00:00",
+        "event_hold_until_utc": null,
+        "session_status": "TRADEABLE",
+        "horizons": [
+          {
+            "frame": "M1",
+            "bias": "bearish",
+            "atr": "3.0",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:32:00+00:00",
+                "8013.0",
+                "8014.5",
+                "8011.5",
+                "8012.5"
+              ],
+              [
+                "2026-12-17T07:33:00+00:00",
+                "8012.0",
+                "8013.5",
+                "8010.5",
+                "8011.5"
+              ],
+              [
+                "2026-12-17T07:34:00+00:00",
+                "8011.0",
+                "8012.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8010.0",
+                "8011.5",
+                "8008.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T07:36:00+00:00",
+                "8009.0",
+                "8010.5",
+                "8007.5",
+                "8008.5"
+              ],
+              [
+                "2026-12-17T07:37:00+00:00",
+                "8008.0",
+                "8009.5",
+                "8006.5",
+                "8007.5"
+              ],
+              [
+                "2026-12-17T07:38:00+00:00",
+                "8007.0",
+                "8008.5",
+                "8005.5",
+                "8006.5"
+              ],
+              [
+                "2026-12-17T07:39:00+00:00",
+                "8006.0",
+                "8007.5",
+                "8004.5",
+                "8005.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 245,
+            "change_last_bar": "-0.5"
+          },
+          {
+            "frame": "M5",
+            "bias": "bearish",
+            "atr": "9.89126629490332797263947185",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8045.0",
+                "8046.5",
+                "8039.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T07:05:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8034.5",
+                "8035.5"
+              ],
+              [
+                "2026-12-17T07:10:00+00:00",
+                "8035.0",
+                "8036.5",
+                "8029.5",
+                "8030.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8030.0",
+                "8031.5",
+                "8024.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T07:20:00+00:00",
+                "8025.0",
+                "8026.5",
+                "8019.5",
+                "8020.5"
+              ],
+              [
+                "2026-12-17T07:25:00+00:00",
+                "8020.0",
+                "8021.5",
+                "8014.5",
+                "8015.5"
+              ],
+              [
+                "2026-12-17T07:30:00+00:00",
+                "8015.0",
+                "8016.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8010.0",
+                "8011.5",
+                "8004.5",
+                "8005.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 49,
+            "change_last_bar": "-4.5"
+          },
+          {
+            "frame": "M15",
+            "bias": "bearish",
+            "atr": "25.15816326530612244897959184",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T05:30:00+00:00",
+                "8015.0",
+                "8051.5",
+                "8009.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T05:45:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8024.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8026.5",
+                "8009.5",
+                "8010.5"
+              ],
+              [
+                "2026-12-17T06:15:00+00:00",
+                "8050.0",
+                "8051.5",
+                "8034.5",
+                "8035.5"
+              ],
+              [
+                "2026-12-17T06:30:00+00:00",
+                "8035.0",
+                "8036.5",
+                "8019.5",
+                "8020.5"
+              ],
+              [
+                "2026-12-17T06:45:00+00:00",
+                "8020.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ],
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8045.0",
+                "8046.5",
+                "8029.5",
+                "8030.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8030.0",
+                "8031.5",
+                "8014.5",
+                "8015.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 15,
+            "change_last_bar": "-14.5"
+          },
+          {
+            "frame": "H1",
+            "bias": "bullish",
+            "atr": null,
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T04:00:00+00:00",
+                "8025.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ],
+              [
+                "2026-12-17T05:00:00+00:00",
+                "8045.0",
+                "8051.5",
+                "8009.5",
+                "8025.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8051.5",
+                "8009.5",
+                "8045.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 3,
+            "change_last_bar": "20.5"
+          }
+        ],
+        "plans": [
+          {
+            "id": "b3a26b5b99d3455db57c45ae",
+            "side": "buy",
+            "scenario": "STRUCTURE_REBOUND",
+            "decision": "CONDITIONAL",
+            "zone_ref": "b3a26b5b99d3455db57c45ae:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          },
+          {
+            "id": "bfce657bddd205ce85d9a398",
+            "side": "sell",
+            "scenario": "BREAKOUT_RETEST",
+            "decision": "CONDITIONAL",
+            "zone_ref": "bfce657bddd205ce85d9a398:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          }
+        ],
+        "events": [
+          {
+            "source_id": "watch_cc56290d5fc09eb300b1"
+          }
+        ],
+        "contracts": [
+          {
+            "contract_id": "CS.D.CFEGOLD.CEF.IP",
+            "type": "cash_or_dfb",
+            "direction": "unknown",
+            "currency": "EUR",
+            "minimum_size": "1",
+            "point_value": "1",
+            "fresh": true,
+            "observed_utc": "2026-12-17T07:40:00+00:00",
+            "received_utc": "2026-12-17T07:40:00+00:00",
+            "bid": "8005.5",
+            "ask": "8006.5",
+            "ko": null,
+            "strike": null,
+            "expiry": "-"
+          }
+        ],
+        "source_health": {
+          "failed": 1,
+          "current": 1
+        }
+      },
+      {
+        "market": "US_CRUDE",
+        "reference_epic": "CC.D.CL.UEF.IP",
+        "price_basis": "BID",
+        "quote": {
+          "bid": "8044.5",
+          "ask": "8045.5",
+          "observed_at_utc": "2026-12-17T07:40:00+00:00",
+          "received_at_utc": "2026-12-17T07:40:00+00:00",
+          "fresh": true
+        },
+        "levels": [
+          {
+            "id": "27a4e4b4ec0f83b5240aa0b3",
+            "role": "support",
+            "frame": "M1",
+            "price": "8022.5",
+            "basis": "BID"
+          },
+          {
+            "id": "35e1f20aba12590dab1d05f3",
+            "role": "resistance",
+            "frame": "M1",
+            "price": "8044.5",
+            "basis": "BID"
+          },
+          {
+            "id": "88932bf7fec673cd11a62591",
+            "role": "support",
+            "frame": "M5",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "3ece18f7b59066744fff5161",
+            "role": "resistance",
+            "frame": "M5",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "97a7cc4e38563cf1b4f10a9b",
+            "role": "support",
+            "frame": "M15",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "900c8b27f00fff05961809d4",
+            "role": "resistance",
+            "frame": "M15",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "dc7e772200c7ec5edea9181f",
+            "role": "support",
+            "frame": "H1",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "9e5a8f924228145decec7a60",
+            "role": "resistance",
+            "frame": "H1",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "0ff47eee541b36a2509fe26c:zone",
+            "role": "zone",
+            "price": "8041.736408286862915996579935",
+            "low": "8040.5",
+            "high": "8042.972816573725831993159868",
+            "basis": "BID"
+          },
+          {
+            "id": "0ff47eee541b36a2509fe26c:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "0ff47eee541b36a2509fe26c:invalidation",
+            "role": "invalidation",
+            "price": "8030.608733705096672027360528",
+            "basis": "BID"
+          },
+          {
+            "id": "0ff47eee541b36a2509fe26c:target",
+            "role": "target",
+            "price": "8082.5",
+            "basis": "BID"
+          },
+          {
+            "id": "be631bab881cec196165ebe2:zone",
+            "role": "zone",
+            "price": "8039.263591713137084003420065",
+            "low": "8038.027183426274168006840132",
+            "high": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "be631bab881cec196165ebe2:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "be631bab881cec196165ebe2:invalidation",
+            "role": "invalidation",
+            "price": "8050.391266294903327972639472",
+            "basis": "BID"
+          },
+          {
+            "id": "be631bab881cec196165ebe2:target",
+            "role": "target",
+            "price": "7998.5",
+            "basis": "BID"
+          }
+        ],
+        "missing": [
+          "HISTORY_H1_INSUFFICIENT"
+        ],
+        "watch": "WATCH_CALM",
+        "event_risk": "medium",
+        "next_event": "Weekly Petroleum Status Report",
+        "event_time_utc": "2026-12-17T11:40:00+00:00",
+        "event_hold_until_utc": null,
+        "session_status": "TRADEABLE",
+        "horizons": [
+          {
+            "frame": "M1",
+            "bias": "bullish",
+            "atr": "3.0",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:32:00+00:00",
+                "8037.0",
+                "8038.5",
+                "8035.5",
+                "8037.5"
+              ],
+              [
+                "2026-12-17T07:33:00+00:00",
+                "8038.0",
+                "8039.5",
+                "8036.5",
+                "8038.5"
+              ],
+              [
+                "2026-12-17T07:34:00+00:00",
+                "8039.0",
+                "8040.5",
+                "8037.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8038.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T07:36:00+00:00",
+                "8041.0",
+                "8042.5",
+                "8039.5",
+                "8041.5"
+              ],
+              [
+                "2026-12-17T07:37:00+00:00",
+                "8042.0",
+                "8043.5",
+                "8040.5",
+                "8042.5"
+              ],
+              [
+                "2026-12-17T07:38:00+00:00",
+                "8043.0",
+                "8044.5",
+                "8041.5",
+                "8043.5"
+              ],
+              [
+                "2026-12-17T07:39:00+00:00",
+                "8044.0",
+                "8045.5",
+                "8042.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 245,
+            "change_last_bar": "0.5"
+          },
+          {
+            "frame": "M5",
+            "bias": "bullish",
+            "atr": "9.89126629490332797263947185",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8010.5",
+                "8003.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T07:05:00+00:00",
+                "8010.0",
+                "8015.5",
+                "8008.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T07:10:00+00:00",
+                "8015.0",
+                "8020.5",
+                "8013.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8025.5",
+                "8018.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T07:20:00+00:00",
+                "8025.0",
+                "8030.5",
+                "8023.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T07:25:00+00:00",
+                "8030.0",
+                "8035.5",
+                "8028.5",
+                "8034.5"
+              ],
+              [
+                "2026-12-17T07:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "8033.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8045.5",
+                "8038.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 49,
+            "change_last_bar": "4.5"
+          },
+          {
+            "frame": "M15",
+            "bias": "bullish",
+            "atr": "25.15816326530612244897959184",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T05:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "7998.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T05:45:00+00:00",
+                "8010.0",
+                "8025.5",
+                "8008.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "8023.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T06:15:00+00:00",
+                "8000.0",
+                "8015.5",
+                "7998.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T06:30:00+00:00",
+                "8015.0",
+                "8030.5",
+                "8013.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T06:45:00+00:00",
+                "8030.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8020.5",
+                "8003.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8035.5",
+                "8018.5",
+                "8034.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 15,
+            "change_last_bar": "14.5"
+          },
+          {
+            "frame": "H1",
+            "bias": "bearish",
+            "atr": null,
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T04:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T05:00:00+00:00",
+                "8005.0",
+                "8040.5",
+                "7998.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 3,
+            "change_last_bar": "-20.5"
+          }
+        ],
+        "plans": [
+          {
+            "id": "0ff47eee541b36a2509fe26c",
+            "side": "buy",
+            "scenario": "BREAKOUT_RETEST",
+            "decision": "CONDITIONAL",
+            "zone_ref": "0ff47eee541b36a2509fe26c:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          },
+          {
+            "id": "be631bab881cec196165ebe2",
+            "side": "sell",
+            "scenario": "STRUCTURE_REBOUND",
+            "decision": "CONDITIONAL",
+            "zone_ref": "be631bab881cec196165ebe2:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          }
+        ],
+        "events": [
+          {
+            "source_id": "watch_83c6606d60e7ce5391dc"
+          }
+        ],
+        "contracts": [
+          {
+            "contract_id": "CC.D.CL.UEF.IP",
+            "type": "cash_or_dfb",
+            "direction": "unknown",
+            "currency": "EUR",
+            "minimum_size": "1",
+            "point_value": "1",
+            "fresh": true,
+            "observed_utc": "2026-12-17T07:40:00+00:00",
+            "received_utc": "2026-12-17T07:40:00+00:00",
+            "bid": "8044.5",
+            "ask": "8045.5",
+            "ko": null,
+            "strike": null,
+            "expiry": "-"
+          }
+        ],
+        "source_health": {
+          "current": 1
+        }
+      },
+      {
+        "market": "US_TECH_100",
+        "reference_epic": "IX.D.NASDAQ.IFD.IP",
+        "price_basis": "BID",
+        "quote": {
+          "bid": "8044.5",
+          "ask": "8045.5",
+          "observed_at_utc": "2026-12-17T07:40:00+00:00",
+          "received_at_utc": "2026-12-17T07:40:00+00:00",
+          "fresh": true
+        },
+        "levels": [
+          {
+            "id": "39d7b8c3df06079f672565a6",
+            "role": "support",
+            "frame": "M1",
+            "price": "8022.5",
+            "basis": "BID"
+          },
+          {
+            "id": "b6719df0589105b6163c7347",
+            "role": "resistance",
+            "frame": "M1",
+            "price": "8044.5",
+            "basis": "BID"
+          },
+          {
+            "id": "5866d5c5ed73aea4091a807e",
+            "role": "support",
+            "frame": "M5",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "b530723188d821875421f389",
+            "role": "resistance",
+            "frame": "M5",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "6d73b1d29948e5e3d22902b3",
+            "role": "support",
+            "frame": "M15",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "41f512137f83bce513313eb1",
+            "role": "resistance",
+            "frame": "M15",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "aa046684b3ecc689e9bbca4e",
+            "role": "support",
+            "frame": "H1",
+            "price": "7998.5",
+            "basis": "BID"
+          },
+          {
+            "id": "1be4c856c044c148ab20aa49",
+            "role": "resistance",
+            "frame": "H1",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "1a28b655ee6761e3d4408dc1:zone",
+            "role": "zone",
+            "price": "8041.736408286862915996579935",
+            "low": "8040.5",
+            "high": "8042.972816573725831993159868",
+            "basis": "BID"
+          },
+          {
+            "id": "1a28b655ee6761e3d4408dc1:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "1a28b655ee6761e3d4408dc1:invalidation",
+            "role": "invalidation",
+            "price": "8030.608733705096672027360528",
+            "basis": "BID"
+          },
+          {
+            "id": "1a28b655ee6761e3d4408dc1:target",
+            "role": "target",
+            "price": "8082.5",
+            "basis": "BID"
+          },
+          {
+            "id": "f683db76d1f04faf3fc49576:zone",
+            "role": "zone",
+            "price": "8039.263591713137084003420065",
+            "low": "8038.027183426274168006840132",
+            "high": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "f683db76d1f04faf3fc49576:trigger",
+            "role": "trigger",
+            "price": "8040.5",
+            "basis": "BID"
+          },
+          {
+            "id": "f683db76d1f04faf3fc49576:invalidation",
+            "role": "invalidation",
+            "price": "8050.391266294903327972639472",
+            "basis": "BID"
+          },
+          {
+            "id": "f683db76d1f04faf3fc49576:target",
+            "role": "target",
+            "price": "7998.5",
+            "basis": "BID"
+          }
+        ],
+        "missing": [
+          "HISTORY_H1_INSUFFICIENT"
+        ],
+        "watch": "WATCH_CALM",
+        "event_risk": "medium",
+        "next_event": "FOMC Meeting",
+        "event_time_utc": "2026-12-17T11:40:00+00:00",
+        "event_hold_until_utc": null,
+        "session_status": "TRADEABLE",
+        "horizons": [
+          {
+            "frame": "M1",
+            "bias": "bullish",
+            "atr": "3.0",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:32:00+00:00",
+                "8037.0",
+                "8038.5",
+                "8035.5",
+                "8037.5"
+              ],
+              [
+                "2026-12-17T07:33:00+00:00",
+                "8038.0",
+                "8039.5",
+                "8036.5",
+                "8038.5"
+              ],
+              [
+                "2026-12-17T07:34:00+00:00",
+                "8039.0",
+                "8040.5",
+                "8037.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8041.5",
+                "8038.5",
+                "8040.5"
+              ],
+              [
+                "2026-12-17T07:36:00+00:00",
+                "8041.0",
+                "8042.5",
+                "8039.5",
+                "8041.5"
+              ],
+              [
+                "2026-12-17T07:37:00+00:00",
+                "8042.0",
+                "8043.5",
+                "8040.5",
+                "8042.5"
+              ],
+              [
+                "2026-12-17T07:38:00+00:00",
+                "8043.0",
+                "8044.5",
+                "8041.5",
+                "8043.5"
+              ],
+              [
+                "2026-12-17T07:39:00+00:00",
+                "8044.0",
+                "8045.5",
+                "8042.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 245,
+            "change_last_bar": "0.5"
+          },
+          {
+            "frame": "M5",
+            "bias": "bullish",
+            "atr": "9.89126629490332797263947185",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8010.5",
+                "8003.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T07:05:00+00:00",
+                "8010.0",
+                "8015.5",
+                "8008.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T07:10:00+00:00",
+                "8015.0",
+                "8020.5",
+                "8013.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8025.5",
+                "8018.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T07:20:00+00:00",
+                "8025.0",
+                "8030.5",
+                "8023.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T07:25:00+00:00",
+                "8030.0",
+                "8035.5",
+                "8028.5",
+                "8034.5"
+              ],
+              [
+                "2026-12-17T07:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "8033.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T07:35:00+00:00",
+                "8040.0",
+                "8045.5",
+                "8038.5",
+                "8044.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 49,
+            "change_last_bar": "4.5"
+          },
+          {
+            "frame": "M15",
+            "bias": "bullish",
+            "atr": "25.15816326530612244897959184",
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T05:30:00+00:00",
+                "8035.0",
+                "8040.5",
+                "7998.5",
+                "8009.5"
+              ],
+              [
+                "2026-12-17T05:45:00+00:00",
+                "8010.0",
+                "8025.5",
+                "8008.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "8023.5",
+                "8039.5"
+              ],
+              [
+                "2026-12-17T06:15:00+00:00",
+                "8000.0",
+                "8015.5",
+                "7998.5",
+                "8014.5"
+              ],
+              [
+                "2026-12-17T06:30:00+00:00",
+                "8015.0",
+                "8030.5",
+                "8013.5",
+                "8029.5"
+              ],
+              [
+                "2026-12-17T06:45:00+00:00",
+                "8030.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T07:00:00+00:00",
+                "8005.0",
+                "8020.5",
+                "8003.5",
+                "8019.5"
+              ],
+              [
+                "2026-12-17T07:15:00+00:00",
+                "8020.0",
+                "8035.5",
+                "8018.5",
+                "8034.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 15,
+            "change_last_bar": "14.5"
+          },
+          {
+            "frame": "H1",
+            "bias": "bearish",
+            "atr": null,
+            "bars_utc_ohlc": [
+              [
+                "2026-12-17T04:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ],
+              [
+                "2026-12-17T05:00:00+00:00",
+                "8005.0",
+                "8040.5",
+                "7998.5",
+                "8024.5"
+              ],
+              [
+                "2026-12-17T06:00:00+00:00",
+                "8025.0",
+                "8040.5",
+                "7998.5",
+                "8004.5"
+              ]
+            ],
+            "gap": 0,
+            "closed": 3,
+            "change_last_bar": "-20.5"
+          }
+        ],
+        "plans": [
+          {
+            "id": "1a28b655ee6761e3d4408dc1",
+            "side": "buy",
+            "scenario": "BREAKOUT_RETEST",
+            "decision": "CONDITIONAL",
+            "zone_ref": "1a28b655ee6761e3d4408dc1:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          },
+          {
+            "id": "f683db76d1f04faf3fc49576",
+            "side": "sell",
+            "scenario": "STRUCTURE_REBOUND",
+            "decision": "CONDITIONAL",
+            "zone_ref": "f683db76d1f04faf3fc49576:zone",
+            "valid_until": "2026-12-17T07:55:00+00:00",
+            "thesis_until": "2026-12-17T07:55:00+00:00"
+          }
+        ],
+        "events": [
+          {
+            "source_id": "watch_cc56290d5fc09eb300b1"
+          }
+        ],
+        "contracts": [
+          {
+            "contract_id": "IX.D.NASDAQ.IFD.IP",
+            "type": "cash_or_dfb",
+            "direction": "unknown",
+            "currency": "EUR",
+            "minimum_size": "1",
+            "point_value": "1",
+            "fresh": true,
+            "observed_utc": "2026-12-17T07:40:00+00:00",
+            "received_utc": "2026-12-17T07:40:00+00:00",
+            "bid": "8044.5",
+            "ask": "8045.5",
+            "ko": null,
+            "strike": null,
+            "expiry": "-"
+          }
+        ],
+        "source_health": {
+          "current": 1
+        }
+      }
+    ],
+    "sources": [
+      {
+        "source_id": "watch_83c6606d60e7ce5391dc",
+        "title": "Weekly Petroleum Status Report",
+        "url": "https://www.eia.gov/petroleum/supply/weekly/",
+        "source": "Fixture EIA",
+        "verification": "official",
+        "first_received_at_utc": "2026-12-17T07:40:00+00:00",
+        "scheduled_at_utc": "2026-12-17T11:40:00+00:00",
+        "material": true
+      },
+      {
+        "source_id": "watch_cc56290d5fc09eb300b1",
+        "title": "FOMC Meeting",
+        "url": "https://www.federalreserve.gov/newsevents/calendar.htm",
+        "source": "Fixture Fed",
+        "verification": "official",
+        "first_received_at_utc": "2026-12-17T07:40:00+00:00",
+        "scheduled_at_utc": "2026-12-17T11:40:00+00:00",
+        "material": true
+      }
+    ],
+    "related": {
+      "rates": null,
+      "dollar_index": null,
+      "eur_usd": null
+    }
+  },
+  "model_fixture": {
+    "summary": "Surveiller en premier le retest du marché prioritaire.",
+    "priority_market": "FRANCE_40",
+    "plans": [
+      {
+        "market": "FRANCE_40",
+        "narrative": "Impulsion puis retour attendu vers la zone.",
+        "scenarios": [
+          {
+            "decision": "CONDITIONAL",
+            "bias": "SHORT",
+            "scenario": "Attendre le retour dans la zone",
+            "trigger_basis": "BID",
+            "trigger_operator": "ENTER_ZONE",
+            "trigger_ref": null,
+            "zone_ref": "9fc0b65487cba7e0e5247587:zone",
+            "invalidation_ref": "9fc0b65487cba7e0e5247587:invalidation",
+            "target_ref": "9fc0b65487cba7e0e5247587:target",
+            "horizon_minutes": 60,
+            "review_when": [
+              "Au prochain cours frais"
+            ],
+            "counter_case": "Cassure de la zone",
+            "fact": "Fait synthétique",
+            "source_ids": [
+              "web_1"
+            ],
+            "contract_id": "IX.D.CAC.IMF.IP",
+            "fact_published_at_utc": null,
+            "fact_available_at_utc": null,
+            "event_status": "NONE",
+            "event_source_ids": []
+          }
+        ]
+      },
+      {
+        "market": "GERMANY_40",
+        "narrative": "Impulsion puis retour attendu vers la zone.",
+        "scenarios": [
+          {
+            "decision": "CONDITIONAL",
+            "bias": "LONG",
+            "scenario": "Attendre le retour dans la zone",
+            "trigger_basis": "BID",
+            "trigger_operator": "ENTER_ZONE",
+            "trigger_ref": null,
+            "zone_ref": "76eca7817522390a743734d1:zone",
+            "invalidation_ref": "76eca7817522390a743734d1:invalidation",
+            "target_ref": "76eca7817522390a743734d1:target",
+            "horizon_minutes": 60,
+            "review_when": [
+              "Au prochain cours frais"
+            ],
+            "counter_case": "Cassure de la zone",
+            "fact": "Fait synthétique",
+            "source_ids": [
+              "web_1"
+            ],
+            "contract_id": "IX.D.DAX.IFMM.IP",
+            "fact_published_at_utc": null,
+            "fact_available_at_utc": null,
+            "event_status": "NONE",
+            "event_source_ids": []
+          }
+        ]
+      },
+      {
+        "market": "SPOT_GOLD",
+        "narrative": "Impulsion puis retour attendu vers la zone.",
+        "scenarios": [
+          {
+            "decision": "CONDITIONAL",
+            "bias": "SHORT",
+            "scenario": "Attendre le retour dans la zone",
+            "trigger_basis": "BID",
+            "trigger_operator": "ENTER_ZONE",
+            "trigger_ref": null,
+            "zone_ref": "bfce657bddd205ce85d9a398:zone",
+            "invalidation_ref": "bfce657bddd205ce85d9a398:invalidation",
+            "target_ref": "bfce657bddd205ce85d9a398:target",
+            "horizon_minutes": 60,
+            "review_when": [
+              "Au prochain cours frais"
+            ],
+            "counter_case": "Cassure de la zone",
+            "fact": "Fait synthétique",
+            "source_ids": [
+              "web_1"
+            ],
+            "contract_id": "CS.D.CFEGOLD.CEF.IP",
+            "fact_published_at_utc": null,
+            "fact_available_at_utc": null,
+            "event_status": "NONE",
+            "event_source_ids": []
+          }
+        ]
+      },
+      {
+        "market": "US_CRUDE",
+        "narrative": "Impulsion puis retour attendu vers la zone.",
+        "scenarios": [
+          {
+            "decision": "CONDITIONAL",
+            "bias": "LONG",
+            "scenario": "Attendre le retour dans la zone",
+            "trigger_basis": "BID",
+            "trigger_operator": "ENTER_ZONE",
+            "trigger_ref": null,
+            "zone_ref": "0ff47eee541b36a2509fe26c:zone",
+            "invalidation_ref": "0ff47eee541b36a2509fe26c:invalidation",
+            "target_ref": "0ff47eee541b36a2509fe26c:target",
+            "horizon_minutes": 60,
+            "review_when": [
+              "Au prochain cours frais"
+            ],
+            "counter_case": "Cassure de la zone",
+            "fact": "Fait synthétique",
+            "source_ids": [
+              "web_1"
+            ],
+            "contract_id": "CC.D.CL.UEF.IP",
+            "fact_published_at_utc": null,
+            "fact_available_at_utc": null,
+            "event_status": "NONE",
+            "event_source_ids": []
+          }
+        ]
+      },
+      {
+        "market": "US_TECH_100",
+        "narrative": "Impulsion puis retour attendu vers la zone.",
+        "scenarios": [
+          {
+            "decision": "CONDITIONAL",
+            "bias": "LONG",
+            "scenario": "Attendre le retour dans la zone",
+            "trigger_basis": "BID",
+            "trigger_operator": "ENTER_ZONE",
+            "trigger_ref": null,
+            "zone_ref": "1a28b655ee6761e3d4408dc1:zone",
+            "invalidation_ref": "1a28b655ee6761e3d4408dc1:invalidation",
+            "target_ref": "1a28b655ee6761e3d4408dc1:target",
+            "horizon_minutes": 60,
+            "review_when": [
+              "Au prochain cours frais"
+            ],
+            "counter_case": "Cassure de la zone",
+            "fact": "Fait synthétique",
+            "source_ids": [
+              "web_1"
+            ],
+            "contract_id": "IX.D.NASDAQ.IFD.IP",
+            "fact_published_at_utc": null,
+            "fact_available_at_utc": null,
+            "event_status": "NONE",
+            "event_source_ids": []
+          }
+        ]
+      }
+    ]
+  },
+  "priority": "Priorité IA · France 40 · Surveiller en premier le retest du marché prioritaire.",
+  "results": {
+    "US_TECH_100": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.NASDAQ.IFD.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "plan": "dfc0baee4e4a695ef13d7615",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:03+00:00",
+      "thesis_until": "2026-12-17 08:40:03+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × IX.D.NASDAQ.IFD.IP · entrée 8041,70 · stop 8030,61 · objectif 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "FRANCE_40": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.CAC.IMF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "sell",
+      "plan": "416f779f29f68fcd7f2bfd05",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:03+00:00",
+      "thesis_until": "2026-12-17 08:40:03+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Vente 1 × IX.D.CAC.IMF.IP · entrée 8009,30 · stop 8020,39 · objectif 7968,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "GERMANY_40": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.DAX.IFMM.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "plan": "e4dd3821b298f0d837d4b1d0",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:03+00:00",
+      "thesis_until": "2026-12-17 08:40:03+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × IX.D.DAX.IFMM.IP · entrée 8041,70 · stop 8030,61 · objectif 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "SPOT_GOLD": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "sell",
+      "plan": "2b02e3f9e03f352d7325511a",
+      "version": 1,
+      "commission_source": "ig_fr_cash_commodity_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:03+00:00",
+      "thesis_until": "2026-12-17 08:40:03+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Vente 1 × CS.D.CFEGOLD.CEF.IP · entrée 8009,30 · stop 8020,39 · objectif 7968,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "US_CRUDE": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "CC.D.CL.UEF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "plan": "12dc7dbbddec409090cdc366",
+      "version": 1,
+      "commission_source": "ig_fr_cash_commodity_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:03+00:00",
+      "thesis_until": "2026-12-17 08:40:03+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × CC.D.CL.UEF.IP · entrée 8041,70 · stop 8030,61 · objectif 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    }
+  },
+  "without_oil_calendar": "Simulation bloquée · Calendrier non qualifié ou fenêtre de prudence active"
+}

@@ -30,11 +30,16 @@ def research_hypotheses(
     dossier: dict[str, object],
     snapshots: dict[CanonicalUnderlyingId, MarketSnapshot],
     received_at: datetime,
+    refusals: dict[CanonicalUnderlyingId, list[str]] | None = None,
 ) -> dict[CanonicalUnderlyingId, tuple[MarketPlan, ...]]:
     rows = {item["market"]: item for item in dossier["markets"]}
     sources = {item["source_id"]: item for item in dossier.get("sources", ())}
+    explanations = {} if refusals is None else refusals
     return {
-        market: _market_hypotheses(item, rows[item.market], snapshots[market], received_at, sources)
+        market: _market_hypotheses(
+            item, rows[item.market], snapshots[market], received_at, sources,
+            explanations.setdefault(market, list(item.rejections)),
+        )
         for item in analysis.plans
         if item.market in rows and (market := CanonicalUnderlyingId(item.market)) in snapshots
     }
@@ -46,25 +51,32 @@ def _market_hypotheses(
     snapshot: MarketSnapshot,
     received_at: datetime,
     sources: dict[str, dict[str, object]],
+    refused: list[str],
 ) -> tuple[MarketPlan, ...]:
     if snapshot.reference_epic != sent["reference_epic"] or snapshot.as_of_utc > received_at:
+        refused.append("SNAPSHOT_CHANGED")
         return ()
     levels = {level["id"]: level for level in sent["levels"]}
     plans: dict[str, MarketPlan] = {}
     for idea in item.scenarios:
-        if (
-            idea.decision not in {"ACTIVE", "CONDITIONAL"}
-            or idea.bias not in {"LONG", "SHORT"}
-            or not _has_ready_event_evidence(idea, sources)
-            or not idea.trigger_operator
-            or idea.trigger_basis != snapshot.price_basis.value.upper()
-        ):
+        if idea.decision not in {"ACTIVE", "CONDITIONAL"}:
+            refused.append(idea.decision)
+            continue
+        if not _has_ready_event_evidence(idea, sources):
+            refused.append("UNCONFIRMED_EVENT")
+            continue
+        if idea.bias not in {"LONG", "SHORT"} or not idea.trigger_operator:
+            refused.append("TRIGGER_MISSING")
+            continue
+        if idea.trigger_basis != snapshot.price_basis.value.upper():
+            refused.append("PRICE_BASIS_MISMATCH")
             continue
         try:
             zone = levels[idea.zone_ref]
             stop, target = levels[idea.invalidation_ref], levels[idea.target_ref]
             trigger = zone if idea.trigger_operator == "ENTER_ZONE" else levels[idea.trigger_ref]
             if any(row["basis"] != idea.trigger_basis for row in (zone, stop, target, trigger)):
+                refused.append("PRICE_BASIS_MISMATCH")
                 continue
             low, high = Decimal(zone["low"]), Decimal(zone["high"])
             plan = build_level_plan(
@@ -85,11 +97,12 @@ def _market_hypotheses(
                 expires_at_utc=received_at + timedelta(minutes=idea.horizon_minutes),
             )
         except (KeyError, ValueError, InvalidOperation, TypeError):
+            refused.append("INVALID_GEOMETRY")
             continue
         plans[plan.plan_id] = _review_first_evidence(
             replace(
                 plan,
-                origin="ai",
+                origin="ai", suggested_contract=idea.contract_id,
                 source_ids=tuple(
                     dict.fromkeys(
                         (
@@ -102,6 +115,8 @@ def _market_hypotheses(
             snapshot,
             received_at,
         )
+        if plans[plan.plan_id].decision is MarketPlanDecision.DISCARDED:
+            refused.append(plans[plan.plan_id].reason)
     return tuple(plans.values())
 
 

@@ -1,0 +1,50 @@
+[
+  {
+    "side": "buy",
+    "case": "France 40 reconstructed",
+    "as_of_utc": "2026-12-15T07:27:00+00:00",
+    "bid": "8230.10",
+    "ask": "8232.60",
+    "zone_basis": "bid",
+    "zone": [
+      "8229.61",
+      "8230.19"
+    ],
+    "decision": "REJECT_AT_PRICE",
+    "reason": "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE",
+    "economic_entry": "8232.60",
+    "economic_limit": "8231.33",
+    "risk_points": "5.56",
+    "reward_points": "3.02",
+    "reward_risk": "0.54",
+    "assumptions": [
+      "STOP_AND_TARGET_FILL_ASSUMED",
+      "STOP_GAP_NOT_IN_ESTIMATE",
+      "FEES_AND_SLIPPAGE_EXCLUDED"
+    ]
+  },
+  {
+    "side": "sell",
+    "case": "synthetic mirror",
+    "as_of_utc": "2026-12-15T07:27:00+00:00",
+    "bid": "8230.10",
+    "ask": "8232.60",
+    "zone_basis": "ask",
+    "zone": [
+      "8232.51",
+      "8233.09"
+    ],
+    "decision": "REJECT_AT_PRICE",
+    "reason": "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE",
+    "economic_entry": "8230.10",
+    "economic_limit": "8231.37",
+    "risk_points": "5.56",
+    "reward_points": "3.02",
+    "reward_risk": "0.54",
+    "assumptions": [
+      "STOP_AND_TARGET_FILL_ASSUMED",
+      "STOP_GAP_NOT_IN_ESTIMATE",
+      "FEES_AND_SLIPPAGE_EXCLUDED"
+    ]
+  }
+]

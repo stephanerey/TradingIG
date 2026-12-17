@@ -1,0 +1,9 @@
+NAV {'positions': 25, 'orders': 3, 'alerts': 4, 'macro': 42, 'history': 63, 'simulations': 2, 'settings': 29, 'diagnostics': 29, 'dashboard': 9}
+NAV {'positions': 3, 'orders': 2, 'alerts': 3, 'macro': 3, 'history': 4, 'simulations': 2, 'settings': 5, 'diagnostics': 2, 'dashboard': 8}
+burst 100 prices -> positions [97] ms 103 ms including display
+burst 100 prices -> dashboard [92] ms 111 ms including display
+burst 100 prices -> macro [95] ms 100 ms including display
+burst 100 prices -> history [92] ms 99 ms including display
+burst 100 prices -> dashboard [95] ms 107 ms including display
+1 passed in 6.14s
+Tentatives réseau Python interceptées · 0

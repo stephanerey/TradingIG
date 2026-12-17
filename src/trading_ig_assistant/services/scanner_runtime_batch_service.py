@@ -7,15 +7,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_EPIC
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
 from trading_ig_assistant.domain.market_data import ChartPriceBasis
-from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
 from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 from trading_ig_assistant.services.macro_context_service import MacroContextService
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
@@ -75,6 +75,12 @@ class ScannerRuntimeBatchService:
         self._inputs = input_service or ScannerMarketInputService(binding_registry)
         self._scanner = scanner_service or MarketScannerService()
 
+    def snapshot_for_scan(self) -> ScannerRuntimeBatchService:
+        return ScannerRuntimeBatchService(
+            self._bindings, self._session_candles.snapshot_for_scan(),
+            input_service=self._inputs, scanner_service=self._scanner,
+        )
+
     def scan(
         self,
         *,
@@ -86,26 +92,38 @@ class ScannerRuntimeBatchService:
         macro_state: MacroRibbonState,
         evaluated_at_utc: datetime,
         profile_catalog: ScannerProfileCatalog,
+        exact_epic: str | None = None,
         ai_snapshot: MarketContextSnapshot | None = None,
         product_spreads: Mapping[str, Decimal | None] | None = None,
         fee_per_unit_per_side: Mapping[str, Decimal | None] | None = None,
         fee_source_by_epic: Mapping[str, str] | None = None,
+        cost_issues_by_epic: Mapping[str, tuple[str, ...]] | None = None,
+        product_point_values: Mapping[str, Decimal | None] | None = None,
+        fx_by_epic: Mapping[str, CfdFxRate] | None = None,
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
         watch_threshold: Decimal = Decimal("60"),
-        watch_by_market: Mapping[CanonicalUnderlyingId, ScannerWatchEvidence] | None = None,
+        watch_by_market: Mapping[
+            CanonicalUnderlyingId | ExactCfdMarket, ScannerWatchEvidence
+        ] | None = None,
         demo_assisted_watch: ScannerWatchEvidence | None = None,
+        demo_neutral_watch: Mapping[CanonicalUnderlyingId, ScannerWatchEvidence] | None = None,
     ) -> ScannerRuntimeBatchResult:
         macro_state = MacroContextService().revalidate_state(macro_state, evaluated_at_utc)
         product_by_epic = _index_products(products)
         spreads = product_spreads or {}
         fees = fee_per_unit_per_side or {}
         fee_sources = fee_source_by_epic or {}
+        point_values = product_point_values or {}
+        rates = fx_by_epic or {}
         watch = watch_by_market or {}
         inputs = []
         contexts: list[tuple[str, ProductContextProjection]] = []
         preparation_failures: list[MarketScannerFailure] = []
-        bindings = self._bindings.bindings()
+        bindings = (
+            self._bindings.bindings() if exact_epic is None
+            else (self._bindings.resolve(exact_epic),)
+        )
 
         for binding in bindings:
             product = product_by_epic.get(binding.product_epic)
@@ -144,15 +162,28 @@ class ScannerRuntimeBatchService:
             watch_evidence = watch.get(binding.canonical_underlying_id)
             if (
                 demo_assisted_watch is not None and environment is IGEnvironment.DEMO
-                and account_id and product.epic == PILOT_EPIC and product.currency == PILOT_CURRENCY
+                and account_id and product.epic == binding.reference_epic
+                and product.currency
                 and product.product_type is ProductType.CASH_OR_DFB
                 and product.asset_class is AssetClass.INDICES
                 and binding.canonical_underlying_id is CanonicalUnderlyingId.FRANCE_40
             ):
                 watch_evidence = demo_assisted_watch
+            elif (
+                demo_neutral_watch and environment is IGEnvironment.DEMO and account_id
+                and product.epic == binding.reference_epic and product.currency
+                and product.product_type is ProductType.CASH_OR_DFB
+                and product.asset_class in (AssetClass.INDICES, AssetClass.COMMODITIES)
+                and (neutral := demo_neutral_watch.get(binding.canonical_underlying_id)) is not None
+                and neutral.neutral_coverage and neutral.news_score == 0
+            ):
+                watch_evidence = neutral
             inputs.append(replace(
                 prepared.scanner_input, watch_evidence=watch_evidence,
                 fee_source=fee_sources.get(product.epic, "manual_fee_per_unit_per_side"),
+                cost_issues=(cost_issues_by_epic or {}).get(product.epic, ()),
+                product_point_value=point_values.get(product.epic),
+                fx_rate=rates.get(product.epic),
             ))
             contexts.append((product.epic, prepared.context))
 

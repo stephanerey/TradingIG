@@ -10,7 +10,6 @@ from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.health import HealthServiceVM, public_watch_receptions
 from trading_ig_assistant.app.projections.research_diagnostics import (
     MarketSeriesHealthVM,
-    ResearchExperimentVM,
 )
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
@@ -19,7 +18,6 @@ from trading_ig_assistant.services.openai_activity import OpenAIRequestActivity
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 from trading_ig_assistant.ui.theme.tokens import DARK_THEME_TOKENS
-from trading_ig_assistant.utils.money import format_money
 
 _MARKETS_BY_EPIC = {epic: market.value for market, epic in INITIAL_IG_REFERENCE_EPICS}
 _QUALITY_REASONS = {
@@ -50,7 +48,6 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self._public_watch: MarketWatchSnapshot | None = None
         self._health: tuple[HealthServiceVM, ...] = ()
         self._series_health: tuple[MarketSeriesHealthVM, ...] = ()
-        self._research: tuple[ResearchExperimentVM, ...] = ()
         self._openai_activity: tuple[OpenAIRequestActivity, ...] = ()
         self._displayed_activity: tuple[OpenAIRequestActivity, ...] = ()
         self._activity_payloads = ("", "")
@@ -91,19 +88,19 @@ class DiagnosticsPage(QtWidgets.QWidget):
         quality_header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         quality_header.setSectionResizeMode(9, QtWidgets.QHeaderView.Stretch)
         self.quality_table.cellDoubleClicked.connect(self._request_archive)
+        self.open_archive = QtWidgets.QPushButton()
+        self.open_archive.clicked.connect(
+            lambda: self._request_archive(self.quality_table.currentRow(), 0)
+        )
+        self.quality_table.currentCellChanged.connect(self._update_archive_access)
+        quality_layout.addWidget(self.open_archive, 0, QtCore.Qt.AlignLeft)
         quality_layout.addWidget(self.quality_table)
         self.tabs.addTab(quality_panel, "")
-        research_panel = QtWidgets.QWidget()
-        research_layout = QtWidgets.QVBoxLayout(research_panel)
-        self.research_summary = QtWidgets.QLabel()
-        self.research_summary.setWordWrap(True)
-        research_layout.addWidget(self.research_summary)
-        self.research_table = QtWidgets.QTableWidget(0, 10)
-        self.research_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.research_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.research_table.horizontalHeader().setStretchLastSection(True)
-        research_layout.addWidget(self.research_table)
-        self.tabs.addTab(research_panel, "")
+        # Keep the existing tab identifiers for incidents and AI requests.
+        self._sources = QtWidgets.QWidget()
+        self._sources_layout = QtWidgets.QVBoxLayout(self._sources)
+        self._sources_index = self.tabs.addTab(self._sources, "")
+        self.tabs.setTabVisible(self._sources_index, False)
         incident_panel = QtWidgets.QWidget()
         incident_layout = QtWidgets.QVBoxLayout(incident_panel)
         self.incident_message = QtWidgets.QLabel()
@@ -116,6 +113,11 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.openai_activity_summary = QtWidgets.QLabel()
         self.openai_activity_summary.setWordWrap(True)
         activity_layout.addWidget(self.openai_activity_summary)
+        self.openai_attempt_detail = QtWidgets.QLabel()
+        self.openai_attempt_detail.setWordWrap(True)
+        self.openai_attempt_detail.setTextFormat(QtCore.Qt.PlainText)
+        self.openai_attempt_detail.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        activity_layout.addWidget(self.openai_attempt_detail)
         self.openai_activity_table = QtWidgets.QTableWidget(0, len(_ACTIVITY_HEADERS))
         self.openai_activity_table.setObjectName("openaiActivityTable")
         self.openai_activity_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -155,9 +157,16 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self._series_health = snapshots
         self._refresh_data_quality()
 
-    def set_research(self, snapshots: tuple[ResearchExperimentVM, ...]) -> None:
-        self._research = snapshots
-        self._refresh_research()
+    def install_source_details(self, widget: QtWidgets.QWidget | None) -> None:
+        if widget is None or self._sources_layout.indexOf(widget) >= 0:
+            return
+        self._sources_layout.addWidget(widget)
+        widget.show()
+        self.tabs.setTabVisible(self._sources_index, True)
+
+    def show_source_details(self) -> None:
+        if self._sources_layout.count():
+            self.tabs.setCurrentWidget(self._sources)
 
     def set_openai_activity(self, rows: tuple[OpenAIRequestActivity, ...]) -> None:
         if self._openai_activity == rows:
@@ -191,19 +200,14 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 )
             )
         )
-        self.research_table.setHorizontalHeaderLabels(
-            (
-                "Expérience",
-                "Stratégie",
-                "Dataset",
-                "Rejeu",
-                "Partition",
-                "Statut",
-                "Trades",
-                "Esp. R",
-                "PF",
-                "DD / incertitudes",
-            )
+        fr = self._language.locale == "fr_FR"
+        self.quality_table.horizontalHeaderItem(5).setText("Première" if fr else "First")
+        self.quality_table.horizontalHeaderItem(6).setText("Dernière" if fr else "Last")
+        self.tabs.setTabText(
+            self._sources_index, "Sources de veille" if fr else "News sources",
+        )
+        self.open_archive.setText(
+            "Préparer le rejeu de la série" if fr else "Prepare series replay"
         )
         self.openai_activity_table.setHorizontalHeaderLabels(tuple(
             self._language.text(f"diagnostics.openai.{key}") for key in _ACTIVITY_HEADERS
@@ -213,7 +217,6 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.incident_message.setText(self._language.text("diagnostics.no_active_probe"))
         self._refresh()
         self._refresh_data_quality()
-        self._refresh_research()
         self._refresh_openai_activity()
 
     def _refresh(self) -> None:
@@ -222,11 +225,7 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 self._service_name(snapshot.service_id),
                 self._language.text(f"diagnostics.status.{snapshot.status.value}"),
                 self._summary(snapshot.summary),
-                (
-                    snapshot.observed_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
-                    if snapshot.observed_at_utc is not None
-                    else "N/A"
-                ),
+                snapshot.observed_at_utc,
                 ", ".join(snapshot.reason_codes) or "N/A",
             )
             for snapshot in self._health
@@ -237,9 +236,14 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.health_table.setRowCount(len(rows))
         for row_index, values in enumerate(rows):
             for column, value in enumerate(values):
-                self.health_table.setItem(row_index, column, QtWidgets.QTableWidgetItem(value))
+                if column == 3:
+                    cell = QtWidgets.QTableWidgetItem(_local_stamp(value))
+                    cell.setToolTip(_utc_text(value))
+                else:
+                    cell = QtWidgets.QTableWidgetItem(value)
+                self.health_table.setItem(row_index, column, cell)
 
-    def _watch_health_row(self) -> tuple[str, str, str, str, str]:
+    def _watch_health_row(self) -> tuple[str, str, str, datetime | None, str]:
         watch = self._public_watch
         received, total = public_watch_receptions(watch, datetime.now(UTC)) if watch else ((), 0)
         if watch is None:
@@ -257,7 +261,7 @@ class DiagnosticsPage(QtWidgets.QWidget):
         text = self._language.text
         return (
             text("diagnostics.public_watch"), text(f"diagnostics.status.{status.value}"),
-            text(f"diagnostics.public_watch.{state}"), _utc_text(max(received, default=None)),
+            text(f"diagnostics.public_watch.{state}"), max(received, default=None),
             text("diagnostics.public_watch.coverage").format(available=len(received), total=total),
         )
 
@@ -288,8 +292,8 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 snapshot.scope.price_basis.value.upper() if snapshot.scope else "—",
                 snapshot.timeframe,
                 str(snapshot.candle_count),
-                _utc_text(snapshot.first_candle_at_utc),
-                _utc_text(snapshot.last_candle_at_utc),
+                _local_stamp(snapshot.first_candle_at_utc),
+                _local_stamp(snapshot.last_candle_at_utc),
                 (
                     f"{snapshot.freshness_seconds}s"
                     if snapshot.freshness_seconds is not None
@@ -301,10 +305,24 @@ class DiagnosticsPage(QtWidgets.QWidget):
             for column, value in enumerate(values):
                 cell = QtWidgets.QTableWidgetItem(value)
                 tooltips = [value]
+                if column == 5:
+                    tooltips.append(_utc_text(snapshot.first_candle_at_utc))
+                elif column == 6:
+                    tooltips.append(_utc_text(snapshot.last_candle_at_utc))
                 if self._can_request_archive(snapshot):
                     tooltips.append(text("diagnostics.quality.archive_hint"))
                 cell.setToolTip("\n".join(tooltips))
                 self.quality_table.setItem(row, column, cell)
+
+        self.open_archive.setVisible(self._archive_navigation)
+        self._update_archive_access()
+
+    def _update_archive_access(self) -> None:
+        row = self.quality_table.currentRow()
+        self.open_archive.setEnabled(
+            0 <= row < len(self._series_health)
+            and self._can_request_archive(self._series_health[row])
+        )
 
     def _can_request_archive(self, row: MarketSeriesHealthVM) -> bool:
         return (
@@ -325,33 +343,6 @@ class DiagnosticsPage(QtWidgets.QWidget):
         self.archive_hint.setText(self._language.text("diagnostics.quality.archive_unavailable"))
         self.archive_hint.show()
 
-    def _refresh_research(self) -> None:
-        self.research_summary.setText(
-            f"{len(self._research)} résultat(s) de recherche en lecture seule. "
-            "Ces résultats ne peuvent ni modifier une stratégie active ni envoyer un ordre."
-        )
-        self.research_table.setRowCount(len(self._research))
-        for row, snapshot in enumerate(self._research):
-            values = (
-                snapshot.experiment_id,
-                snapshot.strategy_id,
-                snapshot.dataset_version,
-                snapshot.replay_mode,
-                snapshot.partition_label,
-                snapshot.candidate_status,
-                str(snapshot.trade_count),
-                format(snapshot.expectancy_r, "f"),
-                (
-                    format(snapshot.profit_factor, "f")
-                    if snapshot.profit_factor is not None
-                    else "N/A"
-                ),
-                f"{format_money(snapshot.max_drawdown)} · "
-                f"{', '.join(snapshot.uncertainty_codes) or 'aucune'}",
-            )
-            for column, value in enumerate(values):
-                self.research_table.setItem(row, column, QtWidgets.QTableWidgetItem(value))
-
     def _refresh_openai_activity(self) -> None:
         text = self._language.text
         current = self._selected_activity()
@@ -360,6 +351,19 @@ class DiagnosticsPage(QtWidgets.QWidget):
             self._openai_activity, key=lambda row: row.started_at_utc, reverse=True,
         ))
         self._displayed_activity = rows
+        if rows:
+            offsets = {
+                stamp.astimezone().strftime("%z")
+                for row in rows for stamp in (row.started_at_utc, row.finished_at_utc)
+                if stamp is not None
+            }
+            zone = next(iter(offsets)) if len(offsets) == 1 else ""
+            for column in (1, 2):
+                suffix = _ACTIVITY_HEADERS[column]
+                title = text(f"diagnostics.openai.{suffix}")
+                self.openai_activity_table.horizontalHeaderItem(column).setText(
+                    f"{title} · UTC{zone}" if zone else title
+                )
         self.openai_activity_summary.setText(
             text("diagnostics.openai.notice") if rows else text("diagnostics.openai.empty")
         )
@@ -370,7 +374,15 @@ class DiagnosticsPage(QtWidgets.QWidget):
                 values = self._activity_row(row)
                 for column, value in enumerate(values):
                     cell = QtWidgets.QTableWidgetItem(value)
-                    cell.setToolTip(value)
+                    timestamp = {1: row.started_at_utc, 2: row.finished_at_utc}.get(column)
+                    if timestamp is not None:
+                        if not zone:
+                            cell.setText(_local_stamp(timestamp))
+                        local = timestamp.astimezone().strftime("%Z %z")
+                        utc = timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+                        cell.setToolTip(f"{value} {local}\n{utc}")
+                    else:
+                        cell.setToolTip(value)
                     if column == 3 and row.status in _ACTIVITY_COLORS:
                         cell.setForeground(QtGui.QColor(_ACTIVITY_COLORS[row.status]))
                     table.setItem(index, column, cell)
@@ -398,7 +410,8 @@ class DiagnosticsPage(QtWidgets.QWidget):
             text(f"diagnostics.openai.state.{state}"),
             row.model or unavailable,
             markets or unavailable,
-            row.detail or text("diagnostics.openai.no_detail"),
+            " · ".join(filter(None, (row.detail, row.validation if not row.detail else "")))
+            or text("diagnostics.openai.no_detail"),
         )
 
     @staticmethod
@@ -426,6 +439,9 @@ class DiagnosticsPage(QtWidgets.QWidget):
     def _refresh_activity_detail(self, *_args: object) -> None:
         item = self._selected_activity()
         text = self._language.text
+        metadata = self._attempt_summary(item) if item else ""
+        self.openai_attempt_detail.setText(metadata)
+        self.openai_attempt_detail.setVisible(bool(metadata))
         no_selection = text("diagnostics.openai.select")
         no_payload = text("diagnostics.openai.body_unavailable")
         waiting = text("diagnostics.openai.awaiting_response")
@@ -440,6 +456,45 @@ class DiagnosticsPage(QtWidgets.QWidget):
             if previous != payload:
                 editor.setPlainText(payload)
         self._activity_payloads = payloads
+
+    def _attempt_summary(self, item: OpenAIRequestActivity) -> str:
+        if not item.cycle_id:
+            return ""
+        fr = self._language.locale == "fr_FR"
+        origin = {
+            "manual": "Manuel" if fr else "Manual",
+            "automatic": "Automatique" if fr else "Automatic",
+        }.get(item.origin, "—")
+        delivery = {
+            "not_sent": "Non envoyé" if fr else "Not sent",
+            "sending": "Envoi en cours" if fr else "Sending",
+            "received": "Réponse reçue" if fr else "Response received",
+            "no_response": (
+                "Envoi tenté sans réponse · coût inconnu" if fr
+                else "Attempted without response · cost unknown"
+            ),
+        }.get(item.delivery, "—")
+        elapsed = f"{item.duration_seconds:.2f} s" if item.duration_seconds is not None else "—"
+        timeout = f"{item.timeout_seconds:.2f} s" if item.timeout_seconds is not None else "—"
+        progress = [
+            origin, delivery, f"{elapsed} / {timeout}", item.detail,
+            f"Validation · {item.validation}" if item.validation else "",
+        ]
+        if item.scenario_count is not None:
+            count_label = "Scénarios validés" if fr else "Validated scenarios"
+            progress.append(f"{count_label} · {item.scenario_count}")
+        if item.cycle_status:
+            label = {"cancelled": "annulé", "expired": "expiré", "validated": "validé",
+                     "failed": "échec"}.get(item.cycle_status, item.cycle_status)
+            progress.append("Cycle " + (label if fr else item.cycle_status))
+        if item.retained is not None and item.kind == "plans_structured":
+            label = "Plans retenus localement" if fr else "Locally retained plans"
+            progress.append(f"{label} · {item.retained}")
+        progress.extend(item.rejections)
+        ids = f"Cycle {item.cycle_id} · Client {item.request_id}"
+        if item.provider_request_id:
+            ids += f" · OpenAI {item.provider_request_id}"
+        return " · ".join(filter(None, progress)) + "\n" + ids
 
     def _service_name(self, service_id: str) -> str:
         known = {
@@ -481,7 +536,13 @@ class DiagnosticsPage(QtWidgets.QWidget):
 def _utc_text(value: datetime | None) -> str:
     if value is None:
         return "N/A"
-    return value.strftime("%Y-%m-%d %H:%M UTC")
+    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _local_stamp(value: datetime | None) -> str:
+    if value is None:
+        return "—"
+    return value.astimezone().strftime("%Y-%m-%d %H:%M:%S UTC%z")
 
 
 def _local_text(value: datetime) -> str:

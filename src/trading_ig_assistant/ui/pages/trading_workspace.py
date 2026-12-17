@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from html import escape
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.utils.money import format_money
@@ -41,6 +42,8 @@ class FollowedMarketRow:
     news: str = ""
     reason: str = ""
     detail: str = ""
+    market: str = ""
+    reference_epic: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class OpportunityRow:
     provenance: str = ""
     detail: str = ""
     ai: str = ""
+    epic: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,12 @@ class LedgerRow:
     detail: str = ""
     can_manage: bool = False
     pnl_estimate: bool = False
+    source_state: str = ""
+    validity: str = ""
+    observed_utc: datetime | None = None
+    stop_distance: Decimal | None = None
+    limit_distance: Decimal | None = None
+    can_edit_stop: bool = True
 
 
 @dataclass(frozen=True)
@@ -91,6 +101,7 @@ class _TableRow:
     values: tuple[str, ...]
     detail: str = ""
     checkable: bool = False
+    situation_tone: str = ""
 
 
 class _RowsModel(QtCore.QAbstractTableModel):
@@ -154,6 +165,8 @@ class _RowsModel(QtCore.QAbstractTableModel):
             and 0 <= section < len(self._columns)
         ):
             key = self._columns[section]
+            if key.startswith("daily."):
+                return self._language.text(key)
             return self._language.text(f"workspace.{key}") if key else ""
         return None
 
@@ -163,10 +176,17 @@ class _RowsModel(QtCore.QAbstractTableModel):
         row = self.rows[index.row()]
         if role == QtCore.Qt.DisplayRole:
             return row.values[index.column()]
+        if (
+            role == QtCore.Qt.ForegroundRole and self._columns[index.column()] == "daily.situation"
+            and row.situation_tone in STATUS_COLORS
+        ):
+            return QtGui.QColor(STATUS_COLORS[row.situation_tone][0])
         if role == QtCore.Qt.UserRole:
             return row.key
         if role == QtCore.Qt.ToolTipRole:
             value = row.values[index.column()] or row.detail
+            if row.detail and self._columns[0] == "daily.instrument":
+                value = value + "\n" + row.detail
             return _tooltip(value) if value else None
         if role == QtCore.Qt.CheckStateRole and self._checkbox(index):
             return QtCore.Qt.Checked if row.key in self.checked else QtCore.Qt.Unchecked
@@ -208,6 +228,7 @@ _LEDGER_COLUMNS = (
 
 
 class TradingWorkspace(QtWidgets.QWidget):
+    ledger_changed = QtCore.pyqtSignal()
     submit_requested = QtCore.pyqtSignal(tuple)
     pause_requested = QtCore.pyqtSignal()
     add_market_requested = QtCore.pyqtSignal()
@@ -228,6 +249,9 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._followed: tuple[FollowedMarketRow, ...] = ()
         self._opportunities: tuple[OpportunityRow, ...] = ()
         self._scanner_readiness: tuple[tuple[StatusPart, ...] | str, ...] = ()
+        self._scanner_references: tuple[str, ...] = ()
+        self._scanner_summaries: dict[str, str] = {}
+        self._scanner_blocked: frozenset[str] = frozenset()
         self._ledger: tuple[LedgerRow, ...] = ()
         self._ledger_summary = ""
         self._ledger_group = "open"
@@ -280,6 +304,9 @@ class TradingWorkspace(QtWidgets.QWidget):
         market_tools.addWidget(self.add_market_button)
         layout.addLayout(market_tools)
         self._followed_model = _RowsModel(language, _VALUE_COLUMNS)
+        self._market_tools = market_tools
+        self._header_layout = header
+        self._band = market_band
         self.followed_table = _table(self._followed_model, "workspaceFollowed")
         followed_header = self.followed_table.horizontalHeader()
         metrics = self.followed_table.fontMetrics()
@@ -303,6 +330,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._build_opportunities()
         self._build_ledger()
         splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.proposal_panel = splitter
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.tabs)
         self._build_detail()
@@ -442,9 +470,12 @@ class TradingWorkspace(QtWidgets.QWidget):
         if context_changed:
             self._followed = ()
             self._opportunities = ()
-            self._scanner_readiness = ()
+            self._scanner_readiness = self._scanner_references = ()
+            self._scanner_summaries = {}
+            self._scanner_blocked = frozenset()
             self._ledger = ()
             self._ledger_summary = ""
+            self.ledger_changed.emit()
             self._render_market()
             self._render_ledger()
         self._account = account
@@ -467,19 +498,37 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._opportunities = rows
         self._render_opportunities()
 
-    def set_scanner_readiness(self, reasons: tuple[tuple[StatusPart, ...] | str, ...]) -> None:
-        if self._scanner_readiness != reasons:
+    def set_scanner_readiness(
+        self, reasons: tuple[tuple[StatusPart, ...] | str, ...], *,
+        references: tuple[str, ...] = (), summaries: dict[str, str] | None = None,
+        blocked: frozenset[str] = frozenset(),
+    ) -> None:
+        if (self._scanner_readiness != reasons or self._scanner_references != references
+                or self._scanner_blocked != blocked
+                or self._scanner_summaries != (summaries or {})):
             self._scanner_readiness = reasons
+            self._scanner_references = references
+            self._scanner_summaries = summaries or {}
+            self._scanner_blocked = blocked
             self._render_opportunities()
+
+    def set_pilot_quote(self, quote: object, generation: int) -> None:
+        self._pilot_quote = (quote, generation)
 
     def set_submission_busy(self, busy: bool) -> None:
         self._submission_busy = busy
         self._update_submit()
 
     def set_ledger(self, rows: tuple[LedgerRow, ...], *, summary: str = "") -> None:
+        changed = (rows, summary) != self.ledger_snapshot()
         self._ledger = rows
         self._ledger_summary = summary
         self._render_ledger()
+        if changed:
+            self.ledger_changed.emit()
+
+    def ledger_snapshot(self) -> tuple[tuple[LedgerRow, ...], str]:
+        return self._ledger, self._ledger_summary
 
     def show_ledger(self) -> None:
         self.tabs.setCurrentIndex(1)
@@ -542,7 +591,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         ))
         header_height = self.followed_table.horizontalHeader().sizeHint().height()
         row_height = self.followed_table.verticalHeader().defaultSectionSize()
-        content_height = header_height + row_height * min(len(self._followed), 3) + 2
+        content_height = header_height + row_height * min(len(self._followed), 5) + 2
         self.followed_table.setFixedHeight(max(72, content_height))
         self.followed_table.setVisible(bool(self._followed))
         self._followed_empty.setVisible(not self._followed)
@@ -682,6 +731,7 @@ class TradingWorkspace(QtWidgets.QWidget):
         elif kind == "opportunity":
             row = next((item for item in self._opportunities if item.id == key), None)
             if row and (self.opportunity_filter.currentData() != "followed" or row.followed):
+                self._detail_market = row.epic
                 self._display_detail(row.label, row.status, row.reason, row.provenance, row.detail)
                 return
         else:

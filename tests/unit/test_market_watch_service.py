@@ -3,8 +3,13 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from threading import Event
 
+import pytest
+
 from trading_ig_assistant.domain.context_sources import ContextCategory
+from trading_ig_assistant.domain.macro_context import EventRisk
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
+    FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED,
     QuarterlyGdpRelease,
     WatchItem,
     WatchResult,
@@ -323,6 +328,50 @@ def test_replay_models_same_day_fomc_revisions_and_post_event_hold(tmp_path):
     assert score.hold_until_utc == expected_hold_end
     assert score == history.score(gold, clock[0])
     assert history.score(gold, expected_hold_end).timing != "hold"
+
+
+def test_fomc_partial_coverage_requires_a_fresh_bound_beyond_the_horizon(tmp_path):
+    journal = _journal(tmp_path)
+    coverage_end = datetime(2027, 1, 1, 5, tzinfo=UTC)
+    boundary = coverage_end - timedelta(hours=6, minutes=30)
+    clock = [boundary - timedelta(seconds=1)]
+    partial = WatchResult(
+        (), status="partial", detail=FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED,
+        calendar_covered_until_utc=coverage_end,
+    )
+    source = WatchSource("fed-fomc-calendar", "Federal Reserve", "calendar", 60, lambda _: partial)
+    service = MarketWatchService((source,), journal, now=lambda: clock[0])
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    score = _snapshot(service)
+    assert score.sources[0].status == "partial"
+    gold_by_horizon = {row.horizon: row for row in score.sentiments if row.market is gold}
+    assert gold_by_horizon[SentimentHorizon.INTRADAY].calendar_covered
+    assert gold_by_horizon[SentimentHorizon.INTRADAY].event_risk is EventRisk.LOW
+    assert not gold_by_horizon[SentimentHorizon.DAY].calendar_covered
+
+    reopened = MarketWatchService((source,), journal, now=lambda: clock[0])
+    history = reopened.prepare_replay_history(
+        starts_at_utc=clock[0] - timedelta(seconds=1), ends_at_utc=boundary,
+    )
+    assert not history.score(gold, clock[0] - timedelta(seconds=1)).calendar_covered
+    assert history.score(gold, clock[0]).calendar_covered
+    assert not history.score(gold, boundary).calendar_covered
+
+
+@pytest.mark.parametrize(("detail", "bound"), [
+    (FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED, None),
+    ("other_partial_error", NOW + timedelta(days=14)),
+])
+def test_fomc_partial_coverage_requires_an_unpublished_month_bound(tmp_path, detail, bound):
+    partial = WatchResult((), status="partial", detail=detail, calendar_covered_until_utc=bound)
+    source = WatchSource("fed-fomc-calendar", "Federal Reserve", "calendar", 60, lambda _: partial)
+    service = MarketWatchService((source,), _journal(tmp_path), now=lambda: NOW)
+    service.collect(discovery_enabled=False, cancelled=lambda: False)
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    score = next(row for row in _snapshot(service).sentiments if row.market is gold)
+    assert not score.calendar_covered
 
 
 def test_replay_uses_microsecond_receipt_and_does_not_skip_authoritative_revision(tmp_path):

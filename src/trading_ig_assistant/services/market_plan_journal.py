@@ -34,7 +34,8 @@ _VERSION = 1
 _REVISION = "market_plan_revision"
 _ANALYSIS = "market_plan_analysis"
 _OUTCOME = "market_plan_outcome"
-_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME})
+_CYCLE = "market_plan_cycle"
+_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE})
 _ANALYSIS_SCOPE = "market-plans:analysis"
 _RECOVERY_LIMIT = 128
 
@@ -135,6 +136,21 @@ def plan_event(scope: str, plan: MarketPlan, snapshot: MarketSnapshot) -> Journa
         _REVISION, account_ref, identity, plan.market.value, snapshot.as_of_utc,
         payload, plan.created_at_utc.isoformat(), str(plan.revision), snapshot.snapshot_id,
     )
+
+
+def cycle_event(
+    *, cycle_id: str, origin: str, started_at_utc: datetime, ended_at_utc: datetime,
+    duration_seconds: float, phase: str, status: str, sent: int, model: str,
+    markets: tuple[str, ...], retained: int, cached_at: datetime | None,
+    refusals: tuple[str, ...] = (),
+) -> JournalEvent:
+    """A usage entry is independent of the automatic budget and has no account identity."""
+    return _event(_CYCLE, _ANALYSIS_SCOPE, cycle_id, _ANALYSIS_SCOPE, ended_at_utc, {
+        "origin": origin, "started_at_utc": started_at_utc, "duration_seconds": duration_seconds,
+        "phase": phase, "status": status, "sent": sent, "model": model,
+        "markets": markets, "retained": retained, "cached_at_utc": cached_at,
+        "refusals": refusals,
+    })
 
 
 def analysis_event(

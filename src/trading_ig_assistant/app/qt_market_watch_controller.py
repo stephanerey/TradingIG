@@ -11,6 +11,7 @@ from PyQt5 import QtCore
 
 from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.adapters.x_market_watch import X_WATCH_SOURCE_ID
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.domain.market_sentiment import MarketNewsAnalysisState, SentimentHorizon
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_news_analysis import (
@@ -24,12 +25,45 @@ from trading_ig_assistant.services.market_news_analysis import (
 )
 from trading_ig_assistant.services.market_news_automation import (
     AUTO_MARKET_NEWS_MAX_DAILY_REQUESTS,
+    AutomaticNewsLease,
     AutoNewsReservation,
 )
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
+from trading_ig_assistant.services.openai_activity import ActivityTransport, failure_detail
 
 _TAVILY_WATCH_SOURCES = frozenset({"tavily-trump", "tavily-musk"})
 _AUTO_NEWS_CHECK_INTERVAL = timedelta(minutes=1)
+_NewsTransportFactory = Callable[
+    [MarketNewsAnalysisRequest, Callable[[str], None] | None], ActivityTransport
+]
+
+
+def _review(
+    runner: Callable[..., MarketNewsAssessment], request: MarketNewsAnalysisRequest,
+    key: SecretValue, now: Callable[[], datetime], cancelled: Event,
+    factory: _NewsTransportFactory | None, lease: AutomaticNewsLease | None = None,
+) -> MarketNewsAssessment:
+    if cancelled.is_set():
+        raise MarketNewsAnalysisExpired("News analysis cancelled")
+    if factory is None:
+        # Standalone providers own their transport and expose no finer dispatch boundary.
+        if lease is not None:
+            lease.mark_sent()
+        return runner(request, api_key=key, now_provider=now)
+
+    transport = factory(request, None if lease is None else lambda _kind: lease.mark_sent())
+
+    transport.allowed = lambda: not cancelled.is_set()
+    try:
+        result = runner(request, api_key=key, now_provider=now, transport=transport)
+    except MarketNewsAnalysisExpired:
+        transport.validate("EXPIRED")
+        raise
+    except Exception as exc:
+        transport.validate(failure_detail(exc))
+        raise
+    transport.validate("VALID")
+    return result
 
 
 @dataclass(frozen=True)
@@ -84,6 +118,7 @@ class _MarketNewsAnalysisWorker(QtCore.QThread):
         request: MarketNewsAnalysisRequest,
         key: SecretValue,
         runner: Callable[..., MarketNewsAssessment],
+        transport_factory: _NewsTransportFactory | None,
         now_provider: Callable[[], datetime],
         parent: QtCore.QObject,
     ) -> None:
@@ -91,13 +126,18 @@ class _MarketNewsAnalysisWorker(QtCore.QThread):
         self.preview = request
         self._key = key
         self._runner = runner
+        self._transport_factory = transport_factory
         self._now = now_provider
+        self.cancelled = Event()
         self.assessment: MarketNewsAssessment | None = None
         self.status = "failed"
 
     def run(self) -> None:
         try:
-            self.assessment = self._runner(self.preview, api_key=self._key, now_provider=self._now)
+            self.assessment = _review(
+                self._runner, self.preview, self._key, self._now, self.cancelled,
+                self._transport_factory,
+            )
             self.status = "ready"
         except MarketNewsAnalysisExpired:
             self.status = "expired"
@@ -112,6 +152,7 @@ class _AutomaticMarketNewsWorker(QtCore.QThread):
         service: MarketWatchService,
         key_reader: Callable[[], str],
         runner: Callable[..., MarketNewsAssessment],
+        transport_factory: _NewsTransportFactory | None,
         now_provider: Callable[[], datetime],
         parent: QtCore.QObject,
     ) -> None:
@@ -120,6 +161,7 @@ class _AutomaticMarketNewsWorker(QtCore.QThread):
         self._service = service
         self._read_key = key_reader
         self._runner = runner
+        self._transport_factory = transport_factory
         self._now = now_provider
         self.cancelled = Event()
         self.result: MarketNewsAnalysisState | None = None
@@ -141,6 +183,7 @@ class _AutomaticMarketNewsWorker(QtCore.QThread):
                         items=items,
                         as_of_utc=now,
                         response_language=self.preference.language,
+                        origin=AnalysisOrigin.AUTOMATIC,
                     )
                 except NoMarketNewsEvidence:
                     continue
@@ -150,18 +193,22 @@ class _AutomaticMarketNewsWorker(QtCore.QThread):
                     return
                 if self.cancelled.is_set():
                     return
-                reserved = self._service.reserve_automatic_news(
+                lease = self._service.claim_automatic_news(
                     request,
                     max_requests_per_day=self.preference.max_requests_per_day,
                     now_utc=self._now(),
                 )
-                if reserved is AutoNewsReservation.ALREADY_REVIEWED:
+                if lease.status is AutoNewsReservation.ALREADY_REVIEWED:
                     continue
-                if reserved is not AutoNewsReservation.RESERVED or self.cancelled.is_set():
+                if lease.status is not AutoNewsReservation.RESERVED:
                     return
-                assessment = self._runner(
-                    request, api_key=SecretValue(key), now_provider=self._now
-                )
+                try:
+                    assessment = _review(
+                        self._runner, request, SecretValue(key), self._now, self.cancelled,
+                        self._transport_factory, lease,
+                    )
+                finally:
+                    lease.release()
                 self.result = MarketNewsAnalysisState(market, horizon, "ready", assessment)
                 return
         except MarketNewsAnalysisExpired:
@@ -175,6 +222,7 @@ class MarketWatchController(QtCore.QObject):
     news_analysis_preview_ready = QtCore.pyqtSignal(object)
     news_analysis_changed = QtCore.pyqtSignal(object)
     automatic_news_analysis_changed = QtCore.pyqtSignal(object)
+    automatic_news_busy_changed = QtCore.pyqtSignal(bool)
     ready_to_close = QtCore.pyqtSignal()
 
     def __init__(
@@ -184,6 +232,7 @@ class MarketWatchController(QtCore.QObject):
         openai_key_reader: Callable[[], str] | None = None,
         analysis_runner: Callable[..., MarketNewsAssessment] = run_market_news_analysis,
         automatic_analysis_runner: Callable[..., MarketNewsAssessment] | None = None,
+        news_transport_factory: _NewsTransportFactory | None = None,
         now_provider: Callable[[], datetime] = lambda: datetime.now(UTC),
         auto_start_public: bool = False,
         save_auto_start_public: Callable[[bool], None] | None = None,
@@ -192,6 +241,8 @@ class MarketWatchController(QtCore.QObject):
         self._service = service
         self._openai_key_reader = openai_key_reader or (lambda: "")
         self._analysis_runner = analysis_runner
+        self._transport_factory = news_transport_factory
+        self._account_scope: str | None = None
         self._automatic_analysis_runner = automatic_analysis_runner or analysis_runner
         self._now = now_provider
         self._news_worker: _MarketNewsAnalysisWorker | None = None
@@ -212,6 +263,10 @@ class MarketWatchController(QtCore.QObject):
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(10_000)
         self._timer.timeout.connect(self._tick)
+
+    @property
+    def automatic_news_busy(self) -> bool:
+        return self._automatic_news_worker is not None
 
     def publish_current(self) -> None:
         if not self._closing:
@@ -273,6 +328,11 @@ class MarketWatchController(QtCore.QObject):
         """Apply persistent operator opt-in from the currently selected account settings."""
         if self._closing:
             return
+        if account_scope != self._account_scope:
+            self._account_scope = account_scope
+            self._staged_news = None
+            if self._news_worker is not None:
+                self._news_worker.cancelled.set()
         approved_markets = tuple(dict.fromkeys(markets))
         language = locale.partition("-")[0].partition("_")[0]
         if (
@@ -292,8 +352,6 @@ class MarketWatchController(QtCore.QObject):
             return
         self._automatic_news_preference = preference
         self._automatic_attempted_at = None
-        if preference is not None:
-            self._staged_news = None
         self._cancel_automatic_news()
         self._maybe_start_automatic_news()
 
@@ -341,7 +399,7 @@ class MarketWatchController(QtCore.QObject):
         if (
             self._closing
             or self._news_worker is not None
-            or self._automatic_news_preference is not None
+            or self._staged_news is not None
             or self._automatic_news_worker is not None
         ):
             return
@@ -356,6 +414,7 @@ class MarketWatchController(QtCore.QObject):
                 items=self._service.news_analysis_items(as_of_utc=now),
                 as_of_utc=now,
                 response_language=locale.partition("-")[0].partition("_")[0],
+                origin=AnalysisOrigin.MANUAL,
             )
         except NoMarketNewsEvidence:
             self.news_analysis_changed.emit(MarketNewsAnalysisState(*scope, "no_evidence"))
@@ -398,7 +457,8 @@ class MarketWatchController(QtCore.QObject):
             return
 
         worker = _MarketNewsAnalysisWorker(
-            request, SecretValue(key), self._analysis_runner, self._now, self
+            request, SecretValue(key), self._analysis_runner, self._transport_factory,
+            self._now, self,
         )
         self._news_worker = worker
         worker.finished.connect(self._finish_news_analysis)
@@ -415,18 +475,21 @@ class MarketWatchController(QtCore.QObject):
             self._announce_ready_to_close()
             return
         request = worker.preview
+        cancelled = worker.cancelled.is_set()
         self.news_analysis_changed.emit(
             MarketNewsAnalysisState(
-                request.market, request.horizon, worker.status, worker.assessment
+                request.market, request.horizon, "idle" if cancelled else worker.status,
+                None if cancelled else worker.assessment,
             )
         )
-        self._maybe_start_automatic_news()
 
     def close(self) -> bool:
         self._closing = True
         self._running = False
         self._staged_news = None
         self._timer.stop()
+        if self._news_worker is not None:
+            self._news_worker.cancelled.set()
         if self._worker is not None:
             self._worker.cancelled.set()
         self._cancel_automatic_news()
@@ -515,10 +578,12 @@ class MarketWatchController(QtCore.QObject):
             self._service,
             self._openai_key_reader,
             self._automatic_analysis_runner,
+            self._transport_factory,
             self._now,
             self,
         )
         self._automatic_news_worker = worker
+        self.automatic_news_busy_changed.emit(True)
         worker.finished.connect(self._finish_automatic_news)
         worker.start()
 
@@ -527,6 +592,7 @@ class MarketWatchController(QtCore.QObject):
         worker = self._automatic_news_worker
         assert worker is not None
         self._automatic_news_worker = None
+        self.automatic_news_busy_changed.emit(False)
         worker.deleteLater()
         if self._closing:
             self._announce_ready_to_close()

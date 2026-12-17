@@ -2,6 +2,52 @@
 
 CATALOGS: dict[str, dict[str, str]] = {
     "fr_FR": {
+        "daily.home": "Espace de travail",
+        "daily.positions": "Positions",
+        "daily.orders": "Ordres différés",
+        "daily.alerts": "Alertes",
+        "daily.news": "Actualités",
+        "daily.history": "Historique",
+        "daily.simulations": "Simulations",
+        "daily.instrument": "Valeur",
+        "daily.bid": "Vente",
+        "daily.ask": "Achat",
+        "daily.change": "Variation",
+        "daily.technical": "Signal technique",
+        "daily.opinion": "Avis IA",
+        "daily.situation": "Situation",
+        "daily.favourites": "Favoris",
+        "daily.universe": "Marchés analysés",
+        "daily.all": "Toutes",
+        "daily.watch": "À surveiller",
+        "daily.opportunities": "Opportunités",
+        "daily.search": "Rechercher une valeur",
+        "daily.add": "Ajouter aux favoris",
+        "daily.analysis": "Analyse TradingIG",
+        "daily.ticket": "Ticket d’ordre",
+        "daily.remove": "Retirer des favoris",
+        "daily.preview": "Voir la fiche",
+        "daily.pause": "Passer en lecture seule",
+        "daily.pause_effect": (
+            "Bloque les nouveaux ordres et les modifications ou clôtures depuis "
+            "TradingIG. Les positions restent ouvertes."
+        ),
+        "daily.discard": "Abandonner les modifications du ticket ?",
+        "daily.local": (
+            "Liste locale de ce compte. Ajouter ou retirer un contrat change les "
+            "abonnements suivis, sans synchronisation des favoris avec IG."
+        ),
+        "daily.choose": "Choisir un contrat",
+        "daily.back": "Retour à l’espace",
+        "daily.outside": "Fiche hors favoris",
+        "daily.waiting": "En attente de données",
+        "daily.ai": "Mode IA",
+        "daily.read_only": "Lecture seule",
+        "daily.manual": "Gestion manuelle",
+        "daily.automatic": "Automatique",
+        "daily.proposals": "Propositions Scanner",
+        "daily.pick": "Choisir une valeur",
+        "daily.score": "Note technique du Scanner, sans estimation de probabilité de réussite.",
         "app.title": "TradingIG v{version} — Analyse et Simulation",
         "nav.dashboard": "Tableau de bord",
         "nav.scanner": "Marchés / Scanner",
@@ -350,6 +396,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "connection.config_save_failed": (
             "Le compte est connecté, mais le profil n’a pas pu être enregistré."
         ),
+        "technical_journal.scan_failed": "Échec du calcul de l’analyse technique.",
+        "technical_journal.write_failed": "Échec de l’enregistrement de l’analyse technique.",
+        "technical_journal.closing": "Enregistrement des dernières analyses techniques…",
         "connection.closing": "Fermeture après la fin de l’opération de connexion…",
         "dashboard.scope.unavailable": (
             "Simulation indisponible — aucune donnée inventée"
@@ -806,7 +855,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.working_order_risk": "La modification doit respecter le risque initial.",
         "manual_demo.confirm.account": "Compte IG {ig_environment} {account}",
         "manual_demo.confirm.pilot_account": (
-            "Les ouvertures de ce pilote seront liées à ce compte {ig_environment}."
+            "Les ordres seront liés à ce compte {ig_environment}."
         ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantité {value}",
@@ -815,9 +864,14 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.limit_distance": "Limite de prise de bénéfice à {value} points",
         "manual_demo.confirm.previous_stop": "Stop actuel {value}",
         "manual_demo.confirm.stop_level": "Nouveau stop {value}",
-        "manual_demo.confirm.loss": "Perte estimée avec spread et glissement {value} EUR",
-        "manual_demo.confirm.gain": "Gain brut indicatif à la limite {value} EUR",
-        "manual_demo.confirm.budget": "Plafond de risque disponible {value} EUR",
+        "manual_demo.confirm.fx": (
+            "Change {pair} · {bid} / {offer} · frais estimés {fee} %"
+        ),
+        "manual_demo.confirm.at_stop": "Perte estimée au stop avec frais {value} {currency}",
+        "manual_demo.confirm.after_fees": "Gain estimé à la limite avec frais {value} {currency}",
+        "manual_demo.confirm.loss": "Perte estimée avec spread et glissement {value} {currency}",
+        "manual_demo.confirm.gain": "Gain brut indicatif à la limite {value} {currency}",
+        "manual_demo.confirm.budget": "Plafond de risque disponible {value} {currency}",
         "manual_demo.confirm.slippage": "Le cours et la perte effective peuvent différer.",
         "manual_demo.working": "Vérification IG {ig_environment} en cours…",
         "manual_demo.prepared": "Opération préparée. Vérifiez le récapitulatif.",
@@ -843,10 +897,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         ),
         "manual_demo.error.rejected": "Ordre refusé par IG {ig_environment}.",
         "manual_demo.error.invalid_input": (
-            "Les paramètres saisis ne respectent pas les règles du pilote."
+            "Vérifiez les paramètres de l’ordre et les règles du contrat."
         ),
         "manual_demo.error.account": (
-            "IG n’a pas confirmé un compte CFD {ig_environment} actif en euros."
+            "IG n’a pas confirmé un compte CFD {ig_environment} actif dans la devise requise."
         ),
         "manual_demo.error.market": (
             "Les conditions du marché IG ne permettent pas cette opération."
@@ -874,7 +928,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.ledger": (
             "L’historique IG ne permet pas de vérifier la limite de perte du jour."
         ),
-        "manual_demo.error.risk": "Les limites de risque du pilote bloquent cette opération.",
+        "manual_demo.error.fx_unavailable": "Cotation de change IG absente ou périmée.",
+        "manual_demo.error.fx_changed": "Change modifié. Vérifiez à nouveau le ticket.",
+        "manual_demo.error.risk": "Les limites de risque bloquent cette opération.",
         "manual_demo.error.changed": "Les conditions ont changé. Préparez à nouveau l’opération.",
         "manual_demo.error.spread_changed": (
             "Le spread a augmenté depuis la préparation. Préparez à nouveau l’opération."
@@ -1731,6 +1787,28 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.scanner.reason.component_veto": "Un critère exclut le signal",
         "monitor.scanner.reason.below_watch_threshold": "Classement sous le seuil de surveillance",
         "monitor.scanner.reason.execution_cost_input_missing": "Coûts d’exécution indisponibles",
+        "monitor.scanner.reason.cfd_identity_unverified": (
+            "Identifiant du contrat IG non vérifié"),
+        "monitor.scanner.reason.cfd_currency_unverified": (
+            "Devise du contrat ou du compte non vérifiée"),
+        "monitor.scanner.reason.cfd_price_unit_unverified": (
+            "Unité de cotation non vérifiée"),
+        "monitor.scanner.reason.cfd_product_unsupported": (
+            "Type, unité ou échéance du CFD non pris en charge"),
+        "monitor.scanner.reason.cfd_details_invalid": (
+            "Fiche IG incomplète ou incohérente"),
+        "monitor.scanner.reason.cfd_terms_unverified": (
+            "Conditions du contrat IG non vérifiées"),
+        "monitor.scanner.reason.cfd_point_value_missing": (
+            "Valeur du point manquante"),
+        "monitor.scanner.reason.cfd_fx_pair_unverified": (
+            "Paire de change non vérifiée"),
+        "monitor.scanner.reason.cfd_fx_quote_missing": (
+            "Cours de change absent ou périmé"),
+        "monitor.scanner.reason.cfd_spread_missing": (
+            "Spread du contrat indisponible"),
+        "monitor.scanner.reason.cfd_commission_unverified": (
+            "Commission du contrat non vérifiée"),
         "monitor.scanner.evaluated": "Dernière évaluation {time} UTC",
         "monitor.scanner.detail": (
             "{strategy} · Produit {instrument} · Valide jusqu’au {expiry} UTC"
@@ -1962,14 +2040,18 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.limit.positions": "Nombre maximal de trades",
         "settings.automation.limit.amount": "Montant maximal engagé",
         "settings.automation.positions": "Positions et ordres en attente",
-        "settings.automation.amount": "Notionnel brut maximal (EUR)",
+        "settings.automation.amount": "Notionnel brut maximal ({currency})",
         "settings.automation.exposure_hint": (
+            "Le ticket manuel reste disponible en mode Automatique. "
             "Les positions ouvertes et les ordres en attente consomment le plafond. "
             "Le notionnel brut des CFD mesure l’exposition au marché, distincte de la marge."
         ),
         "settings.automation.strategies": "Stratégies autorisées en automatique",
         "settings.automation.data": "Veille et IA · commun à DEMO et LIVE",
-        "settings.automation.data_hint": "Clés des fournisseurs dans Connexions et API.",
+        "settings.automation.data_hint": (
+            "Clés dans Connexions et API. Un clic manuel peut entraîner des frais OpenAI "
+            "même avec un plafond automatique à zéro."
+        ),
         "settings.automation.public_watch": "Démarrer la veille publique à l’ouverture",
         "settings.automation.tavily": "Autoriser les recherches Tavily automatiquement",
         "settings.automation.x": "Autoriser les recherches X automatiquement",
@@ -1980,6 +2062,30 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Actualiser automatiquement les plans avec OpenAI"
         ),
         "settings.automation.market_plans_model": "Modèle OpenAI des plans de marché",
+        "settings.automation.web_timeout": "Délai de recherche Web",
+        "settings.automation.estimates": "Plans · coûts estimés pour la simulation CFD",
+        "settings.automation.estimates_hint": (
+            "Glissement en points par côté. Financement aller-retour par contrat en devise du CFD. "
+            "Laissez les deux cases vides si ces coûts sont inconnus."
+        ),
+        "settings.automation.slippage": "Glissement",
+        "settings.automation.financing": "Financement",
+        "settings.automation.invalid_estimates": (
+            "Indiquez les deux coûts estimés par marché, positifs ou nuls, ou effacez les deux."
+        ),
+        "settings.automation.synthesis_timeout": "Délai de synthèse",
+        "settings.automation.invalid_timeouts": "Les deux délais sont limités à 180 s au total.",
+        "settings.automation.unsaved": "Modifications non enregistrées.",
+        "settings.automation.plans_disabled": "Mode enregistré · Plans de marché désactivés.",
+        "settings.automation.plans_manual": "Mode enregistré · Analyse des plans sur demande.",
+        "settings.automation.plans_insufficient_limit": (
+            "Mode enregistré · Actualisation en pause. Plafond de {limit} requête(s) par jour. "
+            "Un cycle complet en exige {required}. Analyse manuelle disponible."
+        ),
+        "settings.automation.plans_automatic": (
+            "Mode enregistré · Actualisation automatique des plans. Plafond partagé avec la veille "
+            "de {limit} requêtes par jour UTC."
+        ),
         "settings.automation.market_plans_invalid_model": "Indiquer le nom du modèle OpenAI.",
         "settings.automation.ai_daily_scope": "Ce plafond est partagé par tous les comptes.",
         "settings.automation.disabled": "Désactivé",
@@ -1987,7 +2093,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.saved": "Préférences enregistrées sur ce PC.",
         "settings.automation.save_failed": "L’enregistrement des préférences a échoué.",
         "settings.automation.invalid_amount": "Saisis un montant positif à deux décimales maximum.",
-        "settings.automation.currency_required": "Le plafond de montant exige un compte en EUR.",
+        "settings.automation.currency_required": "Devise du compte requise pour le plafond.",
         "settings.automation.strategy_required": (
             "Choisis une stratégie pour les ordres automatiques."
         ),
@@ -2043,6 +2149,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.scanner.signal_buy": "Signal d’achat détecté",
         "workspace.scanner.signal_sell": "Signal de vente détecté",
         "workspace.scanner.ranking": "Classement {score}/100",
+        "workspace.scanner.ranking_threshold": "Classement {score}/100 · seuil {threshold}/100",
         "workspace.scanner.cost_share": "Coût estimé {ratio} % du gain brut",
         "workspace.scanner.event_hold": "{event} · ouverture suspendue jusqu’à {time}",
         "workspace.scanner.event_date_only": "{event} · {date} · heure officielle inconnue",
@@ -2118,10 +2225,14 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.workflow.ledger_unavailable": "Carnet du compte IG indisponible",
         "workspace.workflow.outside_entry": "Cours en dehors de la zone d’entrée du signal",
         "workspace.workflow.position_cap": "Plafond de positions et d’ordres atteint",
+        "manual_demo.error.product_unsupported": "Contrat non qualifié pour l’exécution IG",
         "workspace.workflow.product_unsupported": "Contrat non qualifié pour l’exécution IG",
         "workspace.workflow.product_not_followed": "Contrat hors des valeurs suivies",
+        "manual_demo.error.costs_unavailable": "Frais du contrat non renseignés",
         "workspace.workflow.costs_unavailable": "Frais du contrat non renseignés",
+        "manual_demo.error.cfd_currency": "Valeur du point non attestée dans la devise du compte",
         "workspace.workflow.cfd_currency": "Valeur du point non attestée dans la devise du compte",
+        "manual_demo.error.cfd_price_unit": "Échelle de prix du contrat non vérifiée",
         "workspace.workflow.cfd_price_unit": "Échelle de prix du contrat non vérifiée",
         "workspace.workflow.proposal_changed": "La proposition a changé et doit être revue",
         "workspace.workflow.quote_changed": "Le cours et les paramètres sont à réévaluer",
@@ -2150,6 +2261,51 @@ CATALOGS: dict[str, dict[str, str]] = {
         "strategy_lab_ai.failed": "La synthèse OpenAI est indisponible pour cette requête.",
     },
     "en_US": {
+        "daily.home": "Workspace",
+        "daily.positions": "Positions",
+        "daily.orders": "Working orders",
+        "daily.alerts": "Alerts",
+        "daily.news": "News",
+        "daily.history": "History",
+        "daily.simulations": "Simulations",
+        "daily.instrument": "Instrument",
+        "daily.bid": "Sell",
+        "daily.ask": "Buy",
+        "daily.change": "Change",
+        "daily.technical": "Technical signal",
+        "daily.opinion": "AI view",
+        "daily.situation": "Status",
+        "daily.favourites": "Favourites",
+        "daily.universe": "Analysed markets",
+        "daily.all": "All",
+        "daily.watch": "Watch",
+        "daily.opportunities": "Opportunities",
+        "daily.search": "Search markets",
+        "daily.add": "Add to favourites",
+        "daily.analysis": "TradingIG analysis",
+        "daily.ticket": "Order ticket",
+        "daily.remove": "Remove favourite",
+        "daily.preview": "View details",
+        "daily.pause": "Switch to read-only",
+        "daily.pause_effect": (
+            "Blocks new orders, changes and closes from TradingIG. Positions stay open."
+        ),
+        "daily.discard": "Discard ticket changes?",
+        "daily.local": (
+            "Local to this account. Adding or removing a contract changes monitored "
+            "subscriptions. Favourites are not synced to IG."
+        ),
+        "daily.choose": "Choose a contract",
+        "daily.back": "Back to workspace",
+        "daily.outside": "Outside favourites",
+        "daily.waiting": "Awaiting data",
+        "daily.ai": "AI mode",
+        "daily.read_only": "Read-only",
+        "daily.manual": "Manual trading",
+        "daily.automatic": "Automatic",
+        "daily.proposals": "Scanner proposals",
+        "daily.pick": "Choose a market",
+        "daily.score": "Scanner technical score. This is not a probability of success.",
         "app.title": "TradingIG v{version} — Analysis and Simulation",
         "nav.dashboard": "Dashboard",
         "nav.scanner": "Markets / Scanner",
@@ -2493,6 +2649,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "connection.config_save_failed": (
             "The account is connected, but the profile could not be saved."
         ),
+        "technical_journal.scan_failed": "Technical analysis failed.",
+        "technical_journal.write_failed": "Failed to save technical analysis.",
+        "technical_journal.closing": "Saving the last technical analyses…",
         "connection.closing": "Closing after the connection operation finishes…",
         "dashboard.scope.unavailable": "Simulation session unavailable — no data invented",
         "dashboard.scope.paper": "LOCAL SIMULATION · snapshot at {timestamp}",
@@ -2940,7 +3099,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.working_order_risk": "The edit must respect the original order risk.",
         "manual_demo.confirm.account": "IG {ig_environment} account {account}",
         "manual_demo.confirm.pilot_account": (
-            "Opening orders in this pilot will use this {ig_environment} account."
+            "Orders will use this {ig_environment} account."
         ),
         "manual_demo.confirm.market": "{epic} · {side}",
         "manual_demo.confirm.size": "Quantity {value}",
@@ -2949,9 +3108,16 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.confirm.limit_distance": "Take-profit limit distance {value} points",
         "manual_demo.confirm.previous_stop": "Current stop {value}",
         "manual_demo.confirm.stop_level": "New stop {value}",
-        "manual_demo.confirm.loss": "Estimated loss including spread and slippage {value} EUR",
-        "manual_demo.confirm.gain": "Indicative gross gain at the limit {value} EUR",
-        "manual_demo.confirm.budget": "Available risk limit {value} EUR",
+        "manual_demo.confirm.fx": (
+            "FX {pair} · {bid} / {offer} · estimated fee {fee} %"
+        ),
+        "manual_demo.confirm.at_stop": "Estimated loss at stop with fees {value} {currency}",
+        "manual_demo.confirm.after_fees": "Estimated gain at limit with fees {value} {currency}",
+        "manual_demo.confirm.loss": (
+            "Estimated loss including spread and slippage {value} {currency}"
+        ),
+        "manual_demo.confirm.gain": "Indicative gross gain at the limit {value} {currency}",
+        "manual_demo.confirm.budget": "Available risk limit {value} {currency}",
         "manual_demo.confirm.slippage": "The execution price and actual loss may differ.",
         "manual_demo.working": "Checking with IG {ig_environment}…",
         "manual_demo.prepared": "Operation prepared. Review the details.",
@@ -2971,9 +3137,9 @@ CATALOGS: dict[str, dict[str, str]] = {
             "The IG result is uncertain. Use ‘Check status with IG’ before trying again."
         ),
         "manual_demo.error.rejected": "Order rejected by IG {ig_environment}.",
-        "manual_demo.error.invalid_input": "The submitted parameters do not meet the pilot rules.",
+        "manual_demo.error.invalid_input": "Check the order parameters and contract rules.",
         "manual_demo.error.account": (
-            "IG did not confirm an active EUR {ig_environment} CFD account."
+            "IG did not confirm an active {ig_environment} CFD account in the required currency."
         ),
         "manual_demo.error.market": "IG market conditions do not allow this operation.",
         "manual_demo.error.quote": "A sufficiently recent live IG quote is required.",
@@ -2998,7 +3164,9 @@ CATALOGS: dict[str, dict[str, str]] = {
         "manual_demo.error.ledger": (
             "IG history did not allow verification of the daily loss limit."
         ),
-        "manual_demo.error.risk": "The pilot risk limits block this operation.",
+        "manual_demo.error.fx_unavailable": "IG currency quote unavailable or stale.",
+        "manual_demo.error.fx_changed": "Currency risk has changed. Check the ticket again.",
+        "manual_demo.error.risk": "Risk limits block this operation.",
         "manual_demo.error.changed": "Conditions changed. Prepare the operation again.",
         "manual_demo.error.spread_changed": (
             "The spread widened after preparation. Prepare the operation again."
@@ -3826,6 +3994,28 @@ CATALOGS: dict[str, dict[str, str]] = {
         "monitor.scanner.reason.component_veto": "A criterion rules out the signal",
         "monitor.scanner.reason.below_watch_threshold": "Ranking below the watch threshold",
         "monitor.scanner.reason.execution_cost_input_missing": "Execution costs unavailable",
+        "monitor.scanner.reason.cfd_identity_unverified": (
+            "IG contract identity unverified"),
+        "monitor.scanner.reason.cfd_currency_unverified": (
+            "Contract or account currency unverified"),
+        "monitor.scanner.reason.cfd_price_unit_unverified": (
+            "Price unit unverified"),
+        "monitor.scanner.reason.cfd_product_unsupported": (
+            "Unsupported CFD type, unit or expiry"),
+        "monitor.scanner.reason.cfd_details_invalid": (
+            "Incomplete or inconsistent IG details"),
+        "monitor.scanner.reason.cfd_terms_unverified": (
+            "IG terms unverified"),
+        "monitor.scanner.reason.cfd_point_value_missing": (
+            "Missing point value"),
+        "monitor.scanner.reason.cfd_fx_pair_unverified": (
+            "FX pair unverified"),
+        "monitor.scanner.reason.cfd_fx_quote_missing": (
+            "Missing or stale FX price"),
+        "monitor.scanner.reason.cfd_spread_missing": (
+            "Contract spread unavailable"),
+        "monitor.scanner.reason.cfd_commission_unverified": (
+            "Commission unverified"),
         "monitor.scanner.evaluated": "Last evaluated {time} UTC",
         "monitor.scanner.detail": "{strategy} · Product {instrument} · Valid until {expiry} UTC",
         "monitor.scanner.levels": "Zone {low} to {high} · Invalidation {stop} · Target {target}",
@@ -4048,14 +4238,18 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.limit.positions": "Maximum trade count",
         "settings.automation.limit.amount": "Maximum committed amount",
         "settings.automation.positions": "Positions and working orders",
-        "settings.automation.amount": "Maximum gross notional (EUR)",
+        "settings.automation.amount": "Maximum gross notional ({currency})",
         "settings.automation.exposure_hint": (
+            "The manual ticket remains available in automatic mode. "
             "Open positions and working orders use this limit. "
             "Gross CFD notional measures market exposure separately from margin."
         ),
         "settings.automation.strategies": "Strategies approved for automatic orders",
         "settings.automation.data": "Market watch and AI · shared by DEMO and LIVE",
-        "settings.automation.data_hint": "Provider keys are managed in Connections and APIs.",
+        "settings.automation.data_hint": (
+            "Keys in Connections and APIs. Manual requests may incur OpenAI charges "
+            "even when the automatic limit is zero."
+        ),
         "settings.automation.public_watch": "Start public market watch on launch",
         "settings.automation.tavily": "Authorize automatic Tavily searches",
         "settings.automation.x": "Authorize automatic X searches",
@@ -4066,6 +4260,30 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Refresh market plans automatically with OpenAI"
         ),
         "settings.automation.market_plans_model": "Market plans OpenAI model",
+        "settings.automation.web_timeout": "Web search timeout",
+        "settings.automation.estimates": "Plans · estimated costs for CFD simulation",
+        "settings.automation.estimates_hint": (
+            "Slippage in points per side. Round-trip financing per contract in CFD currency. "
+            "Leave both fields empty when costs are unknown."
+        ),
+        "settings.automation.slippage": "Slippage",
+        "settings.automation.financing": "Financing",
+        "settings.automation.invalid_estimates": (
+            "Enter two nonnegative cost estimates for each market or leave both blank."
+        ),
+        "settings.automation.synthesis_timeout": "Synthesis timeout",
+        "settings.automation.invalid_timeouts": "Both timeouts must total at most 180 s.",
+        "settings.automation.unsaved": "Unsaved changes.",
+        "settings.automation.plans_disabled": "Saved plans setting · Display and analysis off.",
+        "settings.automation.plans_manual": "Saved plans setting · On demand.",
+        "settings.automation.plans_insufficient_limit": (
+            "Saved plans setting · Automatic refresh paused. Daily limit of {limit} request(s). "
+            "A full cycle requires {required}. Manual analysis available."
+        ),
+        "settings.automation.plans_automatic": (
+            "Saved plans setting · Automatic refresh. Daily limit of {limit} requests "
+            "shared with market watch, in UTC."
+        ),
         "settings.automation.market_plans_invalid_model": "Enter the OpenAI model name.",
         "settings.automation.ai_daily_scope": "All accounts share this limit.",
         "settings.automation.disabled": "Disabled",
@@ -4073,7 +4291,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.saved": "Preferences saved on this computer.",
         "settings.automation.save_failed": "Could not save preferences.",
         "settings.automation.invalid_amount": "Enter a positive amount with up to two decimals.",
-        "settings.automation.currency_required": "The amount limit requires a EUR account.",
+        "settings.automation.currency_required": "The limit requires the account currency.",
         "settings.automation.strategy_required": "Select a strategy for automatic orders.",
         "tab.markets": "Markets",
         "tab.strategies": "Strategies",
@@ -4127,6 +4345,7 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.scanner.signal_buy": "Buy signal detected",
         "workspace.scanner.signal_sell": "Sell signal detected",
         "workspace.scanner.ranking": "Ranking {score}/100",
+        "workspace.scanner.ranking_threshold": "Ranking {score}/100 · threshold {threshold}/100",
         "workspace.scanner.cost_share": "Estimated execution cost {ratio}% of gross gain",
         "workspace.scanner.event_hold": "{event} · openings on hold until {time}",
         "workspace.scanner.event_date_only": "{event} · {date} · official time unavailable",
@@ -4202,10 +4421,14 @@ CATALOGS: dict[str, dict[str, str]] = {
         "workspace.workflow.ledger_unavailable": "IG account order book unavailable",
         "workspace.workflow.outside_entry": "Quote outside the signal entry range",
         "workspace.workflow.position_cap": "Maximum open positions and pending orders reached",
+        "manual_demo.error.product_unsupported": "Contract lacks IG execution qualification",
         "workspace.workflow.product_unsupported": "Contract lacks IG execution qualification",
         "workspace.workflow.product_not_followed": "Contract is outside the watchlist",
+        "manual_demo.error.costs_unavailable": "Contract fees are missing",
         "workspace.workflow.costs_unavailable": "Contract fees are missing",
+        "manual_demo.error.cfd_currency": "Point value is unverified in account currency",
         "workspace.workflow.cfd_currency": "Point value is unverified in account currency",
+        "manual_demo.error.cfd_price_unit": "Contract price scale is unverified",
         "workspace.workflow.cfd_price_unit": "Contract price scale is unverified",
         "workspace.workflow.proposal_changed": "The proposal changed and needs to be reviewed",
         "workspace.workflow.quote_changed": "The quote and order terms need to be evaluated again",

@@ -291,6 +291,8 @@ class ChartView(QtWidgets.QWidget):
         self._current_range_key = "1M"
         self._current_price_basis = ChartPriceBasis.MID
         self._time_axis_mode = TimeAxisMode.COMPRESSED
+        self._workspace_locale = None
+        self._stream_status = "DISCONNECTED"
         self._data_environment = "INCONNU"
         self._data_source_epic = ""
         self._last_data_timestamp_ms: int | None = None
@@ -581,6 +583,29 @@ class ChartView(QtWidgets.QWidget):
             self._analysis_source_label = source_label
             self._refresh_data_context_label()
 
+    def set_workspace_locale(self, locale: str) -> None:
+        if self._workspace_locale is None:
+            header = self.layout().itemAt(0).layout()
+            prices = QtWidgets.QHBoxLayout()
+            prices.setSpacing(4)
+            for label, weight in ((self.bid_label, 3), (self.offer_label, 3),
+                                  (self.change_label, 2), (self.percent_change_label, 2)):
+                header.removeWidget(label)
+                prices.addWidget(label, weight)
+            header.addLayout(prices, 3, 0, 1, 5)
+            header.setHorizontalSpacing(4)
+            self.axis_mode_combo.setMinimumWidth(94)
+        self._workspace_locale = locale
+        self.set_stream_status(self._stream_status)
+        fr = locale == "fr_FR"
+        self._plot.setLabel("left", "Cours" if fr else "Price")
+        self._plot.setLabel("bottom", "Heure" if fr else "Time")
+        self._indicator_plot.setLabel("bottom", "Heure" if fr else "Time")
+        self.axis_mode_combo.setItemText(0, "Compact" if fr else "Compressed")
+        self.axis_mode_combo.setItemText(1, "Réel" if fr else "Real")
+        self._refresh_data_context_label()
+        self.set_live_quote(self._last_quote)
+
     def set_selected_product(self, product: object) -> None:
         self._option_change_unverified = (
             getattr(product, "product_type", None) is ProductType.OPTION
@@ -602,7 +627,7 @@ class ChartView(QtWidgets.QWidget):
             label_parts.append(f"({epic})")
             if not self._data_source_epic:
                 self._data_source_epic = str(epic)
-        if product_type or direction:
+        if (product_type or direction) and not self._workspace_locale:
             label_parts.append(f"{product_type} {direction}".strip())
         self.product_label.setText(" ".join(part for part in label_parts if part))
         self._selected_anchor_price = _product_anchor_price(product)
@@ -629,13 +654,21 @@ class ChartView(QtWidgets.QWidget):
         self._refresh_data_context_label()
 
     def set_stream_status(self, status: str) -> None:
-        self.stream_status_label.setText(f"Stream: {status}")
+        self._stream_status = status
+        if self._workspace_locale:
+            labels = {"LIVE": "En direct", "DISCONNECTED": "Hors ligne"}
+            value = (labels.get(status.upper(), status)
+                     if self._workspace_locale == "fr_FR" else status)
+            self.stream_status_label.setText(value)
+            self.stream_status_label.setToolTip(status)
+        else:
+            self.stream_status_label.setText(f"Stream: {status}")
 
     def set_live_quote(self, quote: Quote | None) -> None:
         self._last_quote = quote
         if quote is None:
-            self.bid_label.setText("Vente: -")
-            self.offer_label.setText("Achat: -")
+            self.bid_label.setText("Sell · —" if self._workspace_locale == "en_US" else "Vente: -")
+            self.offer_label.setText("Buy · —" if self._workspace_locale == "en_US" else "Achat: -")
             self.change_label.setText("Variation: -")
             self.percent_change_label.setText("% Variation: -")
             return
@@ -650,6 +683,18 @@ class ChartView(QtWidgets.QWidget):
         )
         self.change_label.setText(f"Variation: {change}")
         self.percent_change_label.setText(f"% Variation: {percent_change}")
+        if self._workspace_locale:
+            fr = self._workspace_locale == "fr_FR"
+            def local(value):
+                text = str(value) if value is not None else "—"
+                return text.replace(".", ",") if fr else text
+
+            self.bid_label.setText(("Vente" if fr else "Sell") + " · " + local(quote.bid))
+            self.offer_label.setText(("Achat" if fr else "Buy") + " · " + local(quote.offer))
+            self.change_label.setText(("Var. · " if fr else "Chg. · ") + local(change))
+            self.percent_change_label.setText(local(percent_change) + " %")
+            for label in (self.bid_label, self.offer_label):
+                label.setToolTip(label.text())
         live_value = live_price_for_quote(quote, self._current_price_basis)
         if live_value is not None:
             if self._live_price_line is not None:
@@ -765,6 +810,19 @@ class ChartView(QtWidgets.QWidget):
             else " · indicateurs du graphique" if self._analysis_series or self._indicator_panel
             else " · aucune superposition d’analyse"
         )
+        if self._workspace_locale:
+            if self._last_data_timestamp_ms is not None:
+                timestamp = observed.strftime("%H:%M:%S UTC%z")
+            elif self._workspace_locale == "en_US":
+                timestamp = "No ticks"
+            self.data_context_label.setText(
+                f"IG {environment} · {epic} · {basis} / {interval} · {timestamp}"
+            )
+            self.data_context_label.setToolTip(
+                f"{analysis} · {comparison}" if self._workspace_locale == "fr_FR"
+                else f"{self._analysis_source_label} · Compare only with the same IG account"
+            )
+            return
         self.data_context_label.setText(
             f"Source IG {environment} · {epic} · {basis} / {interval} · "
             f"dernier UTM {timestamp}{analysis} — {comparison}"

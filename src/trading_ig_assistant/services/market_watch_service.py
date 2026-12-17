@@ -24,6 +24,8 @@ from trading_ig_assistant.domain.market_sentiment import (
     SentimentHorizon,
 )
 from trading_ig_assistant.domain.market_watch import (
+    EIA_CALENDAR_SOURCE,
+    FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED,
     MarketWatchSnapshot,
     QuarterlyGdpRelease,
     WatchConsensus,
@@ -41,13 +43,14 @@ from trading_ig_assistant.persistence.repositories import (
 from trading_ig_assistant.services.market_news_analysis import MarketNewsAnalysisRequest
 from trading_ig_assistant.services.market_news_automation import (
     AutomaticMarketNewsBudget,
-    AutoNewsReservation,
+    AutomaticNewsLease,
 )
 from trading_ig_assistant.services.market_news_relevance import (
     market_news_relevance_rank,
     official_policy_markets,
 )
 from trading_ig_assistant.services.market_sentiment_service import (
+    FED_HOLD_BEFORE,
     GDP_BACKGROUND_LIFETIME,
     score_market_sentiment,
 )
@@ -68,11 +71,17 @@ _COVERAGE_GAP = "coverage_gap_seconds"
 _REPLAY_LIMIT = 20_000
 _CALENDAR_LOOKBACK = timedelta(days=32)
 _CALENDAR_SOURCE = {
+    CanonicalUnderlyingId.US_CRUDE: EIA_CALENDAR_SOURCE,
     CanonicalUnderlyingId.US_TECH_100: "fed-fomc-calendar",
     CanonicalUnderlyingId.SPOT_GOLD: "fed-fomc-calendar",
     CanonicalUnderlyingId.FRANCE_40: "eurostat-release-calendar",
     CanonicalUnderlyingId.GERMANY_40: "eurostat-release-calendar",
 }
+
+
+def covered_calendar_markets() -> tuple[CanonicalUnderlyingId, ...]:
+    """The markets with an explicit calendar source, independent of poll success."""
+    return tuple(_CALENDAR_SOURCE)
 
 
 def _paid_source_enabled(
@@ -131,6 +140,7 @@ class MarketWatchReplayHistory:
                 coverage,
                 self._calendar_sources,
                 as_of_utc,
+                horizon=SentimentHorizon.INTRADAY,
             ),
         )
 
@@ -244,14 +254,17 @@ class MarketWatchService:
                 scoring_items,
                 as_of_utc=now,
                 horizon=horizon,
-                calendar_covered=_calendar_covered(market, coverage, self._sources, now),
+                calendar_covered=_calendar_covered(
+                    market, coverage, self._sources, now, horizon=horizon,
+                ),
             )
             for market in CanonicalUnderlyingId
             for horizon in SentimentHorizon
         )
         events = tuple((*calendar[: _VIEW_LIMIT // 2], *news[: _VIEW_LIMIT // 2]))
         return MarketWatchSnapshot(
-            running, busy, discovery_enabled, events, sources, error, sentiments
+            running, busy, discovery_enabled, events, sources, error, sentiments,
+            calendar_evidence=tuple(active_calendar),
         )
 
     def news_analysis_items(self, *, as_of_utc: datetime) -> tuple[WatchItem, ...]:
@@ -260,14 +273,14 @@ class MarketWatchService:
         _, items = _recent_items(history, as_of_utc, for_scoring=True)
         return tuple(items)
 
-    def reserve_automatic_news(
+    def claim_automatic_news(
         self,
         request: MarketNewsAnalysisRequest,
         *,
         max_requests_per_day: int,
         now_utc: datetime,
-    ) -> AutoNewsReservation:
-        return AutomaticMarketNewsBudget(self._journal).reserve(
+    ) -> AutomaticNewsLease:
+        return AutomaticMarketNewsBudget(self._journal).claim_news(
             request,
             max_requests_per_day=max_requests_per_day,
             now_utc=now_utc,
@@ -401,6 +414,7 @@ class MarketWatchService:
                 "status": result.status,
                 "credits": result.credits,
                 "detail": _detail_code(result.detail),
+                "calendar_covered_until": _date_text(result.calendar_covered_until_utc),
                 "last_success": _date_text(last_success),
                 _COVERAGE_GAP: gap,
                 "observed_items": len({event.correlation_id for _, event in observations})
@@ -556,13 +570,30 @@ def _calendar_covered(
     coverage: dict[str | None, JournalEvent],
     sources: tuple[WatchSource, ...],
     now: datetime,
+    *,
+    horizon: SentimentHorizon,
 ) -> bool:
     source_id = _CALENDAR_SOURCE.get(market)
     last = coverage.get(source_id)
-    if last is None or last.payload["status"] != "available":
+    if last is None:
         return False
     source = next(source for source in sources if source.source_id == source_id)
-    return 0 <= (now - last.timestamp_utc).total_seconds() <= 2 * source.interval_seconds
+    if not 0 <= (now - last.timestamp_utc).total_seconds() <= 2 * source.interval_seconds:
+        return False
+    status = last.payload["status"]
+    if status == "available":
+        return True
+    if (
+        status == "partial" and source_id == "fed-fomc-calendar"
+        and last.payload.get("detail") == FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED
+    ):
+        covered_until = _read_datetime(last.payload.get("calendar_covered_until"))
+        # A meeting in the unpublished month can affect decisions before it starts.
+        return (
+            covered_until is not None
+            and now + SENTIMENT_HORIZONS[horizon] + FED_HOLD_BEFORE < covered_until
+        )
+    return False
 
 
 def _metadata_event(item: WatchItem, source_id: str, received_at: datetime) -> JournalEvent | None:

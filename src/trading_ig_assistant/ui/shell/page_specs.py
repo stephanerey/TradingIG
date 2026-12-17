@@ -82,3 +82,16 @@ PAGE_SPECS = (
 )
 
 PAGE_SPEC_BY_KEY = {spec.key: spec for spec in PAGE_SPECS}
+
+# Separate destinations share their pages and controllers. Preserve historical route IDs.
+DAILY_ROUTES = {
+    "dashboard": "daily.home",
+    "positions": "daily.positions",
+    "orders": "daily.orders",
+    "alerts": "daily.alerts",
+    "macro": "daily.news",
+    "history": "daily.history",
+    "simulations": "daily.simulations",
+    "diagnostics": "nav.diagnostics",
+    "settings": "nav.settings",
+}

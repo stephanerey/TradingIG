@@ -1,0 +1,88 @@
+{
+  "cas": "France 40 CFD DEMO, Scanner uniquement",
+  "heure_Paris": "2026-12-17T08:24:07.079391+01:00",
+  "archive": {
+    "achats": 2,
+    "classement": null,
+    "decision": "no_trade",
+    "manques": [
+      "context",
+      "market_risk"
+    ],
+    "spread_points": "2.50",
+    "commission": "0.00"
+  },
+  "rejeu_date_seule": {
+    "corrections_HICP": 0,
+    "heure_HICP_Paris": null,
+    "risque_evenement": "unknown",
+    "veille_neutre": false,
+    "flux_utilises_pour_la_neutralite": 0,
+    "derniers_succes_Paris": {
+      "Insee": "2026-12-17T08:22:41.858538+01:00",
+      "Actualités Eurostat": "2026-12-17T08:22:41.987877+01:00",
+      "Calendrier Eurostat": "2026-12-17T07:56:53.108138+01:00"
+    }
+  },
+  "rejeu_heure_Eurostat": {
+    "corrections_HICP": 1,
+    "heure_HICP_Paris": "2026-12-17T11:00:00+01:00",
+    "risque_evenement": "medium",
+    "veille_neutre": true,
+    "flux_utilises_pour_la_neutralite": 2,
+    "derniers_succes_Paris": {
+      "Insee": "2026-12-17T08:22:41.858538+01:00",
+      "Actualités Eurostat": "2026-12-17T08:22:41.987877+01:00",
+      "Calendrier Eurostat": "2026-12-17T07:56:53.108138+01:00"
+    }
+  },
+  "seuil_candidat_par_defaut": "75",
+  "notes_et_poids_rejoues": {
+    "technical": {
+      "note": "100",
+      "poids": "30"
+    },
+    "context": {
+      "note": "50",
+      "poids": "0"
+    },
+    "reward_risk": {
+      "note": "50",
+      "poids": "20"
+    },
+    "market_risk": {
+      "note": "50",
+      "poids": "15"
+    },
+    "execution_cost": {
+      "note": "0",
+      "poids": "10"
+    },
+    "data_quality": {
+      "note": "100",
+      "poids": "10"
+    }
+  },
+  "reclassement": [
+    {
+      "strategie": "pullback",
+      "gain_brut_points": "6.255775",
+      "spread_sur_gain_brut_pct": "39.96",
+      "classement": "67.65",
+      "decision": "watch"
+    },
+    {
+      "strategie": "trend_follow",
+      "gain_brut_points": "6.255775",
+      "spread_sur_gain_brut_pct": "39.96",
+      "classement": "67.65",
+      "decision": "watch"
+    }
+  ],
+  "limites": [
+    "Signaux archivés, sans recalcul des indicateurs ni cotation exécutable.",
+    "Seuil du code et poids archivés. Les réglages du compte ne sont pas lus.",
+    "Reçus antérieurs ou simultanés uniquement. Heure HICP ajoutée en mémoire.",
+    "Aucune requête OpenAI, aucune connexion IG, aucun ordre ni ticket."
+  ]
+}

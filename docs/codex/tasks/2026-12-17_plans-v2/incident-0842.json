@@ -1,0 +1,41 @@
+[
+  {
+    "timestamp_utc": "2026-12-17T07:42:47.391579Z",
+    "event_type": "market_watch_openai_reservation"
+  },
+  {
+    "timestamp_utc": "2026-12-17T07:42:47.391579Z",
+    "event_type": "market_watch_openai_reservation"
+  },
+  {
+    "timestamp_utc": "2026-12-17T07:42:47.495653Z",
+    "event_type": "openai_request_activity",
+    "kind": "plans_web",
+    "markets": [
+      "US_TECH_100",
+      "SPOT_GOLD",
+      "FRANCE_40",
+      "GERMANY_40",
+      "US_CRUDE"
+    ],
+    "model": "gpt-6.3-astra",
+    "started_at_utc": "2026-12-17T07:42:47.495653+00:00",
+    "status": "started"
+  },
+  {
+    "timestamp_utc": "2026-12-17T07:43:47.592983Z",
+    "event_type": "openai_request_activity",
+    "kind": "plans_web",
+    "markets": [
+      "US_TECH_100",
+      "SPOT_GOLD",
+      "FRANCE_40",
+      "GERMANY_40",
+      "US_CRUDE"
+    ],
+    "model": "gpt-6.3-astra",
+    "started_at_utc": "2026-12-17T07:42:47.495653+00:00",
+    "status": "failed",
+    "code": "NETWORK"
+  }
+]

@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-17_plans-v2"
+status: verified
+objective: "Stabiliser les relances manuelles et prouver le parcours des cinq marchés jusqu’au ticket simulé ou au refus."
+skills: ["aurora-lot-runner", "codex-tradingig-analysis-scanner"]
+scope:
+  allowed: ["1 - origine, budget, erreurs et réglages", "2 - sources, comparaison, qualification et simulation", "rejeu en lecture seule"]
+  excluded: ["modification des seuils", "données et réglages réels en écriture", "ordre IG", "appel payant", "publication"]
+evidence: ["findings.md", "verification.md", "fichiers.md", "results.txt", "incident-0842.json", "cycle.json", "sources.json", "five.json", "comparaison.md", "SHA256SUMS.txt"]
+verification:
+  status: pass
+  checks: ["première passe lot 1 avant lot 2", "1759 tests unitaires", "30 intégrations", "364 reprises ciblées sans tentative réseau externe", "Ruff application, tests et nouveaux scripts", "cohérence SR 4.1", "diff --check"]
+  limits: ["transport et marchés simulés pour la recette", "comparaison financière réelle non réalisée", "484 diagnostics Ruff préexistants dans 23 scripts hors diff"]
+next_action: "Cycle réel en DEMO à l’initiative de l’utilisateur, ordres suspendus."
+stop_reason: null

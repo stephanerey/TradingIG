@@ -1,0 +1,99 @@
+=== workspace-before · 59 ===
+...........................................................              [100%]
+59 passed in 34.65s
+
+=== daily-final · 1836 ===
+offscreen tests/unit --ignore=tests/unit/test_manual_demo_panel.py --ignore=tests/unit/test_gui_v2_paper_ticket_preparation.py --ignore=tests/unit/test_gui_v2_market_plans.py --ignore=tests/unit/test_gui_v2_optimization.py --ignore=tests/unit/test_simulation_monitoring_panel.py --ignore=tests/unit/test_workspace_order_ticket.py --ignore=tests/unit/test_gui_daily_market_context.py --ignore=tests/unit/test_gui_v2_account_review.py -k not test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 29%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 54%]
+........................................................................ [ 58%]
+........................................................................ [ 63%]
+........................................................................ [ 67%]
+........................................................................ [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 80%]
+........................................................................ [ 84%]
+........................................................................ [ 88%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+.....................................................                    [100%]
+1709 passed, 1 deselected in 61.04s (0:01:01)
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_manual_demo_panel.py
+..............................                                           [100%]
+30 passed in 2.98s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_paper_ticket_preparation.py
+...........                                                              [100%]
+11 passed in 5.85s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_market_plans.py
+.                                                                        [100%]
+1 passed in 1.45s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_optimization.py
+...                                                                      [100%]
+3 passed in 0.74s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_simulation_monitoring_panel.py
+....                                                                     [100%]
+4 passed in 1.74s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_workspace_order_ticket.py
+...............................                                          [100%]
+31 passed in 5.10s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_daily_market_context.py
+..                                                                       [100%]
+2 passed in 1.00s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_account_review.py
+........                                                                 [100%]
+8 passed in 3.13s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_foundation.py::test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+.                                                                        [100%]
+1 passed in 1.03s
+Tentatives réseau Python interceptées · 0
+windows tests/integration
+....................................                                     [100%]
+36 passed in 45.77s
+Tentatives réseau Python interceptées · 0
+
+=== daily-final-zoom · 143 ===
+windows tests/integration
+....................................                                     [100%]
+36 passed in 50.05s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_workspace_order_ticket.py tests/unit/test_gui_daily_market_context.py tests/unit/test_gui_v2_account_review.py
+.........................................                                [100%]
+41 passed in 8.63s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_trading_workspace_shell.py tests/unit/test_gui_v2_catalogue.py
+..................................................................       [100%]
+66 passed in 15.30s
+Tentatives réseau Python interceptées · 0
+
+=== daily-v2-final · 365 ===
+Lot 1 · 11 suites unitaires et 1 intégrées
+Lot 2 · 12 suites unitaires et 2 intégrées
+........................................................................ [ 19%]
+........................................................................ [ 39%]
+........................................................................ [ 59%]
+........................................................................ [ 78%]
+........................................................................ [ 98%]
+.....                                                                    [100%]
+365 passed in 34.60s
+Tentatives réseau Python interceptées · 0
+Preuves locales · E:\PLDesign\IG_trading\docs\codex\tasks\2026-12-17_workspace\etape1

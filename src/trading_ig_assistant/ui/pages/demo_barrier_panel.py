@@ -28,28 +28,29 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
 
         layout = QtWidgets.QVBoxLayout(self)
         self.contract = self._label()
+        self.contract.setProperty("role", "accountIdentity")
         self.quote = self._label()
         self.status = self._label()
+        self.status.setProperty("role", "accountIdentity")
         self.constraints = self._label()
+        self.constraints.setProperty("role", "secondary")
         layout.addWidget(self.contract)
         layout.addWidget(self.quote)
-        fields = QtWidgets.QHBoxLayout()
+        fields = QtWidgets.QFormLayout()
         self.quantity_label = QtWidgets.QLabel()
         self.quantity = QtWidgets.QDoubleSpinBox()
         self.quantity.setDecimals(4)
         self.quantity.setRange(0.0001, 100000)
         self.quantity.setValue(1)
         self.quantity_label.setBuddy(self.quantity)
-        fields.addWidget(self.quantity_label)
-        fields.addWidget(self.quantity)
+        fields.addRow(self.quantity_label, self.quantity)
         self.target_label = QtWidgets.QLabel()
         self.target = QtWidgets.QDoubleSpinBox()
         self.target.setDecimals(4)
         self.target.setRange(0, 1000000)
         self.target_label.setBuddy(self.target)
-        fields.addWidget(self.target_label)
-        fields.addWidget(self.target)
-        fields.addStretch(1)
+        fields.addRow(self.target_label, self.target)
+        fields.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         layout.addLayout(fields)
         layout.addWidget(self.status)
         layout.addWidget(self.constraints)
@@ -79,14 +80,26 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         self.quantity.setLocale(QtCore.QLocale(self._language.locale))
         self.target.setLocale(self.quantity.locale())
         self.quantity_label.setText(tr("barrier_demo.quantity"))
-        self.target_label.setText(tr("barrier_demo.target"))
+        fr = self._language.locale == "fr_FR"
+        self.target_label.setText(
+            "Revente hypothétique (pts)" if fr else "Hypothetical resale (pts)"
+        )
         self.target.setSpecialValueText(tr("barrier_demo.none"))
-        self.constraints.setText(tr("barrier_demo.constraints"))
+        self.constraints.setText(
+            "Stop distinct du knock-out. Coût du knock-out non détaillé. "
+            "Pour changer de niveau, choisir un autre contrat coté. "
+            "Les frais et conversions sont exclus. Aucune limite déposée chez IG."
+            if fr else
+            "A stop is separate from the knock-out. No separate knock-out cost supplied. "
+            "Select another quoted contract to change the knock-out. "
+            "Fees and conversion excluded. No limit placed with IG."
+        )
         self._refresh()
 
     def _set_title(self) -> None:
         environment = self._scope[0] if self._scope else "DEMO"
-        self.setTitle(self._language.text("barrier_demo.title", ig_environment=environment))
+        self.setTitle(("Simulation uniquement" if self._language.locale == "fr_FR"
+                       else "Simulation only") + f" · IG {environment}")
 
     def showEvent(self, event: QtCore.QEvent) -> None:  # noqa: N802
         super().showEvent(event)
@@ -101,6 +114,7 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         tr = self._language.text
         row = self._observation
         now = self._now()
+        self.quote.setToolTip("")
         if row is None:
             self.contract.clear()
             self.quote.clear()
@@ -113,9 +127,18 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
         exposure = tr(f"barrier_demo.exposure.{row.exposure or 'unknown'}")
         if row.exposure_from_label:
             exposure += tr("barrier_demo.from_label")
-        self.contract.setText(tr("barrier_demo.contract").format(
-            side=exposure, ko=_points(row.knockout, separator), expiry=row.expiry or em,
-            state=row.status or em,
+        fr = self._language.locale == "fr_FR"
+        side = {"CALL": "Call", "PUT": "Put"}.get(row.exposure, em)
+        product = f"Achat d’une Barrière {side}" if fr else f"Purchase of a {side} Barrier"
+        ko = "Niveau de knock-out" if fr else "Knock-out level"
+        maturity = "Échéance" if fr else "Expiry"
+        self.contract.setText(
+            f"{product} · {exposure}\n{ko} {_points(row.knockout, separator)} pts"
+            f" · {maturity} {row.expiry or em} · {row.status or em}"
+        )
+        self.quote.setToolTip(" → ".join(
+            stamp.strftime("%Y-%m-%d %H:%M:%S UTC")
+            for stamp in (row.quoted_at_utc, row.received_at_utc) if stamp is not None
         ))
         self.quote.setText(tr("barrier_demo.quote").format(
             premium=_points(row.offer, separator),
@@ -127,7 +150,7 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
             ),
         ))
         target = Decimal(str(self.target.value()))
-        estimate = row.estimate(
+        estimate = None if row.knockout is None else row.estimate(
             quantity=Decimal(str(self.quantity.value())), target=target, now=now,
         )
         self.quantity.setEnabled(estimate is not None)
@@ -145,15 +168,18 @@ class DemoBarrierPanel(QtWidgets.QGroupBox):
             self.status.setText(tr("barrier_demo.unavailable").format(fields=", ".join(missing)))
             return
         prime, outcome = estimate
-        self.status.setText(tr("barrier_demo.estimate").format(
-            prime=format_money(prime, decimal_point=separator),
-            loss=format_money(-prime, decimal_point=separator, signed=True),
-            target=(
-                f"{format_money(outcome, decimal_point=separator, signed=True)} {row.currency}"
-                if outcome is not None else em
-            ),
-            currency=row.currency,
-        ))
+        premium = f"{format_money(prime, decimal_point=separator)} {row.currency}"
+        resale = (
+            f"{format_money(outcome, decimal_point=separator, signed=True)} {row.currency}"
+            if outcome is not None else em
+        )
+        self.status.setText(
+            f"Prime à payer {premium}\nPerte au knock-out hors frais -{premium}"
+            f"\nRésultat brut à la revente {resale}"
+            if fr else
+            f"Total premium {premium}\nLoss at knock-out before fees -{premium}"
+            f"\nGross result at resale {resale}"
+        )
         expires = row.quote_expires_at_utc
         if self.isVisible() and expires is not None:
             self._expiry_timer.start(max(1, ceil((expires - now).total_seconds() * 1000)))
@@ -171,4 +197,4 @@ def _points(value: Decimal | None, decimal_point: str) -> str:
 
 
 def _time(value: datetime | None) -> str:
-    return value.strftime("%Y-%m-%d %H:%M:%S UTC") if value is not None else "—"
+    return value.astimezone().strftime("%H:%M:%S UTC%z") if value is not None else "—"

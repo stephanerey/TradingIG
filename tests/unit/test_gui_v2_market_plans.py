@@ -34,6 +34,7 @@ from trading_ig_assistant.services.market_plan_service import (
     build_market_snapshot,
 )
 from trading_ig_assistant.ui.pages.market_plans_panel import MarketPlansPanel
+from trading_ig_assistant.ui.pages.market_plans_presenter import render_market_plans
 from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
 from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
 
@@ -137,7 +138,6 @@ def test_native_market_plans_shell_shows_five_markets_and_the_0827_rejection(tmp
         key_reader=_no_requests,
         analyzer=_no_requests,
     )
-    _load_replay(controller)
     capture = environ.get("TRADINGIG_MARKET_PLAN_SCREENSHOT")
     if capture:
         ThemeManager().apply(app)
@@ -150,11 +150,36 @@ def test_native_market_plans_shell_shows_five_markets_and_the_0827_rejection(tmp
         market_plans_controller=controller,
     )
     try:
+        _load_replay(controller)
+        controller.changed.emit()
         window.resize(1366, 800)
         window.show()
         app.processEvents()
         panel = window.findChild(MarketPlansPanel, "marketPlansPanel")
         assert panel is not None and panel.isVisible()
+        daily = panel
+        assert daily.integrated
+        assert not daily.findChildren(QtWidgets.QTableWidget, "marketPlansTable")
+        assert window.daily.open_market("FRANCE_40")
+        assert daily.row_for("FRANCE_40").decision == "Écarté au prix"
+        assert daily.row_for("FRANCE_40").bias == "—"
+        assert daily.row_for("FRANCE_40").horizon == "15 min"
+        assert "Gain trop faible au prix exécutable" in daily.detail.toPlainText()
+        assert "Entrée Ask 8232,60" in daily.detail.toPlainText()
+        assert "0,54 R" in daily.detail.toPlainText()
+        assert "0 bougies de 5 min reçues sur 14" in daily.row_for("SPOT_GOLD").condition
+        assert not daily.analyze.isEnabled()
+        assert daily.row_for("US_TECH_100").decision == "Attendre"
+        assert "Annonce Fed (fictive)" in daily.row_for("US_TECH_100").upcoming
+
+        # The stand-alone replay renderer keeps its historical chart. It is not
+        # installed alongside the shared chart in the desktop workspace.
+        panel = MarketPlansPanel()
+        panel.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+        panel.resize(1100, 740)
+        render_market_plans(panel, controller)
+        panel.show()
+        app.processEvents()
         rows = {panel.table.item(index, 0).text(): index for index in range(panel.table.rowCount())}
         assert set(rows) == {"France 40", "Allemagne 40", "US Tech 100", "Or Spot", "Pétrole US"}
         assert panel.table.rowViewportPosition(4) + panel.table.rowHeight(4) <= (
@@ -162,7 +187,7 @@ def test_native_market_plans_shell_shows_five_markets_and_the_0827_rejection(tmp
         )
         france = rows["France 40"]
         assert panel.table.item(france, 1).text() == "Écarté au prix"
-        assert panel.table.item(france, 2).text() == "Haussier"
+        assert panel.table.item(france, 2).text() == "—"  # No M5 trend in this M1 fixture.
         assert panel.table.item(france, 3).text() == "15 min"
         assert panel.table.item(france, 4).text() == "Gain trop faible au prix exécutable"
         assert panel.table.item(france, 1).foreground().color().name() == "#ff9da1"
@@ -232,6 +257,10 @@ def test_native_market_plans_shell_shows_five_markets_and_the_0827_rejection(tmp
         )
         controller.last_success = snapshot_at
         controller.changed.emit()
+        assert daily.row_for("FRANCE_40").opinion == "Attendre"
+        assert "Source de test" in daily.detail.toPlainText()
+        assert "Portée IA 1/5" in daily.status.text()
+        render_market_plans(panel, controller)
         assert panel.table.item(france, 1).text() == "Écarté au prix"
         assert panel.table.item(france, 4).text() == (
             "IA · Attendre · Annonce confirmée dans le dossier"
@@ -248,8 +277,10 @@ def test_native_market_plans_shell_shows_five_markets_and_the_0827_rejection(tmp
             )
         )
         controller.changed.emit()
-        assert not panel.analyze.isEnabled()
-        assert "au moins deux requêtes quotidiennes" in panel.status.text()
+        assert daily.analyze.isEnabled()
+        assert "hors quota auto" in daily.status.text()
+        assert "Source de test" not in daily.detail.toPlainText()
+        panel.close()
     finally:
         window.close()
         QtCore.QCoreApplication.processEvents()

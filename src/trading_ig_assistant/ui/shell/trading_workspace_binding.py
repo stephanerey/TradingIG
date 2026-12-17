@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from PyQt5 import QtCore, QtWidgets
 
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.app.config import AppConfig
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
@@ -20,8 +19,8 @@ from trading_ig_assistant.app.projections.scanner_assisted_news import (
     DEMO_ASSISTED_NEWS_PROVENANCE,
     DemoAssistedNews,
     automatic_news_scope,
+    demo_news_by_market,
     demo_news_scope,
-    select_demo_pilot_news,
 )
 from trading_ig_assistant.app.projections.scanner_observation import project_scanner_observations
 from trading_ig_assistant.app.projections.trading_market_brief import (
@@ -73,7 +72,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
         self, workspace: TradingWorkspace, controller: TradingWorkspaceController,
         runtime: TradingRuntime, config: AppConfig, language: LanguageManager,
         *, watch: MarketWatchController | None, save: Callable[[TradingPreferences], None],
-        set_scanner_news: Callable[[AutomaticMarketNewsResult | None], None] | None = None,
+        set_scanner_news: Callable[[tuple[AutomaticMarketNewsResult, ...]], None] | None = None,
     ) -> None:
         super().__init__(workspace)
         self.workspace = workspace
@@ -125,7 +124,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
         if self._automatic_news_scope != news_scope:
             self._ai.clear()
             if self._set_scanner_news is not None:
-                self._set_scanner_news(None)
+                self._set_scanner_news(())
         self._account_scope = scope
         self._automatic_news_scope = news_scope
         self._preferences_changed()
@@ -140,7 +139,9 @@ class TradingWorkspaceBinding(QtCore.QObject):
 
     def _preferences_changed(self, *_args: object) -> None:
         preferences = self.config.trading_preferences
-        self.controller.set_scope(self._mode())
+        account = self._mode()
+        self._last_order_mode = account.mode
+        self.controller.set_scope(account)
         if self.watch is not None:
             self.watch.configure_background(
                 public=preferences.public_watch, tavily=preferences.tavily_enabled,
@@ -155,12 +156,10 @@ class TradingWorkspaceBinding(QtCore.QObject):
                 self._automatic_news_scope or None, markets=markets,
                 max_requests_per_day=preferences.ai_daily_limit, locale=self.language.locale,
             )
-        if preferences.ai_daily_limit == 0:
-            self._ai.clear()
         if not preferences.public_watch or preferences.ai_daily_limit == 0:
-            self._ai.pop(CanonicalUnderlyingId.FRANCE_40, None)
+            self._ai.clear()
             if self._set_scanner_news is not None:
-                self._set_scanner_news(None)
+                self._set_scanner_news(())
         self.update_evidence()
 
     def set_followed(self, epics: tuple[str, ...]) -> None:
@@ -186,24 +185,23 @@ class TradingWorkspaceBinding(QtCore.QObject):
             and value.account_scope == self._automatic_news_scope
         ):
             self._ai[value.state.market] = value
-            if value.state.market is CanonicalUnderlyingId.FRANCE_40:
-                if self._set_scanner_news is not None:
-                    self._set_scanner_news(self._demo_news_result())
+            if self._set_scanner_news is not None:
+                self._set_scanner_news(self._demo_news_results())
             self.update_evidence()
 
-    def _demo_news_result(self) -> AutomaticMarketNewsResult | None:
+    def _demo_news_results(self) -> tuple[AutomaticMarketNewsResult, ...]:
         preferences = self.config.trading_preferences
         connection = self.runtime.active_ig_connection
         if (
             connection is not None and connection.environment.value == "demo"
             and preferences.public_watch and preferences.ai_daily_limit > 0
         ):
-            return self._ai.get(CanonicalUnderlyingId.FRANCE_40)
-        return None
+            return tuple(self._ai.values())
+        return ()
 
-    def _checked_pilot_news(
+    def _checked_demo_news(
         self, header: AccountHeaderVM, now: datetime,
-    ) -> DemoAssistedNews | None:
+    ) -> dict[CanonicalUnderlyingId, DemoAssistedNews]:
         watch = self._watched
         account_scope = demo_news_scope(header)
         if (
@@ -211,22 +209,21 @@ class TradingWorkspaceBinding(QtCore.QObject):
             or account_scope != self._automatic_news_scope
             or watch is None or not watch.running or watch.error
         ):
-            return None
-        automatic = self._demo_news_result()
-        assessment = (
-            automatic.state.assessment if automatic is not None
-            and automatic.account_scope == account_scope and automatic.state.status == "ready"
-            else None
-        )
-        return select_demo_pilot_news(assessment, watch.sentiments, watch, now=now)
+            return {}
+        assessments = {
+            entry.state.market: entry.state.assessment for entry in self._demo_news_results()
+            if entry.account_scope == account_scope and entry.state.status == "ready"
+            and entry.state.assessment is not None
+        }
+        return demo_news_by_market(watch, assessments, now=now)
 
     def update_evidence(self, *_args: object) -> None:
         watch = self._watched
         self.controller.set_evidence(
             self.runtime.read_account_header(), self.runtime.read_scanner(),
             watch.sentiments if watch is not None and not watch.error else (),
-            automatic_news=self._demo_news_result()
-            if watch is not None and watch.running and not watch.error else None,
+            automatic_news=self._demo_news_results()
+            if watch is not None and watch.running and not watch.error else (),
             market_watch=watch if self.config.trading_preferences.public_watch else None,
         )
         self._queue_render()
@@ -236,7 +233,10 @@ class TradingWorkspaceBinding(QtCore.QObject):
             self._timer.start()
 
     def saved(self, _value: object) -> None:
-        self.controller.set_scope(self._mode(), explicitly_saved=True)
+        # A change to shared AI preferences must not resume a suspended account.
+        account = self._mode()
+        if account.mode is not self._last_order_mode:
+            self.controller.set_scope(account, explicitly_saved=True)
         self._preferences_changed()
 
     def _render(self) -> None:
@@ -255,11 +255,11 @@ class TradingWorkspaceBinding(QtCore.QObject):
             status=workflow_status(snapshot.status, language=self.language, environment=env),
         )
         scanner, catalogue = self.runtime.read_scanner(), self.runtime.read_catalogue()
-        pilot_news = self._checked_pilot_news(header, now)
-        self._render_market(
-            scanner, catalogue, header, now,
-            neutral_news=pilot_news is not None and bool(pilot_news.neutral_sources),
+        assisted = self._checked_demo_news(header, now)
+        neutral_markets = frozenset(
+            market for market, evidence in assisted.items() if evidence.neutral_sources
         )
+        self._render_market(scanner, catalogue, header, now, neutral_markets=neutral_markets)
         quote = None
         if connection is not None:
             read_quote = (
@@ -267,6 +267,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
                 else self.runtime.read_manual_demo_quote
             )
             quote = read_quote(header.generation_id)
+        self.workspace.set_pilot_quote(quote, header.generation_id)
         notes = {}
         for epic, market in self._by_epic.items():
             result = self._ai.get(market)
@@ -281,30 +282,27 @@ class TradingWorkspaceBinding(QtCore.QObject):
         )
         watch = self._watched
         sentiments = watch.sentiments if watch is not None and not watch.error else ()
-        if (
-            pilot_news is not None and scanner.generation_id == header.generation_id
-            and any(
-                f"{DEMO_ASSISTED_NEWS_PROVENANCE}{pilot_news.proof}" in row.context_provenance
-                and any(
-                    signal.signal_id == row.selected_signal_id and signal.product_epic == PILOT_EPIC
-                    for signal in row.strategy_signals
-                )
-                for row in scanner.rows
-            )
-        ):
+        if assisted and scanner.generation_id == header.generation_id:
+            active_proofs = {
+                proof for row in (*scanner.rows, *scanner.execution_rows)
+                for proof in row.context_provenance
+                if proof.startswith(DEMO_ASSISTED_NEWS_PROVENANCE)
+            }
             sentiments = tuple(
-                pilot_news.sentiment if item.market is CanonicalUnderlyingId.FRANCE_40
-                and item.horizon is SentimentHorizon.INTRADAY else item
+                evidence.sentiment if item.horizon is SentimentHorizon.INTRADAY
+                and (evidence := assisted.get(item.market)) is not None
+                and f"{DEMO_ASSISTED_NEWS_PROVENANCE}{evidence.proof}" in active_proofs else item
                 for item in sentiments
             )
         render_scanner_readiness(
             self.workspace, scanner, catalogue, header, language=self.language, now=now,
             sentiments=sentiments, followed_epics=frozenset(self._followed),
+            candidate_threshold=self.config.scanner_scoring.candidate_threshold,
         )
 
     def _render_market(
         self, scanner: ScannerVM, catalogue: CatalogueVM, header: AccountHeaderVM, now: datetime,
-        *, neutral_news: bool,
+        *, neutral_markets: frozenset[CanonicalUnderlyingId],
     ) -> None:
         followed = tuple(dict.fromkeys(
             reference.market for reference in self._display_references.values()
@@ -329,14 +327,16 @@ class TradingWorkspaceBinding(QtCore.QObject):
             scanner, now_utc=now, rest_status=header.ig_rest_status,
             stream_status=header.ig_stream_status, exact_contracts=True,
         )
-        exact = {row.reference_epic: row for row in observed_contracts}
+        exact = {row.reference_epic: row for row in observed_contracts
+                 if scanner.generation_id == header.generation_id}
+        markets = {market.value: market for market in CanonicalUnderlyingId}
         rows = []
         for epic in self._followed:
             reference = self._display_references.get(epic)
             product = products.get(epic)
             contract = exact.get(epic)
             market = (
-                CanonicalUnderlyingId(contract.underlying_id) if contract is not None
+                markets.get(contract.underlying_id) if contract is not None
                 else reference.market if reference is not None else None
             )
             note = notes.get(market)
@@ -418,7 +418,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
                         f"Score recalculated from M1 candles closed through {stamp}.",
                     ))
             news = self._text("Non notée", "Unrated") if note is not None else "—"
-            context_neutral = epic == PILOT_EPIC and neutral_news
+            context_neutral = market in neutral_markets
             if note is not None and note.news_score is not None:
                 horizon = _HORIZON_LABELS.get(note.news_horizon, "")
                 news = f"{note.news_score:+d}/100 · {horizon}"
@@ -437,6 +437,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             if contract is not None and contract.state == "warming_up":
                 counts = f"{contract.observed_candles}/{contract.required_candles}"
                 reason = self._text(f"Bougies M1 clôturées {counts}", f"Closed M1 candles {counts}")
+            elif note is None and contract is not None:
+                reason = self._text("Analyse du contrat exact", "Exact contract analysis")
             elif note is None:
                 reason = self._text("Référence non identifiée", "No reference market identified")
             elif note.next_event is not None:
@@ -457,6 +459,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             rows.append(FollowedMarketRow(
                 epic, label, quote, technical, news,
                 " · ".join(filter(None, (relation, reason))), "\n".join(details),
+                market.value if market is not None else "",
+                reference.reference_epic if reference is not None else "",
             ))
         directions = {
             "bullish": ("Haussière", "Bullish"), "bearish": ("Baissière", "Bearish"),
@@ -565,19 +569,22 @@ class TradingWorkspaceBinding(QtCore.QObject):
         for proposal in proposals:
             ticket = proposal.ticket
             assert ticket is not None
-            risk = format_money(ticket.estimated_loss) if ticket.estimated_loss is not None else "—"
-            gain = (
-                format_money(ticket.estimated_target_gain)
-                if ticket.estimated_target_gain is not None else "—"
+            currency = (
+                ticket.fx_rate.account_currency if ticket.fx_rate else ticket.account_currency
+                or (ticket.cfd_contract.currency if ticket.cfd_contract else "EUR")
             )
+            risk = self.workspace._cash(ticket.estimated_loss, currency)
+            gain = self.workspace._cash(ticket.estimated_target_gain, currency)
             details.append(
                 f"{proposal.idea.label} · {ticket.direction.value} {ticket.size}\n"
                 f"Stop {proposal.idea.stop} · {self._text('Limite', 'Limit')} "
                 f"{proposal.idea.limit}\n"
-                f"{self._text('Risque estimé', 'Estimated risk')} {risk} EUR · "
-                f"{self._text('Objectif brut', 'Gross target')} {gain} EUR"
+                f"{self._text('Risque estimé', 'Estimated risk')} {risk} · "
+                f"{self._text('Objectif brut', 'Gross target')} {gain}"
             )
-        if self._confirmation("\n\n".join(details)):
+        if self._confirmation("\n\n".join(details)) and all(
+            proposal in self.controller.snapshot.opportunities for proposal in proposals
+        ):
             self.controller.submit(proposals)
 
     def _suspend(self) -> None:
@@ -603,28 +610,50 @@ class TradingWorkspaceBinding(QtCore.QObject):
     def _ask_stop(self, deal_id: str) -> None:
         if self.controller.busy:
             return
+        before = self.runtime.active_ig_connection
+        generation = self.runtime.generation_id
         label = self._text("Nouveau niveau de stop", "New stop level")
         level, accepted = QtWidgets.QInputDialog.getText(self.workspace, label, label)
-        if accepted and self._confirmation(f"{label} · {level}"):
+        if (
+            accepted and before is self.runtime.active_ig_connection
+            and generation == self.runtime.generation_id
+            and self._confirmation(f"{label} · {level}")
+            and self._can_manage(deal_id, stop=True)
+        ):
             self.controller.manage_position("stop", deal_id, level)
 
     def _ask_close(self, deal_id: str) -> None:
         if not self.controller.busy and self._confirmation(self._text(
             "Clôturer la position sélectionnée", "Close the selected position",
-        )):
+        )) and self._can_manage(deal_id, stop=False):
             self.controller.manage_position("close", deal_id)
+
+    def _can_manage(self, deal_id: str, *, stop: bool) -> bool:
+        rows, _ = self.workspace.ledger_snapshot()
+        return any(
+            row.id == deal_id and row.group == "open" and row.can_manage
+            and (not stop or row.can_edit_stop) for row in rows
+        )
 
     def _confirmation(self, detail: str) -> bool:
         before = self.runtime.active_ig_connection
         header = self.runtime.read_account_header()
         if before is None or not header.account_id:
             return False
+        mode = self._mode().mode
         title = f"IG {before.environment.value.upper()} · {mask_identifier(header.account_id)}"
         result = QtWidgets.QMessageBox.question(
             self.workspace, title, f"{title}\n\n{detail}",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel,
         )
-        return result == QtWidgets.QMessageBox.Yes and self.runtime.active_ig_connection is before
+        current = self.runtime.read_account_header()
+        return (
+            result == QtWidgets.QMessageBox.Yes and self.runtime.active_ig_connection is before
+            and header.generation_id == current.generation_id
+            and header.account_id == current.account_id and current.ig_rest_status == "connected"
+            and self._mode().mode is mode and mode is not TradingMode.READ_ONLY
+            and not self.controller.busy and not self.controller.paused
+        )
 
     def _text(self, french: str, english: str) -> str:
         return english if self.language.locale == "en_US" else french

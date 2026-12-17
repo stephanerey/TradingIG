@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,6 +15,10 @@ from trading_ig_assistant.adapters.openai_market_plans import (
     MARKET_PLANS_PROMPT_VERSION,
     analyze_market_plans,
 )
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.openai_activity import OpenAIActivityJournal, failure_detail
 
 
 def _dossier() -> dict[str, object]:
@@ -72,7 +77,7 @@ def test_shared_research_is_separate_and_only_cited_sources_are_addressable():
     def transport(endpoint, headers, body, timeout, response_limit):
         assert endpoint == OPENAI_RESPONSES_URL
         assert "Authorization" in headers
-        assert timeout == 60 and response_limit > 0
+        assert timeout == (60 if calls else 110) and response_limit > 0
         request = json.loads(body)
         assert request["store"] is False
         calls.append(request)
@@ -132,13 +137,13 @@ def test_rejects_unsupported_response_without_retry(overrides):
         assert "tools" not in calls[-1]
         return _response([_message(json.dumps(_plans(france=_scenario(**overrides))))])
 
-    with pytest.raises(OpenAIContextProviderError) as error:
-        analyze_market_plans(
-            _dossier(), api_key=SecretValue("test-key"), model="fixture-model", transport=transport,
-            allow_web_search=False,
-        )
-
-    assert error.value.reason_code == "AI_PLAN_INVALID"
+    result = analyze_market_plans(
+        _dossier(), api_key=SecretValue("test-key"), model="fixture-model", transport=transport,
+        allow_web_search=False,
+    )
+    france, gold = result.plans
+    assert not france.scenarios and france.rejections
+    assert len(gold.scenarios) == 1 and not gold.rejections
     assert len(calls) == 1
 
 
@@ -214,3 +219,149 @@ def test_completed_search_without_citations_can_still_return_a_local_idea():
 
     assert result.plans[0].scenarios[0].decision == "CONDITIONAL"
     assert result.plans[0].scenarios[0].fact is None
+
+@pytest.fixture
+def clocked_cycle(tmp_path):
+    store = SQLiteStore(tmp_path / "attempts.sqlite")
+    store.initialize()
+    zero = datetime(2026, 12, 15, 7, 27, tzinfo=UTC)
+    clock = [0.]
+    activity = OpenAIActivityJournal(
+        JournalEventRepository(store), now=lambda: zero + timedelta(seconds=clock[0]),
+    )
+    return clock, activity
+
+
+def _web_response():
+    return _response([
+        {"type": "web_search_call", "status": "completed"},
+        _message("Communiqué publié", annotations=[{
+            "type": "url_citation", "url": "https://facts.example/report", "title": "Rapport",
+        }]),
+    ])
+
+
+def test_timed_cycle_rebuilds_price_packet_and_keeps_two_validated_attempts(clocked_cycle):
+    clock, activity = clocked_cycle
+    seen, attempts, counts = [], [], []
+
+    def transport(_url, headers, body, timeout, _limit):
+        attempts.append((headers["X-Client-Request-Id"], timeout))
+        if len(attempts) == 1:
+            clock[0] += 65
+            response = _web_response()
+        else:
+            assert json.loads(json.loads(body)["input"])["dossier"]["markets"][0]["bid"] == "8231"
+            clock[0] += 20
+            response = _response([_message(json.dumps(_plans(france=_scenario())))])
+        return OpenAIHttpResponse(
+            response.body, response.final_url, response.content_type, f"req_{len(attempts)}",
+        )
+
+    def refresh():
+        assert clock[0] == 65
+        updated = _dossier()
+        updated["as_of_utc"] = "2026-12-15T07:28:05Z"
+        updated["markets"][0]["bid"] = "8231"
+        return updated
+
+    analyze_market_plans(
+        _dossier(), api_key=SecretValue("test-key"), model="fixture", refresh_dossier=refresh,
+        monotonic=lambda: clock[0], deadline=180, cycle_id="cycle5", on_dispatch=counts.append,
+        origin=AnalysisOrigin.AUTOMATIC,
+        transport=activity.track(
+            kind="plans_structured", model="fixture", markets=("FRANCE_40", "SPOT_GOLD"),
+            transport=transport, on_activity=seen.append,
+        ),
+    )
+    assert counts == ["plans_web", "plans_structured"]
+    assert attempts[0][0] != attempts[1][0]
+    structured, web = activity.recent()
+    assert attempts == [(web.request_id, 110.), (structured.request_id, 60.)]
+    assert [a.duration_seconds for a in (web, structured)] == [65., 20.]
+    assert [a.provider_request_id for a in (web, structured)] == ["req_1", "req_2"]
+    assert structured.scenario_count == 2 and web.scenario_count is None
+    assert all(a.validation == "VALID" for a in (web, structured))
+    assert all(a.origin == AnalysisOrigin.AUTOMATIC and a.cycle_id == "cycle5" for a in seen)
+
+
+@pytest.mark.parametrize(("elapsed", "deadline", "reason"), [
+    (111., 180., "TIMEOUT"),
+    (110., 110., "AI_PLAN_EXPIRED"),
+    (180., 180., "AI_PLAN_EXPIRED"),
+])
+def test_late_web_response_cannot_start_synthesis(clocked_cycle, elapsed, deadline, reason):
+    clock, activity = clocked_cycle
+    attempts = []
+
+    def transport(_url, _headers, _body, timeout, _limit):
+        attempts.append(timeout)
+        clock[0] += elapsed
+        return _web_response()
+
+    with pytest.raises(OpenAIContextProviderError) as error:
+        analyze_market_plans(
+            _dossier(), api_key=SecretValue("test-key"), model="fixture",
+            monotonic=lambda: clock[0], deadline=deadline,
+            transport=activity.track(
+                kind="plans_web", model="fixture", markets=("FRANCE_40",), transport=transport,
+            ),
+        )
+    assert failure_detail(error.value) == reason
+    record, = activity.recent()
+    assert attempts == [110.]
+    assert record.delivery == "received" and record.validation == reason
+
+
+def test_partial_cycle_limits_structured_timeout_to_remaining_and_reuses_research(clocked_cycle):
+    clock, activity = clocked_cycle
+    cached = []
+    calls = []
+
+    def transport(_url, _headers, body, timeout, _limit):
+        calls.append(timeout)
+        if "tools" in json.loads(body):
+            clock[0] += 65
+            return _web_response()
+        if len(calls) == 2:
+            clock[0] += 10
+            return OpenAIHttpResponse(b"{invalid", OPENAI_RESPONSES_URL, "application/json")
+        return _response([_message(json.dumps(_plans(france=_scenario())))])
+
+    shared = dict(
+        api_key=SecretValue("test-key"), model="fixture", monotonic=lambda: clock[0],
+        transport=activity.track(
+            kind="plans_web", model="fixture", markets=("FRANCE_40",), transport=transport,
+        ),
+    )
+    with pytest.raises(OpenAIContextProviderError) as error:
+        analyze_market_plans(_dossier(), **shared, on_research=cached.append, deadline=100)
+    assert failure_detail(error.value) == "INVALID_JSON"
+    analyze_market_plans(_dossier(), **shared, research=cached[0])
+    assert calls == [100., 35., 60.]
+    resumed, failed, web = activity.recent()
+    assert resumed.kind == failed.kind == "plans_structured"
+    assert failed.delivery == "received" and failed.validation == "INVALID_JSON"
+    assert web.cycle_id == failed.cycle_id != resumed.cycle_id
+    assert all(a.origin == AnalysisOrigin.MANUAL for a in (resumed, failed, web))
+
+
+def test_large_citation_urls_are_kept_locally_when_packet_would_exceed_wire_limit():
+    from trading_ig_assistant.services.openai_web_research import WebResearchResult
+
+    dossier = _dossier()
+    dossier["text"] = "x" * 55000
+    urls = tuple((f"https://www.bea.gov/{i}/" + "a" * 1900, f"GDP {i}") for i in range(24))
+
+    def capture(_url, _headers, body, _timeout, _max):
+        assert len(body) <= 96000
+        packet = json.loads(json.loads(body)["input"])
+        assert len(packet["sources"]) == 24 and packet["sources"][0]["host"] == "www.bea.gov"
+        assert packet["dossier"] == dossier
+        return _response([_message(json.dumps(_plans(france=_scenario())))])
+
+    result = analyze_market_plans(
+        dossier, model="fixture", api_key=SecretValue("fixture"), transport=capture,
+        research=WebResearchResult("test", "fixture", "Facts", urls),
+    )
+    assert tuple(item.url for item in result.sources) == tuple(url for url, _ in urls)

@@ -1,0 +1,34 @@
+TradingIG · 17/12/2026 · 2086 tests réussis au total
+offscreen tests/unit --ignore=tests/unit/test_manual_demo_panel.py --ignore=tests/unit/test_gui_v2_paper_ticket_preparation.py --ignore=tests/unit/test_gui_v2_market_plans.py --ignore=tests/unit/test_gui_v2_optimization.py --ignore=tests/unit/test_simulation_monitoring_panel.py --ignore=tests/unit/test_workspace_order_ticket.py --ignore=tests/unit/test_gui_daily_market_context.py --ignore=tests/unit/test_gui_v2_account_review.py -k not test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+1946 passed, 1 deselected in 69.67s (0:01:09)
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_manual_demo_panel.py
+30 passed in 2.89s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_paper_ticket_preparation.py
+11 passed in 4.83s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_market_plans.py
+1 passed in 1.37s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_optimization.py
+3 passed in 0.73s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_simulation_monitoring_panel.py
+4 passed in 1.21s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_workspace_order_ticket.py
+43 passed in 8.42s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_daily_market_context.py
+2 passed in 0.87s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_account_review.py
+8 passed in 2.66s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_foundation.py::test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+1 passed in 1.08s
+Tentatives réseau Python interceptées · 0
+windows tests/integration
+37 passed in 50.74s
+Tentatives réseau Python interceptées · 0

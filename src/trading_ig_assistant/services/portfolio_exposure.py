@@ -18,6 +18,7 @@ from trading_ig_assistant.domain.trading_preferences import (
     AccountTradingPreferences,
     ExposureLimitKind,
 )
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 
 # The attested France 40 CFD pilot is denominated at EUR 1 per point and contract.
 _PILOT_POINT_VALUE = Decimal("1")
@@ -35,13 +36,14 @@ class ExposureCheck:
 class ExposureValuation:
     contract: VerifiedCfdContract
     mark: Decimal
+    fx_rate: CfdFxRate | None = None
 
     def amount(self, exposure: DemoPosition | DemoWorkingOrder, currency: str) -> Decimal | None:
         contract = self.contract
         if (
             exposure.epic != contract.epic or exposure.expiry != contract.expiry
             or exposure.instrument_type != contract.instrument_type
-            or exposure.currency != contract.currency or contract.currency != currency
+            or exposure.currency != contract.currency
             or not all(_positive(value) for value in (
                 self.mark, exposure.size, exposure.level, contract.point_value,
             ))
@@ -49,7 +51,13 @@ class ExposureValuation:
             and exposure.contract_size != contract.contract_size
         ):
             return None
-        return exposure.size * contract.point_value * max(exposure.level, self.mark)
+        notional = exposure.size * contract.point_value * max(exposure.level, self.mark)
+        if currency == contract.currency:
+            return notional
+        fx = self.fx_rate
+        if not fx or fx.account_currency != currency or fx.contract_currency != contract.currency:
+            return None
+        return fx.notional(notional)
 
 
 def pilot_notional(

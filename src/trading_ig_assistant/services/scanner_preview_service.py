@@ -15,7 +15,7 @@ from trading_ig_assistant.domain.analysis import (
     StrategyId,
     StrategySignal,
 )
-from trading_ig_assistant.domain.market_data import ChartCandleSeries
+from trading_ig_assistant.domain.market_data import Candle, ChartCandleSeries
 from trading_ig_assistant.services.indicator_service import (
     atr,
     ema,
@@ -115,11 +115,7 @@ def evaluate_technical_strategies(
 def chart_series_to_closed_indicator_input(series: ChartCandleSeries) -> IndicatorInput:
     timeframe = _timeframe_from_seconds(series.resolution_seconds)
     sources = "+".join(sorted({source.value for source in series.sources})) or "UNKNOWN"
-    closed_prefix = series.candles[:-1] if series.candles else ()
-    continuous_suffix = _continuous_suffix(
-        closed_prefix,
-        interval=timedelta(seconds=series.resolution_seconds),
-    )
+    continuous_suffix = closed_continuous_candles(series)
     candles = tuple(
         AnalysisCandle(
             timestamp_utc=candle.timestamp,
@@ -138,6 +134,13 @@ def chart_series_to_closed_indicator_input(series: ChartCandleSeries) -> Indicat
         source=f"chart:{sources}:trailing-candle-excluded:continuous-suffix-only",
         price_basis=series.price_basis.value,
         candles=candles,
+    )
+
+
+def closed_continuous_candles(series: ChartCandleSeries) -> tuple[Candle, ...]:
+    """The same closed M1 range for progress and for the full indicator projection."""
+    return _continuous_suffix(
+        series.candles[:-1], interval=timedelta(seconds=series.resolution_seconds),
     )
 
 

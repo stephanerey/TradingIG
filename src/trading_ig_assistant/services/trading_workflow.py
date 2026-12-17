@@ -16,6 +16,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoWorkingOrder,
     IGClosedTrades,
     IGManualDemoAdapter,
+    VerifiedCfdContract,
 )
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.journal import JournalEvent
@@ -32,6 +33,8 @@ from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoTicket,
+    event_cfd_contract,
+    matches_cfd_position,
 )
 
 _OBSERVED = "trading_workspace_proposal"
@@ -80,6 +83,7 @@ class WorkspaceLedger:
     closed: IGClosedTrades | None
     proposal_links: tuple[tuple[str, str], ...] = ()
     scanner_position_ids: frozenset[str] = frozenset()
+    manual_position_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -195,6 +199,8 @@ class TradingWorkflow:
         proposals: dict[str, set[str]] = {}
         closures: dict[str, set[str]] = {}
         confirmed_positions: set[tuple[str, str]] = set()
+        manual_positions = set(ledger.manual_position_ids)
+        by_epic = {p.epic for p in ledger.positions}
         for result in outcomes:
             position_ref = result.payload.get("position_fingerprint")
             if not isinstance(position_ref, str):
@@ -203,11 +209,27 @@ class TradingWorkflow:
                 reference = result.payload.get("confirmation_fingerprint")
                 if isinstance(reference, str):
                     closures.setdefault(reference, set()).add(position_ref)
-            elif result.payload.get("action") == "open":
+            elif result.payload.get("action") in ("open", "pending_create", "pending_edit"):
+                action = result.payload["action"]
+                if action != "open" and result.instrument_id not in by_epic:
+                    continue
                 event = self._journal.event(
                     self.account_ref, f"{prefix}{result.correlation_id}:started",
                 )
-                if event is not None and event.payload.get("origin") in (
+                if event is None:
+                    continue
+                if (
+                    event.payload.get("origin") == "manual_cfd"
+                    and event.payload.get("cfd_contract")
+                ):
+                    # A deferred fill can have a different deal ID from its working order.
+                    # Recover the exact contract, not a fictional link to that order.
+                    contract = event_cfd_contract(event)
+                    if contract is not None and contract.epic == result.instrument_id:
+                        manual_positions.update(
+                            p.deal_id for p in ledger.positions if matches_cfd_position(p, contract)
+                        )
+                elif action == "open" and event.payload.get("origin") in (
                     SCANNER_WORKSPACE_ORIGIN, DEMO_ASSISTED_SCANNER_ORIGIN,
                 ):
                     confirmed_positions.add((result.instrument_id or "", position_ref))
@@ -215,11 +237,15 @@ class TradingWorkflow:
                     reference = result.payload.get("confirmation_fingerprint")
                     if isinstance(reference, str):
                         proposals.setdefault(reference, set()).add(result.correlation_id)
-        ledger = replace(ledger, scanner_position_ids=frozenset(
+        scanner_ids = frozenset(
             position.deal_id for position in ledger.positions if (
                 position.epic, sha256(position.deal_id.encode()).hexdigest()
             ) in confirmed_positions
-        ))
+        )
+        ledger = replace(
+            ledger, scanner_position_ids=scanner_ids,
+            manual_position_ids=frozenset(manual_positions) - scanner_ids,
+        )
         if ledger.closed is None:
             return ledger
         links = []
@@ -371,6 +397,7 @@ class TradingWorkflow:
 
 def read_workspace_ledger(
     broker: IGManualDemoAdapter, *, now: datetime, read_history: bool, currency: str | None = None,
+    verified_contracts: tuple[VerifiedCfdContract, ...] = (),
 ) -> WorkspaceLedger:
     positions = broker.positions()
     orders = broker.working_orders()
@@ -381,7 +408,12 @@ def read_workspace_ledger(
         closed = broker.closed_trades(
             starts_at_utc=end - timedelta(days=30), ends_at_utc=end, **currency_args,
         )
-    return WorkspaceLedger(positions, orders, closed)
+    contracts = {c.epic: c for c in verified_contracts}
+    manual_ids = frozenset(
+        p.deal_id for p in positions if p.epic in contracts
+        and matches_cfd_position(p, contracts[p.epic])
+    )
+    return WorkspaceLedger(positions, orders, closed, manual_position_ids=manual_ids)
 
 
 def _with_status(proposal: WorkspaceProposal, state: str, reason: str) -> WorkspaceProposal:
@@ -392,11 +424,11 @@ def _execution_for(
     epic: str, pilot: ManualDemoExecution,
     factory: Callable[[str], ManualDemoExecution] | None,
 ) -> ManualDemoExecution:
+    if factory is not None:
+        return factory(epic)
     if epic == PILOT_EPIC:
         return pilot
-    if factory is None:
-        raise ManualDemoError("product_unsupported")
-    return factory(epic)
+    raise ManualDemoError("product_unsupported")
 
 
 def _decimal_text(value: Decimal | None) -> str | None:

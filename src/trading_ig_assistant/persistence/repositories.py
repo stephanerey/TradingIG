@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -449,41 +449,44 @@ class StrategyEvaluationRepository:
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
 
+    _INSERT = """
+        INSERT INTO strategy_evaluations(
+            evaluation_id, evaluated_at_utc, environment, account_ref,
+            source_epic, resolution_seconds, strategy_id, strategy_version,
+            config_fingerprint, status, signal_id, side, data_state,
+            valid_until_utc, reason_codes_json, indicator_fingerprint,
+            provenance_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+
+    @staticmethod
+    def _values(record: StrategyEvaluationRecord) -> tuple[Any, ...]:
+        return (
+            record.evaluation_id, _utc_text(record.evaluated_at_utc), record.environment,
+            record.account_ref, record.source_epic, record.resolution_seconds,
+            record.strategy_id, record.strategy_version, record.config_fingerprint,
+            record.status.value, record.signal_id, record.side, record.data_state,
+            _utc_text(record.valid_until_utc) if record.valid_until_utc else None,
+            _json_tuple(record.reason_codes), record.indicator_fingerprint,
+            _json_tuple(record.provenance),
+        )
+
     def append(self, record: StrategyEvaluationRecord) -> None:
         try:
             with self._store.connection() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO strategy_evaluations(
-                        evaluation_id, evaluated_at_utc, environment, account_ref,
-                        source_epic, resolution_seconds, strategy_id, strategy_version,
-                        config_fingerprint, status, signal_id, side, data_state,
-                        valid_until_utc, reason_codes_json, indicator_fingerprint,
-                        provenance_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        record.evaluation_id,
-                        _utc_text(record.evaluated_at_utc),
-                        record.environment,
-                        record.account_ref,
-                        record.source_epic,
-                        record.resolution_seconds,
-                        record.strategy_id,
-                        record.strategy_version,
-                        record.config_fingerprint,
-                        record.status.value,
-                        record.signal_id,
-                        record.side,
-                        record.data_state,
-                        _utc_text(record.valid_until_utc) if record.valid_until_utc else None,
-                        _json_tuple(record.reason_codes),
-                        record.indicator_fingerprint,
-                        _json_tuple(record.provenance),
-                    ),
-                )
+                connection.execute(self._INSERT, self._values(record))
         except sqlite3.IntegrityError as exc:
             raise DuplicateResearchRecordError(record.evaluation_id) from exc
+
+    @classmethod
+    def _append_new(
+        cls, connection: sqlite3.Connection, records: tuple[StrategyEvaluationRecord, ...],
+    ) -> None:
+        if records:
+            connection.executemany(
+                cls._INSERT + " ON CONFLICT(evaluation_id) DO NOTHING",
+                (cls._values(record) for record in records),
+            )
 
     def latest(
         self,
@@ -1112,23 +1115,109 @@ class PaperSessionSnapshotRepository:
         )
 
 
+@dataclass(frozen=True)
+class _AvailabilityCursor:
+    """Last committed journal prefix observed for a single account and database."""
+
+    identity: tuple[int, int, int | None]
+    account_ref: str
+    event_types: tuple[str, ...]
+    sequence: int
+    event_id: str | None
+    latest: Mapping[str, JournalEvent]
+
+
 class JournalEventRepository:
+    _INSERT = """
+        INSERT INTO journal_events(
+            event_id, timestamp_utc, event_type, correlation_id,
+            account_ref, instrument_id, payload_json, pnl_amount,
+            pnl_currency, pnl_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
+        self._availability: _AvailabilityCursor | None = None
+
+    def _read_availability(
+        self, connection: sqlite3.Connection, account_ref: str, event_types: tuple[str, ...],
+        previous: _AvailabilityCursor | None,
+    ) -> _AvailabilityCursor:
+        stat = self._store.path.stat()
+        identity = stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", None)
+        head = connection.execute(
+            "SELECT sequence, event_id FROM journal_events ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()
+        sequence, event_id = (head["sequence"], head["event_id"]) if head else (0, None)
+        # Replacing a database or restoring an earlier snapshot must invalidate the cache.
+        if previous is not None and (
+            previous.identity != identity or previous.account_ref != account_ref
+            or previous.event_types != event_types or previous.sequence > sequence
+            or previous.sequence and connection.execute(
+                "SELECT 1 FROM journal_events WHERE sequence = ? AND event_id = ?",
+                (previous.sequence, previous.event_id),
+            ).fetchone() is None
+        ):
+            previous = None
+        if previous is not None and previous.sequence == sequence:
+            return previous
+        latest = dict(previous.latest) if previous is not None else {}
+        after = previous.sequence if previous is not None else 0
+        if sequence:
+            placeholders = ",".join("?" for _ in event_types)
+            rows = connection.execute(
+                f"""
+                SELECT event.* FROM journal_events AS event
+                JOIN (
+                    SELECT MAX(sequence) AS last_seen FROM journal_events
+                    WHERE sequence > ? AND sequence <= ? AND account_ref = ?
+                      AND event_type IN ({placeholders}) AND instrument_id IS NOT NULL
+                    GROUP BY instrument_id
+                ) AS scope ON event.sequence = scope.last_seen
+                """,
+                (after, sequence, account_ref, *event_types),
+            )
+            latest.update((row["instrument_id"], _event_from_row(row)) for row in rows)
+        return _AvailabilityCursor(identity, account_ref, event_types, sequence, event_id, latest)
+
+    def append_technical_batch(
+        self, *, account_ref: str, availability_types: tuple[str, ...],
+        signals: tuple[JournalEvent, ...], evaluations: tuple[StrategyEvaluationRecord, ...],
+        transitions: Callable[[Mapping[str, JournalEvent]], tuple[tuple[JournalEvent, ...], int]],
+    ) -> tuple[int, int]:
+        """Decide transitions against committed evidence and persist one atomic Scanner batch."""
+        with self._store.connection() as connection:
+            # Read the initial backlog without a writer lock. Recheck the tail under
+            # the lock so concurrent recorders cannot both log the same transition.
+            cursor = self._read_availability(
+                connection, account_ref, availability_types, self._availability,
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = self._read_availability(connection, account_ref, availability_types, cursor)
+            changes, skipped = transitions(cursor.latest)
+            events = signals + changes
+            if any(row.account_ref != account_ref for row in (*events, *evaluations)):
+                raise ValueError("Mixed accounts in a technical research batch.")
+            ids = tuple(event.event_id for event in events)
+            existing = self._existing_event_ids(connection, ids)
+            pending = tuple(event for event in events if event.event_id not in existing)
+            if len({event.event_id for event in pending}) != len(pending):
+                raise DuplicateJournalEventError("Journal batch contains duplicate event IDs.")
+            if pending:
+                connection.executemany(self._INSERT, map(_journal_event_values, pending))
+            StrategyEvaluationRepository._append_new(connection, evaluations)
+        # Only cache the verified prefix. The next read includes our own writes
+        # and anything a different recorder appended before or after this commit.
+        self._availability = cursor
+        return len(pending), skipped + len(events) - len(pending)
 
     def append(self, event: JournalEvent) -> None:
         values = _journal_event_values(event)
         try:
             with self._store.connection() as connection:
                 connection.execute(
-                    """
-                    INSERT INTO journal_events(
-                        event_id, timestamp_utc, event_type, correlation_id,
-                        account_ref, instrument_id, payload_json, pnl_amount,
-                        pnl_currency, pnl_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    values,
+                    self._INSERT, values,
                 )
         except sqlite3.IntegrityError as exc:
             if "event_id" in str(exc).lower() or "unique" in str(exc).lower():
@@ -1149,14 +1238,7 @@ class JournalEventRepository:
         try:
             with self._store.connection() as connection:
                 connection.executemany(
-                    """
-                    INSERT INTO journal_events(
-                        event_id, timestamp_utc, event_type, correlation_id,
-                        account_ref, instrument_id, payload_json, pnl_amount,
-                        pnl_currency, pnl_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    rows,
+                    self._INSERT, rows,
                 )
         except sqlite3.IntegrityError as exc:
             if "event_id" in str(exc).lower() or "unique" in str(exc).lower():
@@ -1165,18 +1247,76 @@ class JournalEventRepository:
                 ) from exc
             raise
 
+    def unreleased_reservations(
+        self, *, account_ref: str, instrument_id: str, event_type: str,
+        starts_at_utc: datetime, proposals: tuple[JournalEvent, ...] = (),
+        approve: Callable[[tuple[JournalEvent, ...]], bool] | None = None,
+    ) -> tuple[JournalEvent, ...]:
+        """Read a quota ledger and optionally append a group in the same writer transaction.
+
+        An immutable ":released" counterpart cancels only its own unused slot. The callback
+        is a pure policy check. No network operation runs while holding the SQLite lock.
+        """
+        _require_utc(starts_at_utc, "Ledger window")
+        if proposals and (approve is None or any(
+            (event.account_ref, event.instrument_id, event.event_type)
+            != (account_ref, instrument_id, event_type) for event in proposals
+        )):
+            raise ValueError("Invalid reservation scope")
+        with self._store.connection() as connection:
+            if proposals:
+                connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT grant.* FROM journal_events AS grant
+                WHERE grant.account_ref = ? AND grant.instrument_id = ?
+                  AND grant.event_type = ? AND grant.timestamp_utc >= ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM journal_events AS reversal
+                      WHERE reversal.event_id = grant.event_id || ':released'
+                        AND reversal.event_type = grant.event_type || '_released'
+                        AND reversal.account_ref = grant.account_ref
+                        AND reversal.instrument_id = grant.instrument_id
+                        AND reversal.correlation_id = grant.correlation_id
+                  )
+                """,
+                (account_ref, instrument_id, event_type,
+                 starts_at_utc.isoformat(timespec="microseconds").replace("+00:00", "Z")),
+            ).fetchall()
+            active = tuple(_event_from_row(row) for row in rows)
+            if proposals and approve is not None and approve(active):
+                connection.executemany(
+                    """
+                    INSERT INTO journal_events(
+                        event_id, timestamp_utc, event_type, correlation_id,
+                        account_ref, instrument_id, payload_json, pnl_amount,
+                        pnl_currency, pnl_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    tuple(_journal_event_values(event) for event in proposals),
+                )
+        return active
+
     def existing_event_ids(self, event_ids: tuple[str, ...]) -> frozenset[str]:
         """Return immutable event IDs already present, using bound parameters only."""
 
+        if not event_ids:
+            return frozenset()
+        with self._store.connection() as connection:
+            return self._existing_event_ids(connection, event_ids)
+
+    @staticmethod
+    def _existing_event_ids(
+        connection: sqlite3.Connection, event_ids: tuple[str, ...],
+    ) -> frozenset[str]:
         unique_ids = tuple(dict.fromkeys(event_id for event_id in event_ids if event_id))
         if not unique_ids:
             return frozenset()
         placeholders = ",".join("?" for _event_id in unique_ids)
-        with self._store.connection() as connection:
-            rows = connection.execute(
-                f"SELECT event_id FROM journal_events WHERE event_id IN ({placeholders})",
-                unique_ids,
-            ).fetchall()
+        rows = connection.execute(
+            f"SELECT event_id FROM journal_events WHERE event_id IN ({placeholders})",
+            unique_ids,
+        )
         return frozenset(str(row["event_id"]) for row in rows)
 
     def pending_manual_demo_event(self, account_ref: str) -> JournalEvent | None:

@@ -121,9 +121,7 @@ def build_level_plan(
     if set(source_ids).difference(level.level_id for level in snapshot.levels):
         raise ValueError("market plan references a level outside this snapshot")
     operator = MarketTriggerOperator(trigger_operator)
-    expiry = min(expires_at_utc, snapshot.as_of_utc + _PLAN_LIFETIME) if expires_at_utc else (
-        snapshot.as_of_utc + _PLAN_LIFETIME
-    )
+    expiry = expires_at_utc or snapshot.as_of_utc + _PLAN_LIFETIME
     return MarketPlan(
         _fingerprint(snapshot.market, snapshot.reference_epic, snapshot.price_basis, scenario,
                      side, zone_low, zone_high, invalidation, target, trigger, source_ids,
@@ -183,10 +181,31 @@ def _horizon(
         change = candles[-1].close - candles[0].open
         bias = (DirectionalBias.BULLISH if change > 0 else
                 DirectionalBias.BEARISH if change < 0 else DirectionalBias.NEUTRAL)
+    required = max(2, atr_result.required_points)
+    first_missing = recovery = None
+    if len(candles) < required:
+        # 'latest' is the bucket that stopped the backwards continuity scan. Do not
+        # report a gap before the series began or an older, already recovered break.
+        if minutes and min(minutes) < latest + interval:
+            missing = next(stamp for stamp in range(latest, latest + interval, 60)
+                           if stamp not in minutes)
+            first_missing = datetime.fromtimestamp(missing, tz=as_of_utc.tzinfo)
+        # Earliest close assuming subsequent M1 arrive, without assuming any backfill.
+        # A current bucket can contribute if all already-closed M1 are present.
+        current_minute = int(as_of_utc.timestamp()) // 60 * 60
+        partial_gap = next((stamp for stamp in range(close_boundary, current_minute, 60)
+                            if stamp not in minutes), None)
+        if partial_gap is None:
+            due = close_boundary + (required - len(candles)) * interval
+        else:
+            due = close_boundary + (required + 1) * interval
+            if minutes:
+                first_missing = datetime.fromtimestamp(partial_gap, tz=as_of_utc.tzinfo)
+        recovery = datetime.fromtimestamp(due, tz=as_of_utc.tzinfo)
     return MarketHorizon(
         frame, interval, candles, support, resistance, atr_result.value,
         excluded_incomplete, len(complete) - len(candles),
-        max(2, atr_result.required_points), bias,
+        required, bias, first_missing, recovery,
     )
 
 
@@ -234,6 +253,8 @@ def build_market_plans(
     for side in (SignalSide.BUY, SignalSide.SELL):
         fresh = _structure_plan(snapshot, m5, side)
         same = next((plan for plan in current if plan.plan_id == fresh.plan_id), None)
+        # A terminated hypothesis stays terminated for that structure. A later
+        # structure has its own anchor id and therefore a distinct lifecycle.
         in_progress = next((plan for plan in current if plan.side is side and plan.decision in {
             MarketPlanDecision.ACTIVE, MarketPlanDecision.REJECT_AT_PRICE,
         }), None)
@@ -324,7 +345,7 @@ def update_market_plan(plan: MarketPlan, snapshot: MarketSnapshot) -> MarketPlan
         or now < (plan.evaluated_at_utc or plan.created_at_utc)
     ):
         return plan
-    if now >= plan.expires_at_utc:
+    if now >= plan.entry_until_utc:
         return _revise(plan, snapshot, decision=_CANCELLED, reason="PLAN_EXPIRED",
                        review_when=("NEW_STRUCTURE",), economics=None)
     if snapshot.last_hold_end_utc is not None and plan.created_at_utc < snapshot.last_hold_end_utc:
@@ -456,7 +477,7 @@ def assess_contract(
     incompatible = ContractAssessmentStatus.INCOMPATIBLE
     if (
         plan.side is SignalSide.FLAT or plan.decision is _CANCELLED
-        or not plan.created_at_utc <= as_of_utc < plan.expires_at_utc
+        or not plan.created_at_utc <= as_of_utc < plan.entry_until_utc
     ):
         return ContractAssessment(plan.plan_id, terms, unavailable, None, ("PLAN_NOT_CURRENT",))
     if terms.source_market is not None and terms.source_market is not plan.market:
@@ -516,6 +537,18 @@ def _assess_cfd(
     additional_cost = commission * Decimal(2) * size + financing + slippage * Decimal(2) * units
     economy = _cfd_geometry(plan, quote, minimum_ratio=minimum_ratio,
                             additional_cost=additional_cost / units)
+    if terms.fee_minimum_notional is not None:
+        # A published commission also has to cover the projected closing transaction.
+        adverse = slippage if plan.side is SignalSide.BUY else -slippage
+        minimum_fill = min(
+            quote.bid, economy.entry + adverse, economy.stop_exit - adverse,
+            economy.target_exit - adverse,
+        )
+        if minimum_fill * units < terms.fee_minimum_notional:
+            return ContractAssessment(
+                plan.plan_id, terms, ContractAssessmentStatus.UNAVAILABLE,
+                plan.side, ("TRADING_COSTS_UNKNOWN",),
+            )
     economy = replace(economy, assumptions=(*economy.assumptions, "MINIMUM_CONTRACT_SIZE_ESTIMATE"))
     worthwhile = economy.reward_risk is not None and economy.reward_risk >= minimum_ratio
     status = ContractAssessmentStatus.COMPARABLE if worthwhile else (

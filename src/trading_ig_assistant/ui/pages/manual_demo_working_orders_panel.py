@@ -170,6 +170,11 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self._render_rows()
         self._sync_controls()
 
+    def set_opening_visible(self, visible: bool) -> None:
+        self.new_order.setVisible(visible)
+        self.arm_openings.setVisible(visible and not self._controller.workspace_managed)
+        self._sync_controls()
+
     def _set_scope(self, scope: str | None) -> None:
         if self._scope == scope:
             return
@@ -222,20 +227,21 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
             self.orders.setRowCount(len(rows))
             for index, row in enumerate(rows):
                 expiry = (
-                    row.good_till_date_utc.strftime("%Y-%m-%d %H:%M UTC")
+                    _local_time(row.good_till_date_utc)
                     if row.good_till_date_utc is not None else (
                         tr("manual_demo.pending.gtc")
                         if row.time_in_force == "GOOD_TILL_CANCELLED" else "—"
                     )
                 )
+                decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
                 values = (
                     f"{row.epic} · {row.currency}",
                     tr(f"manual_demo.{row.direction.lower()}"),
                     tr(f"manual_demo.pending.type.{row.order_type.lower()}"),
-                    _edit_number(row.size),
-                    _edit_number(row.entry_level),
-                    _edit_number(row.stop_distance) or "—",
-                    _edit_number(row.limit_distance) or "—", expiry,
+                    _edit_number(row.size).replace(".", decimal_point),
+                    _edit_number(row.entry_level).replace(".", decimal_point),
+                    _edit_number(row.stop_distance).replace(".", decimal_point) or "—",
+                    _edit_number(row.limit_distance).replace(".", decimal_point) or "—", expiry,
                 )
                 for column, value in enumerate(values):
                     item = QtWidgets.QTableWidgetItem(value)
@@ -244,6 +250,11 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
                         value if row.manageable
                         else value + "\n" + tr("manual_demo.pending.read_only")
                     )
+                    if column == self._columns.index("expiry") and row.good_till_date_utc:
+                        item.setToolTip(
+                            item.toolTip() + "\n"
+                            + row.good_till_date_utc.strftime("%Y-%m-%d %H:%M UTC")
+                        )
                     self.orders.setItem(index, column, item)
                 if row.order_id == selected_id:
                     self.orders.selectRow(index)
@@ -259,7 +270,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         self.reconcile.setVisible(bool(self._scope) and self._reconciliation_required)
         self.expiry.setEnabled(can_create and self.expiry_enabled.isChecked())
         self.prepare_order.setEnabled(
-            can_create
+            can_create and not self.new_order.isHidden()
             and bool(self.direction.currentData())
             and all(_positive_input(editor.text()) is not None for editor in (
                 self.size, self.entry_level, self.stop_distance
@@ -282,6 +293,7 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
     def _render_status(self) -> None:
         tr = self._text
         snapshot = self._snapshot
+        self.status.setToolTip("")
         if self._scope is None:
             status = tr("manual_demo.unavailable")
         elif self._statuses:
@@ -295,8 +307,9 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         else:
             assert snapshot.checked_at_utc is not None
             status = tr("manual_demo.pending.checked").format(
-                timestamp=snapshot.checked_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+                timestamp=_local_time(snapshot.checked_at_utc)
             )
+            self.status.setToolTip(snapshot.checked_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC"))
         self.status.setText(status)
 
     def _render_estimates(self) -> None:
@@ -360,6 +373,10 @@ class ManualDemoWorkingOrdersPanel(ManualDemoConfirmationPanel):
         order = self._selected()
         if order is not None and self.cancel_order.isEnabled():
             self._controller.prepare_pending_cancel(order.order_id)
+
+
+def _local_time(stamp: datetime) -> str:
+    return stamp.astimezone().strftime("%d/%m/%Y %H:%M UTC%z")
 
 
 def _edit_number(value: Decimal | None) -> str:

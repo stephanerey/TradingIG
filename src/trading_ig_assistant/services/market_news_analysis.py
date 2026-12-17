@@ -17,15 +17,20 @@ from trading_ig_assistant.adapters.openai_market_context import (
     ResponsesTransport,
     request_openai_responses_json,
 )
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
+from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias
 from trading_ig_assistant.domain.market_sentiment import SENTIMENT_HORIZONS, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import WatchItem
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.services.market_intelligence_service import (
-    canonicalize_source_url,
     normalize_headline,
 )
-from trading_ig_assistant.services.market_news_relevance import market_news_relevance_rank
+from trading_ig_assistant.services.market_news_relevance import (
+    market_news_relevance_rank,
+    monetary_policy_change,
+    trusted_market_source,
+)
 
 DEFAULT_MARKET_NEWS_MODEL = "gpt-6-luna"
 MARKET_NEWS_MAX_OUTPUT_TOKENS = 600
@@ -136,6 +141,7 @@ class MarketNewsAnalysisRequest:
     model: str
     max_output_tokens: int
     response_language: str
+    origin: AnalysisOrigin = AnalysisOrigin.MANUAL
 
     @property
     def estimated_input_tokens(self) -> int:
@@ -178,6 +184,7 @@ def prepare_market_news_analysis(
     response_language: str = "fr",
     model: str = DEFAULT_MARKET_NEWS_MODEL,
     max_output_tokens: int = MARKET_NEWS_MAX_OUTPUT_TOKENS,
+    origin: AnalysisOrigin = AnalysisOrigin.MANUAL,
 ) -> MarketNewsAnalysisRequest:
     """Prepare a preview of the exact evidence shared on explicit approval."""
 
@@ -192,6 +199,10 @@ def prepare_market_news_analysis(
             (rank, item)
             for item in items
             if (rank := _evidence_rank(market, item, as_of_utc, horizon_duration)) > 0
+            and trusted_market_source(item.title, item.source_url, item.verification)
+            and (origin is not AnalysisOrigin.AUTOMATIC
+                 or item.category is not ContextCategory.CENTRAL_BANK
+                 or monetary_policy_change(item))
         ),
         key=lambda pair: (pair[0], pair[1].published_at_utc, pair[1].item_id),
         reverse=True,
@@ -199,7 +210,6 @@ def prepare_market_news_analysis(
     selected: list[WatchItem] = []
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
-    seen_urls: set[str] = set()
     domains: Counter[str] = Counter()
     for _rank, item in ranked:
         if len(selected) == _MAX_ITEMS:
@@ -209,19 +219,16 @@ def prepare_market_news_analysis(
         assert hostname is not None
         title = " ".join(item.title.split())[:300]
         title_key = normalize_headline(title)
-        url_key = canonicalize_source_url(item.source_url)
         if (
             item.item_id in seen_ids
             or not title_key
             or title_key in seen_titles
-            or url_key in seen_urls
             or domains[hostname] >= _MAX_PER_SOURCE
         ):
             continue
         selected.append(replace(item, title=title, source=" ".join(item.source.split())[:90]))
         seen_ids.add(item.item_id)
         seen_titles.add(title_key)
-        seen_urls.add(url_key)
         domains[hostname] += 1
     if not selected:
         raise NoMarketNewsEvidence(
@@ -239,6 +246,7 @@ def prepare_market_news_analysis(
         model=model.strip(),
         max_output_tokens=max_output_tokens,
         response_language=response_language,
+        origin=origin,
     )
 
 
@@ -262,6 +270,7 @@ def run_market_news_analysis(
         response_language=request.response_language,
         model=request.model,
         max_output_tokens=request.max_output_tokens,
+        origin=request.origin,
     )
     if validated != request:
         raise ValueError("The prepared market news evidence is invalid.")

@@ -22,6 +22,7 @@ from trading_ig_assistant.app.projections.catalogue import (
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
 from trading_ig_assistant.app.projections.scanner_assisted_news import (
     DEMO_ASSISTED_NEWS_PROVENANCE,
+    demo_news_by_market,
     select_demo_pilot_news,
 )
 from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
@@ -92,6 +93,7 @@ from trading_ig_assistant.services.scanner_preview_service import (
 from trading_ig_assistant.services.scanner_runtime_batch_service import (
     ScannerRuntimeBatchService,
 )
+from trading_ig_assistant.services.technical_research_journal import TechnicalResearchRecorder
 from trading_ig_assistant.services.trading_workflow import TradingWorkflow
 
 NOW = datetime(2026, 11, 6, 10, 30, tzinfo=UTC)
@@ -222,6 +224,50 @@ def test_demo_france_reference_scans_its_own_session_candles() -> None:
     assert len(result.batch.items) == 1
     assert result.batch.items[0].product.epic == epic
     assert len(result.batch.items[0].results) == 3
+
+
+def test_exact_scan_journals_only_the_requested_contract(tmp_path) -> None:
+    registry = IGProductMarketBindingRegistry((_binding(BUY_EPIC), _binding(SELL_EPIC)))
+    scanner = ScannerRuntimeBatchService(registry, _session_service(registry))
+    buy = _product(BUY_EPIC, ProductDirection.BUY)
+    sell = _product(SELL_EPIC, ProductDirection.SELL)
+    store = SQLiteStore(tmp_path / "scanner.sqlite")
+    recorder = TechnicalResearchRecorder(store)
+
+    def scan(products, at, exact_epic=None):
+        result = scanner.scan(
+            products=products,
+            environment=IGEnvironment.DEMO,
+            account_id="DEMO-ACCOUNT",
+            resolution_seconds=60,
+            price_basis=ChartPriceBasis.MID,
+            macro_state=_macro(),
+            evaluated_at_utc=at,
+            profile_catalog=ScannerProfileCatalog(),
+            exact_epic=exact_epic,
+        )
+        recorder.record(result, environment=IGEnvironment.DEMO, account_id="DEMO-ACCOUNT")
+        return result
+
+    scan((buy, sell), NOW)
+    exact = scan((buy,), NOW + timedelta(seconds=1), BUY_EPIC)
+    assert exact.configured_product_epics == (BUY_EPIC,)
+    assert [item.product.epic for item in exact.batch.items] == [BUY_EPIC]
+    assert exact.batch.failures == ()
+
+    absent_at = NOW + timedelta(seconds=2)
+    scan((buy,), absent_at)
+    recovery_at = NOW + timedelta(seconds=3)
+    scan((buy, sell), recovery_at)
+    availability = [
+        (event.instrument_id, event.event_type, event.timestamp_utc)
+        for event in JournalEventRepository(store).list_events()
+        if event.event_type in ("technical_analysis_unavailable", "technical_analysis_recovered")
+    ]
+    assert availability == [
+        (SELL_EPIC, "technical_analysis_unavailable", absent_at),
+        (SELL_EPIC, "technical_analysis_recovered", recovery_at),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -650,3 +696,60 @@ def test_runtime_batch_rejects_conflicting_duplicate_product_identity() -> None:
         assert "conflicting duplicate product" in str(exc)
     else:
         raise AssertionError("conflicting duplicate product identity must fail closed")
+
+
+def test_qualified_neutral_watch_can_promote_an_exact_nonpilot_demo_contract():
+    market = CanonicalUnderlyingId.US_TECH_100
+    epic = "IX.D.NASDAQ.IFD.IP"
+    registry = IGProductMarketBindingRegistry((
+        IGProductMarketBinding(epic, market, epic, ("test:exact-cfd",)),
+    ))
+    candles = _session_service(registry, epic, step=Decimal(1))
+    service = ScannerRuntimeBatchService(registry, candles)
+    product = TradableProduct(
+        epic, "US Tech 100 CFD", ProductType.CASH_OR_DFB, currency="EUR",
+        asset_class=AssetClass.INDICES, status="TRADEABLE",
+    )
+    sources = tuple(
+        WatchSourceState(source, source, "official", 180, "available", NOW, NOW, observed_items=3)
+        for source in ("federal-reserve-monetary-rss", "census-economic-indicators-rss")
+    )
+    coverage = score_market_sentiment(market, (), as_of_utc=NOW, calendar_covered=True)
+    watch = MarketWatchSnapshot(True, False, False, (), sources, sentiments=(coverage,))
+    qualified = demo_news_by_market(watch, {}, now=NOW)
+    note = qualified[market]
+    evidence = scanner_watch_evidence(coverage, NOW)
+    assert evidence is not None
+    neutral = replace(
+        evidence, news_score=0, neutral_coverage=True,
+        news_provenance=(DEMO_ASSISTED_NEWS_PROVENANCE + note.proof,),
+    )
+    unknown = replace(_macro(), index_bias=DirectionalBias.UNKNOWN, event_risk=EventRisk.UNKNOWN)
+    params = dict(
+        products=(product,), account_id="DEMO-ACCOUNT", resolution_seconds=60,
+        price_basis=ChartPriceBasis.MID, macro_state=unknown, evaluated_at_utc=NOW,
+        profile_catalog=ScannerProfileCatalog(), product_spreads={epic: Decimal("0.1")},
+        fee_per_unit_per_side={epic: Decimal(0)}, watch_by_market={market: evidence},
+        demo_neutral_watch={market: neutral},
+    )
+    result = service.scan(environment=IGEnvironment.DEMO, **params)
+    assert result.batch.ranked_results[0].recommendation is ScannerRecommendation.CANDIDATE
+    live = service.scan(environment=IGEnvironment.LIVE, **params)
+    assert not any(row.recommendation is ScannerRecommendation.CANDIDATE
+                   for row in live.batch.ranked_results)
+    catalogue = build_catalogue_projection(
+        generation_id=0, query=None, products=(product,), generated_at_utc=NOW,
+    )
+    projection = merge_scanner_analysis(
+        build_scanner_projection(generation_id=0, catalogue=catalogue, generated_at_utc=NOW),
+        result=result, binding_registry=registry, generated_at_utc=NOW, catalogue=catalogue,
+    )
+    account = DataProvenance("ig-fixture", NOW, NOW, "demo", Availability.READY)
+    header = AccountHeaderVM(
+        0, "DEMO-ACCOUNT", "demo", "CFD", "AUTO", Amount(Decimal(1000), "EUR", account),
+        None, None, None, None, 0, "connected", "live", "ready", NOW,
+    )
+    (idea,) = project_trading_ideas(projection, header, (coverage,), NOW, news_by_market=qualified)
+    assert (idea.epic, idea.state, idea.news) == (epic, "candidate", 0)
+    (withdrawn,) = project_trading_ideas(projection, header, (coverage,), NOW)
+    assert withdrawn.state == "waiting"

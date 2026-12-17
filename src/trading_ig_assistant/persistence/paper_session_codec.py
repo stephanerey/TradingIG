@@ -377,6 +377,8 @@ def _encode_ticket(value: TicketDraft) -> dict[str, Any]:
         "entry_price": str(value.entry_price),
         "spread_cost": str(value.spread_cost),
         "fee_estimate": str(value.fee_estimate),
+        "point_value": str(value.point_value),
+        "financing_cost": str(value.financing_cost),
         "slippage_estimate": str(value.slippage_estimate),
         "estimated_loss": str(value.estimated_loss),
         "estimated_gain": _optional_decimal_text(value.estimated_gain),
@@ -393,6 +395,8 @@ def _decode_ticket(value: dict[str, Any]) -> TicketDraft:
         entry_price=_decimal_value(value.get("entry_price"), "ticket.entry_price"),
         spread_cost=_decimal_value(value.get("spread_cost"), "ticket.spread_cost"),
         fee_estimate=_decimal_value(value.get("fee_estimate"), "ticket.fee_estimate"),
+        point_value=_decimal_value(value.get("point_value", "1"), "ticket.point_value"),
+        financing_cost=_decimal_value(value.get("financing_cost", "0"), "ticket.financing_cost"),
         slippage_estimate=_decimal_value(
             value.get("slippage_estimate"),
             "ticket.slippage_estimate",

@@ -8,12 +8,14 @@ from typing import Protocol
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
     WatchItem,
     WatchSourceState,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.plan_alerts_page import local_stamp
 
 
 class MarketWatchController(Protocol):
@@ -27,9 +29,13 @@ class MarketWatchController(Protocol):
 
 
 class MarketWatchPanel(QtWidgets.QWidget):
-    def __init__(self, language: LanguageManager, controller: MarketWatchController) -> None:
+    def __init__(
+        self, language: LanguageManager, controller: MarketWatchController, *,
+        initial_snapshot: MarketWatchSnapshot | None = None,
+    ) -> None:
         super().__init__()
         self._background_only = False
+        self._market = ""
         self._language = language
         self._controller = controller
         self._snapshot: MarketWatchSnapshot | None = None
@@ -67,7 +73,12 @@ class MarketWatchPanel(QtWidgets.QWidget):
         self.event_filter.currentIndexChanged.connect(self._render_events)
         self.open_link_button = QtWidgets.QPushButton()
         self.open_link_button.clicked.connect(self._open_selected_link)
+        self.market_filter = QtWidgets.QComboBox()
+        self.market_filter.addItem("", "")
+        self.market_filter.currentIndexChanged.connect(self._render_events)
+        self.market_filter.hide()
         event_controls.addWidget(self.events_label, 1)
+        event_controls.addWidget(self.market_filter)
         event_controls.addWidget(self.event_filter)
         event_controls.addWidget(self.open_link_button)
         events_layout.addLayout(event_controls)
@@ -80,7 +91,7 @@ class MarketWatchPanel(QtWidgets.QWidget):
         self.events_empty.setProperty("role", "muted")
         events_layout.addWidget(self.events_empty)
 
-        sources_panel = QtWidgets.QWidget()
+        sources_panel = self.source_details = QtWidgets.QWidget()
         sources_layout = QtWidgets.QVBoxLayout(sources_panel)
         sources_layout.setContentsMargins(0, 0, 0, 0)
         self.sources_label = QtWidgets.QLabel()
@@ -97,15 +108,64 @@ class MarketWatchPanel(QtWidgets.QWidget):
 
         self.retranslate_ui()
         controller.snapshot_changed.connect(self.set_snapshot)
-        controller.publish_current()
+        if initial_snapshot is not None:
+            self.set_snapshot(initial_snapshot)
+        else:
+            controller.publish_current()
 
-    @QtCore.pyqtSlot(object)
     def set_background_only(self) -> None:
         self._background_only = True
         for widget in (
             self.run_button, self.refresh_button, self.auto_start_checkbox, self.discovery_checkbox,
+            self.event_filter, self.source_details,
         ):
             widget.hide()
+        self.market_filter.show()
+        self.events_table.setColumnCount(8)
+        # Keep operational timestamps and transmission delays available in tooltips.
+        self.events_table.setColumnHidden(4, True)
+        self.events_table.setColumnHidden(5, True)
+        header = self.events_table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        metrics = self.events_table.fontMetrics()
+        header.setMinimumSectionSize(metrics.horizontalAdvance("Attribution") + 24)
+        for column, example in (
+            (1, "Calendrier FOMC"), (2, "Valeurs concernées"),
+            (3, "Échéance · 00/00 00:00:00 UTC+00:00"),
+            (6, "Non confirmée"), (7, "Risque intrajournalier"),
+        ):
+            self.events_table.setColumnWidth(column, metrics.horizontalAdvance(example) + 32)
+        self.set_calendar(False)
+        self.retranslate_ui()
+
+    def set_calendar(self, enabled: bool) -> None:
+        self.event_filter.setCurrentIndex(
+            self.event_filter.findData("scheduled" if enabled else "news")
+        )
+
+    def set_selected_market(self, market: str) -> None:
+        if self._market == market:
+            return
+        self._market = market
+        self._set_market_filter()
+        self._render_events()
+
+    def _set_market_filter(self) -> None:
+        filtered = bool(self.market_filter.currentData())
+        text = self._language.text
+        with QtCore.QSignalBlocker(self.market_filter):
+            self.market_filter.clear()
+            self.market_filter.setAccessibleName(text("sentiment.market"))
+            self.market_filter.addItem(
+                "Toutes les valeurs" if self._language.locale == "fr_FR" else "All markets", ""
+            )
+            if self._market:
+                self.market_filter.addItem(
+                    text(f"watch.market.{self._market.lower()}"), self._market,
+                )
+                if filtered:
+                    self.market_filter.setCurrentIndex(1)
 
     def set_snapshot(self, snapshot: MarketWatchSnapshot) -> None:
         self._snapshot = snapshot
@@ -132,6 +192,18 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 "verification",
             )
         ])
+        if self._background_only:
+            fr = self._language.locale == "fr_FR"
+            self._set_market_filter()
+            self.events_table.horizontalHeaderItem(2).setText(
+                "Valeurs concernées" if fr else "Relevant markets"
+            )
+            self.events_table.horizontalHeaderItem(3).setText(
+                "Heure locale" if fr else "Local time"
+            )
+            self.events_table.setHorizontalHeaderItem(
+                7, QtWidgets.QTableWidgetItem("Risque intrajournalier" if fr else "Intraday risk"),
+            )
         self.sources_table.setHorizontalHeaderLabels([
             text(f"watch.column.{name}")
             for name in (
@@ -189,6 +261,12 @@ class MarketWatchPanel(QtWidgets.QWidget):
             items = tuple(sorted((item for item in items if _is_scheduled(item)), key=_sort_time))
         elif filter_kind == "news":
             items = tuple(item for item in items if not _is_scheduled(item))
+        if self._background_only:
+            market = self.market_filter.currentData()
+            if market:
+                items = tuple(
+                    item for item in items if any(m.value == market for m in item.markets)
+                )
         selected = self._selected_event()
         selected_id = selected.data(QtCore.Qt.UserRole + 1) if selected else None
         self.events_table.clearSelection()
@@ -204,6 +282,7 @@ class MarketWatchPanel(QtWidgets.QWidget):
     def _render_event(self, row: int, item: WatchItem) -> None:
         text = self._language.text
         original_time = text("watch.time.unknown")
+        exact = None
         if item.scheduled_date is not None:
             original_time = text("watch.time.scheduled_date").format(
                 day=item.scheduled_date.isoformat()
@@ -219,7 +298,10 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 ("updated", item.updated_at_utc),
             ):
                 if stamp is not None:
-                    original_time = text(f"watch.time.{kind}").format(time=_time(stamp))
+                    exact = stamp
+                    original_time = text(f"watch.time.{kind}").format(
+                        time=local_stamp(stamp) if self._background_only else _time(stamp)
+                    )
                     break
         delay = None
         received = item.evidence_received_at_utc or item.observed_at_utc
@@ -235,6 +317,19 @@ class MarketWatchPanel(QtWidgets.QWidget):
             item.title, item.source, market_summary, original_time, _time(received),
             self._duration(delay), text(f"watch.verification.{item.verification}"),
         )
+        if self._background_only:
+            market = self.market_filter.currentData()
+            # Risk belongs to the underlying and its next event, never infer it from a headline.
+            risks = [
+                (text(f"watch.market.{s.market.value.lower()}"),
+                 text(f"sentiment.level.{s.event_risk.value}"))
+                for s in self._snapshot.sentiments
+                if s.horizon == SentimentHorizon.INTRADAY and s.next_event is not None
+                and s.next_event.item_id == item.item_id
+                and (not market or market == s.market.value)
+            ]
+            risk = " · ".join(f"{name} · {level}" for name, level in risks)
+            values = (*values, risk or "—")
         for col, value in enumerate(values):
             cell = QtWidgets.QTableWidgetItem(value)
             cell.setToolTip(value)
@@ -253,6 +348,22 @@ class MarketWatchPanel(QtWidgets.QWidget):
                 cell.setToolTip(text("watch.time.scheduled_date_tooltip"))
             elif col == 3 and item.published_date is not None:
                 cell.setToolTip(text("watch.time.published_date_tooltip"))
+            elif col == 3 and self._background_only:
+                tooltip = original_time
+                if exact:
+                    tooltip += "\n" + _precise_time(exact)
+                tooltip += "\n" + text("watch.time.evidence_receipt").format(
+                    time=_precise_time(received)
+                )
+                if delay is not None:
+                    tooltip += "\n" + text("watch.column.lag") + " · " + self._duration(delay)
+                cell.setToolTip(tooltip)
+            elif col == 7 and value == "—":
+                cell.setToolTip(
+                    "Pas de risque attribué à cette publication dans la note intrajournalière."
+                    if self._language.locale == "fr_FR" else
+                    "No intraday assessment ties a risk to this publication."
+                )
             elif col == 4:
                 tooltip = text("watch.time.evidence_receipt").format(time=_precise_time(received))
                 if received != item.observed_at_utc:

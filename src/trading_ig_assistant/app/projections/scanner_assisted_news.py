@@ -1,13 +1,13 @@
-"""Qualify current news evidence for the France 40 DEMO pilot."""
+"""Qualify current, explicitly scoped news evidence for DEMO."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from urllib.parse import urlsplit
 
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.scanner_context import (
@@ -41,7 +41,23 @@ DEMO_ASSISTED_NEWS_PROVENANCE = "demo:automatic_news:"
 
 _MARKET = CanonicalUnderlyingId.FRANCE_40
 _HORIZON = SentimentHorizon.INTRADAY
-_NEUTRAL_SOURCES = frozenset({"insee-conjoncture-rss", "eurostat-euro-indicators-atom"})
+_NEUTRAL_SOURCES = {
+    CanonicalUnderlyingId.FRANCE_40: frozenset({
+        "insee-conjoncture-rss", "eurostat-euro-indicators-atom",
+    }),
+    CanonicalUnderlyingId.GERMANY_40: frozenset({
+        "ecb-press-rss", "eurostat-euro-indicators-atom",
+    }),
+    CanonicalUnderlyingId.US_TECH_100: frozenset({
+        "federal-reserve-monetary-rss", "census-economic-indicators-rss",
+    }),
+    CanonicalUnderlyingId.SPOT_GOLD: frozenset({
+        "federal-reserve-monetary-rss", "eurostat-euro-indicators-atom",
+    }),
+    CanonicalUnderlyingId.US_CRUDE: frozenset({
+        "federal-reserve-monetary-rss", "eia-today-in-energy",
+    }),
+}
 _OFFICIAL_PUBLISHERS = {
     "www.insee.fr": "insee.fr",
     "www.ecb.europa.eu": "ecb.europa.eu",
@@ -70,7 +86,8 @@ def demo_news_scope(header: AccountHeaderVM) -> str:
         (header.ig_environment or "").lower() != IGEnvironment.DEMO
         or header.product_account_type != "CFD"
         or header.ig_rest_status != "connected"
-        or balance is None or balance.currency != PILOT_CURRENCY
+        or balance is None or len(balance.currency) != 3 or not balance.currency.isalpha()
+        or not balance.currency.isupper()
     ):
         return ""
     return automatic_news_scope(IGEnvironment.DEMO, header.account_id, header.generation_id)
@@ -87,8 +104,36 @@ def select_demo_pilot_news(
     assisted = qualify_demo_assisted_news(assessment, sentiments, now=now)
     if assisted is not None:
         return assisted
-    if (
-        assessment is not None and assessment.market is _MARKET and assessment.horizon is _HORIZON
+    if _has_unresolved_ai_direction(assessment, _MARKET, now):
+        return None
+    return qualify_demo_neutral_news(snapshot, now=now)
+
+
+def demo_news_by_market(
+    snapshot: MarketWatchSnapshot,
+    assessments: Mapping[CanonicalUnderlyingId, MarketNewsAssessment],
+    *, now: datetime,
+) -> dict[CanonicalUnderlyingId, DemoAssistedNews]:
+    """Reuse the pilot policy and qualify neutral coverage for the other cash CFDs."""
+    result = {}
+    for market in _NEUTRAL_SOURCES:
+        note = assessments.get(market)
+        if market is _MARKET:
+            evidence = select_demo_pilot_news(note, snapshot.sentiments, snapshot, now=now)
+        elif _has_unresolved_ai_direction(note, market, now):
+            evidence = None
+        else:
+            evidence = qualify_demo_neutral_news(snapshot, now=now, market=market)
+        if evidence is not None:
+            result[market] = evidence
+    return result
+
+
+def _has_unresolved_ai_direction(
+    assessment: MarketNewsAssessment | None, market: CanonicalUnderlyingId, now: datetime,
+) -> bool:
+    return (
+        assessment is not None and assessment.market is market and assessment.horizon is _HORIZON
         and (
             assessment.contradictory or assessment.score not in (0, None)
             or assessment.bias in {DirectionalBias.BULLISH, DirectionalBias.BEARISH}
@@ -99,13 +144,46 @@ def select_demo_pilot_news(
                           assessment.expires_at_utc)
         )
         and assessment.as_of_utc <= assessment.evaluated_at_utc <= now < assessment.expires_at_utc
+    )
+
+
+def global_demo_neutral_sources(
+    snapshot: MarketWatchSnapshot,
+    assessments: Mapping[CanonicalUnderlyingId, MarketNewsAssessment],
+    *, now: datetime,
+) -> tuple[str, ...]:
+    """An unmapped contract may not borrow any individual market's neutrality."""
+    if not snapshot.running or snapshot.error or now.utcoffset() != UTC.utcoffset(now):
+        return ()
+    required = frozenset().union(*_NEUTRAL_SOURCES.values())
+    sources = tuple(state for state in snapshot.sources if state.source_id in required)
+    if (
+        len(sources) != len(required)
+        or {state.source_id for state in sources} != required
+        or not all(_covers_market(state, now) for state in sources)
     ):
-        return None
-    return qualify_demo_neutral_news(snapshot, now=now)
+        return ()
+    for market in _NEUTRAL_SOURCES:
+        current, _ = current_scanner_assessment(
+            _market_intraday(snapshot.sentiments, market), market, now,
+        )
+        if (
+            current is None or current.contradictory or current.score is not None
+            or current.bias is not DirectionalBias.UNKNOWN
+            or _has_unresolved_ai_direction(assessments.get(market), market, now)
+            or any(
+                proof.contribution is not None or market_news_relevance_rank(market, proof.item) > 0
+                for proof in current.evidence
+            )
+            or any(_pending_market_news(market, item, now) for item in snapshot.events)
+        ):
+            return ()
+    return tuple(sorted(required))
 
 
 def qualify_demo_neutral_news(
     snapshot: MarketWatchSnapshot | None, *, now: datetime,
+    market: CanonicalUnderlyingId = _MARKET,
 ) -> DemoAssistedNews | None:
     """Qualify a zero bias only when the watched feeds and calendar attest coverage."""
     if (
@@ -114,35 +192,44 @@ def qualify_demo_neutral_news(
     ):
         return None
 
-    assessment = _france_40_intraday(snapshot.sentiments)
+    assessment = _market_intraday(snapshot.sentiments, market)
     if (
         assessment is None or assessment.contradictory or assessment.score is not None
-        or assessment.bias is not DirectionalBias.UNKNOWN or assessment.evidence
+        or assessment.bias is not DirectionalBias.UNKNOWN
+        or any(
+            proof.contribution is not None or market_news_relevance_rank(market, proof.item) > 0
+            for proof in assessment.evidence
+        )
     ):
         return None
     calendar = scanner_watch_evidence(assessment, now)
     if calendar is None or calendar.event_risk not in {EventRisk.LOW, EventRisk.MEDIUM}:
         return None
 
-    sources = tuple(state for state in snapshot.sources if state.source_id in _NEUTRAL_SOURCES)
+    required = _NEUTRAL_SOURCES.get(market)
+    if required is None:
+        return None
+    sources = tuple(state for state in snapshot.sources if state.source_id in required)
     if (
-        len(sources) != len(_NEUTRAL_SOURCES)
-        or {state.source_id for state in sources} != _NEUTRAL_SOURCES
-        or not all(_covers_france_40(state, now) for state in sources)
+        len(sources) != len(required)
+        or {state.source_id for state in sources} != required
+        or not all(_covers_market(state, now) for state in sources)
     ):
         return None
-    if any(_pending_market_news(item, now) for item in snapshot.events):
+    if any(_pending_market_news(market, item, now) for item in snapshot.events):
         return None
 
     source_ids = tuple(sorted(state.source_id for state in sources))
     event = assessment.next_event
     proof_identity = (
-        "france40-covered-neutral-v2", assessment.policy_version, source_ids,
+        "demo-covered-neutral-v3", market.value, assessment.policy_version, source_ids,
         assessment.event_risk, assessment.timing,
         (event.item_id, event.scheduled_at_utc, event.scheduled_date) if event else None,
     )
     return DemoAssistedNews(
-        replace(assessment, score=0, bias=DirectionalBias.NEUTRAL, confidence="medium"),
+        replace(
+            assessment, score=0, bias=DirectionalBias.NEUTRAL, confidence="medium", evidence=(),
+        ),
         sha256(repr(proof_identity).encode()).hexdigest(),
         model=None,
         neutral_sources=source_ids,
@@ -156,7 +243,7 @@ def qualify_demo_assisted_news(
     now: datetime,
 ) -> DemoAssistedNews | None:
     """Keep the original calendar and admit only current, corroborated news."""
-    deterministic = _france_40_intraday(sentiments)
+    deterministic = _market_intraday(sentiments, _MARKET)
     if (
         assessment is None or deterministic is None
         or now.utcoffset() != UTC.utcoffset(now)
@@ -230,17 +317,18 @@ def qualify_demo_assisted_news(
     )
 
 
-def _france_40_intraday(sentiments: tuple[MarketSentiment, ...]) -> MarketSentiment | None:
+def _market_intraday(
+    sentiments: tuple[MarketSentiment, ...], market: CanonicalUnderlyingId,
+) -> MarketSentiment | None:
     return next(
         (sentiment for sentiment in sentiments
-         if sentiment.market is _MARKET and sentiment.horizon is _HORIZON),
+         if sentiment.market is market and sentiment.horizon is _HORIZON),
         None,
     )
 
 
-def _covers_france_40(state: WatchSourceState, now: datetime) -> bool:
-    # These are dedicated feeds selected above. A successful nonempty read attests
-    # coverage even on a day without a recent item useful to the French index.
+def _covers_market(state: WatchSourceState, now: datetime) -> bool:
+    # A fresh nonempty read covers a feed even when no new item applies to the market.
     success = state.last_success_at_utc
     return (
         state.kind == "official" and state.status == "available"
@@ -251,8 +339,8 @@ def _covers_france_40(state: WatchSourceState, now: datetime) -> bool:
     )
 
 
-def _pending_market_news(item: WatchItem, now: datetime) -> bool:
-    if market_news_relevance_rank(_MARKET, item) <= 0:
+def _pending_market_news(market: CanonicalUnderlyingId, item: WatchItem, now: datetime) -> bool:
+    if market_news_relevance_rank(market, item) <= 0:
         return False
     cutoff = now - SENTIMENT_HORIZONS[_HORIZON]
     if item.published_date is not None:

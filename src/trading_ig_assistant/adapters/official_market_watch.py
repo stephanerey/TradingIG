@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -29,10 +29,16 @@ from trading_ig_assistant.adapters.official_rss_news import (
 )
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.market_watch import (
+    EIA_CALENDAR_REFERENCE,
+    EIA_CALENDAR_SOURCE,
+    EIA_EXCEPTION_TAG,
+    EIA_REPORT_TITLE,
+    EIA_STANDARD_TAG,
     EUROSTAT_CALENDAR_REFERENCE,
     EUROSTAT_STANDARD_RELEASE_TIME,
     EUROSTAT_STANDARD_RELEASES,
     EUROSTAT_STANDARD_TIME_TAG,
+    FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED,
     WatchConsensus,
     WatchItem,
     WatchResult,
@@ -324,6 +330,10 @@ def official_market_watch_sources(*, fetcher: RssFetcher | None = None) -> tuple
         WatchSource(
             "philadelphia-fed-spf", "Philadelphia Fed — Survey of Professional Forecasters",
             "official", _CALENDAR_INTERVAL, lambda now: _poll_spf(fetch, now),
+        ),
+        WatchSource(
+            EIA_CALENDAR_SOURCE, f"EIA — {EIA_REPORT_TITLE}", "calendar",
+            _CALENDAR_INTERVAL, lambda now: _poll_eia_schedule(fetch, now),
         ),
         WatchSource(
             "fed-fomc-calendar",
@@ -850,6 +860,84 @@ def _feed_result(
     )
 
 
+_EIA_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_EIA_COLUMNS = [
+    "Data for the week ending", "Alternate release date", "Release day", "Release time", "Holiday",
+]
+_EIA_RULE = re.compile(
+    r"The standard release time and day of the week will be at "
+    r"(\d{1,2}:\d\d [ap]\.m\.) eastern time on ([A-Za-z]+) "
+    r"with the following exceptions\. All times are eastern\.", re.I,
+)
+
+
+def _eia_day(value: str) -> date:
+    match = re.fullmatch(r"([A-Za-z]+) (\d{1,2}), (20\d\d)", value)
+    if not match:
+        raise ValueError("Invalid EIA date")
+    month, day, year = match.groups()
+    return date(int(year), _MONTHS.index(month.lower()) + 1, int(day))
+
+
+def _eia_time(value: str) -> time:
+    match = re.fullmatch(r"(1[0-2]|0?[1-9]):([0-5]\d) ([ap])\.m\.", value.lower())
+    if not match:
+        raise ValueError("Invalid EIA Eastern time")
+    hour, minute, half_day = match.groups()
+    return time(int(hour) % 12 + (12 if half_day == "p" else 0), int(minute))
+
+
+def _poll_eia_schedule(fetch: RssFetcher, now: datetime) -> WatchResult:
+    """Expand only the published weekly recurrence, bounded by explicit exceptions."""
+    document = _fetch(fetch, EIA_CALENDAR_REFERENCE, {"text/html"})
+    page = _parse_public_page(document)
+    rules = [m for text in page.segments if (m := _EIA_RULE.fullmatch(text))]
+    tables = [table for table in page.tables if table and table[0] == _EIA_COLUMNS]
+    if (
+        document.final_url != EIA_CALENDAR_REFERENCE
+        or f"{EIA_REPORT_TITLE} Schedule" not in page.segments
+        or len(rules) != 1 or len(tables) != 1 or len(tables[0]) < 3
+        or rules[0][2] != "Wednesday"
+    ):
+        raise ValueError("Unrecognized EIA weekly schedule")
+    standard = _eia_time(rules[0][1])
+    alternate: dict[date, datetime] = {}
+    for row in tables[0][1:]:
+        if len(row) != 5 or not row[4]:
+            raise ValueError("Incomplete EIA holiday row")
+        ending, released = _eia_day(row[0]), _eia_day(row[1])
+        regular = ending + timedelta(days=5)  # Friday data, following Wednesday release.
+        if (
+            ending.weekday() != 4 or _EIA_WEEKDAYS[released.weekday()] != row[2]
+            or not -2 <= (released - regular).days <= 4
+            or alternate and regular <= next(reversed(alternate))
+        ):
+            raise ValueError("Ambiguous EIA holiday row")
+        alternate[regular] = _eastern_datetime(datetime.combine(released, _eia_time(row[3])))
+
+    first, last = next(iter(alternate)), next(reversed(alternate))
+    today = now.astimezone(ZoneInfo(_EASTERN)).date()
+    # Cover every supported horizon (up to 7 days) and the poll freshness margin.
+    # An obsolete or clipped table can never attest a clear calendar.
+    if not first <= today <= last - timedelta(days=10):
+        raise ValueError("Uncovered EIA publication window")
+    regular = today - timedelta(days=(today.weekday() - 2) % 7)
+    events = []
+    while regular <= min(last, today + timedelta(days=32)):
+        scheduled = alternate.get(regular) or _eastern_datetime(datetime.combine(regular, standard))
+        if _inside_calendar_window(scheduled, now):
+            events.append(WatchItem(
+                _stable_id(EIA_CALENDAR_SOURCE, regular.isoformat()), EIA_REPORT_TITLE, "EIA",
+                EIA_CALENDAR_REFERENCE, ContextCategory.ENERGY, now, scheduled_at_utc=scheduled,
+                tags=(EIA_EXCEPTION_TAG if regular in alternate else EIA_STANDARD_TAG,),
+                markets=(CanonicalUnderlyingId.US_CRUDE,),
+            ))
+        regular += timedelta(weeks=1)
+    if not events:
+        raise ValueError("Missing EIA release")
+    return WatchResult(_ordered_schedule(events, now))
+
+
 def _ics_source(config: _Calendar, fetch: RssFetcher) -> WatchSource:
     def poll(now: datetime) -> WatchResult:
         document = _fetch(
@@ -959,19 +1047,22 @@ def _ics_time(value: str, tzid: str | None) -> datetime | None:
 
 
 def _poll_fomc(fetch: RssFetcher, now: datetime) -> WatchResult:
-    cursor = (now - timedelta(days=1)).date().replace(day=1)
-    end = (now + timedelta(days=30)).date()
+    eastern_now = now.astimezone(ZoneInfo(_EASTERN))
+    current_month = eastern_now.date().replace(day=1)
+    cursor = (eastern_now - timedelta(days=1)).date().replace(day=1)
+    end = (now + timedelta(days=30)).astimezone(eastern_now.tzinfo).date()
     rows: dict[str, WatchItem] = {}
-    missing_month = False
+    covered_until = None
     while cursor <= end:
         month = _MONTHS[cursor.month - 1]
         url = f"{_FED_CALENDAR}/{cursor.year}-{month}.htm"
         try:
             document = _fetch(fetch, url, {"text/html"})
         except HTTPError as exc:
-            if exc.code != 404 or cursor <= now.date().replace(day=1):
+            if exc.code != 404 or cursor <= current_month:
                 raise
-            missing_month = True
+            if covered_until is None:
+                covered_until = _eastern_datetime(datetime.combine(cursor, time.min))
         else:
             parser = _FedCalendarParser()
             parser.feed(document.body.decode("utf-8-sig"))
@@ -998,10 +1089,14 @@ def _poll_fomc(fetch: RssFetcher, now: datetime) -> WatchResult:
                     tags=("us", "calendar", "fomc"),
                 )
         cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+    items = _ordered_schedule(rows.values(), now)
+    if covered_until is None:
+        return WatchResult(items)
     return WatchResult(
-        items=_ordered_schedule(rows.values(), now),
-        status="partial" if missing_month else "available",
-        detail="calendar_future_month_unpublished" if missing_month else None,
+        items=items,
+        status="partial",
+        detail=FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED,
+        calendar_covered_until_utc=covered_until,
     )
 
 

@@ -1,0 +1,93 @@
+testunit
+........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 29%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 42%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 54%]
+........................................................................ [ 58%]
+........................................................................ [ 63%]
+........................................................................ [ 67%]
+........................................................................ [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 80%]
+........................................................................ [ 84%]
+........................................................................ [ 88%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+.....................................................                    [100%]
+1709 passed, 1 deselected in 53.53s
+
+qt
+Qt Windows
+manual_demo_panel
+..............................                                           [100%]
+30 passed in 3.20s
+gui_v2_paper_ticket_preparation
+...........                                                              [100%]
+11 passed in 4.98s
+gui_v2_market_plans
+.                                                                        [100%]
+1 passed in 1.05s
+gui_v2_optimization
+...                                                                      [100%]
+3 passed in 0.73s
+simulation_monitoring_panel
+....                                                                     [100%]
+4 passed in 1.28s
+gui_v2_foundation
+.                                                                        [100%]
+1 passed, 11 deselected in 1.01s
+
+testintegr
+..............................                                           [100%]
+30 passed in 19.65s
+
+verify
+Lot 1 · 11 suites unitaires et 1 intégrées
+Lot 2 · 12 suites unitaires et 2 intégrées
+........................................................................ [ 19%]
+........................................................................ [ 39%]
+........................................................................ [ 59%]
+........................................................................ [ 79%]
+........................................................................ [ 98%]
+....                                                                     [100%]
+364 passed in 26.65s
+Tentatives réseau Python interceptées · 0
+Preuves locales · .\docs\codex\tasks\2026-12-17_plans-v2
+
+Collecte complète · 1789 tests collected in 0.96s
+Ruff · src, tests et trois scripts ajoutés · All checks passed!
+Git diff --check · 0
+OK: SR Method 4.1 pack is coherent
+Ruff sur toute la racine · 484 diagnostics dans 23 fichiers. Fichiers également présents dans le diff ou ajoutés localement · 0
+   2  scripts/codex/audit_codex_pack.py
+   5  scripts/codex/audit_sr_project.py
+  17  scripts/codex/audit_sr_task_contracts.py
+  22  scripts/codex/aurora_token_run.py
+  19  scripts/codex/build_pass_runtime_goal.py
+  18  scripts/codex/context_budget_report.py
+   1  scripts/codex/find_next_session_prompt.py
+   8  scripts/codex/generate_python_repo_map.py
+  16  scripts/codex/generate_repo_map.py
+   2  scripts/codex/python_token_run.py
+  13  scripts/codex/render_sr_state.py
+   3  scripts/codex/safe_diff_summary.py
+   4  scripts/codex/sr_completion_rules.py
+  53  scripts/codex/sr_install_transaction.py
+   8  scripts/codex/sr_post_install_check.py
+  24  scripts/codex/sr_route_check.py
+  62  scripts/codex/validate_loop_contract.py
+  20  scripts/codex/validate_lot_contract.py
+  21  scripts/codex/validate_pass_contract.py
+  13  scripts/codex/validate_release_docs.py
+  33  scripts/codex/validate_skills.py
+ 118  scripts/codex/validate_sr_contract.py
+   2  scripts/codex/verify_codex_pack.py

@@ -1,0 +1,21 @@
+{
+  "epic": "IX.D.NASDAQ.IEN.IP",
+  "start_utc": "2026-12-17T15:27:12Z",
+  "end_exclusive_utc": "2026-12-17T19:45:00Z",
+  "scope": "Score seulement. Fiche CFD et change fictifs. Aucun envoi.",
+  "journal": {
+    "no_trade": 262
+  },
+  "simulation": {
+    "watch": 160,
+    "candidate": 102
+  },
+  "simulated_scores": {
+    "66.18": 1,
+    "75.00": 12,
+    "83.82": 16,
+    "72.06": 159,
+    "80.88": 74
+  },
+  "distinct_candidate_minutes": 57
+}

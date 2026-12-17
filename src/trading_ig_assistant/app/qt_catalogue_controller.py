@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PyQt5 import QtCore
 
+from trading_ig_assistant.adapters.ig_manual_demo import cash_cfd_terms_from_market_details
 from trading_ig_assistant.adapters.ig_rest import IGAPIError, IGHTTPError, IGMarketResponseError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.barrier_demo import build_demo_barrier_observation
@@ -20,6 +21,7 @@ from trading_ig_assistant.app.projections.catalogue import (
     merge_catalogue_product_details,
     merge_catalogue_snapshots,
 )
+from trading_ig_assistant.app.projections.cfd_fx_quote import fx_pair
 from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
@@ -30,6 +32,7 @@ from trading_ig_assistant.domain.market_navigation import (
     resolve_ig_display_reference,
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryService,
     read_discovery_report,
@@ -49,6 +52,14 @@ _FOLLOWED_SEARCH_TERMS = {
 _MARKET_REQUEST_CODES = frozenset({
     "error.public-api.epic-not-found", "invalid.input", "invalid.url",
 })
+
+
+def _account_currency(connection: ActiveIGConnection) -> str | None:
+    accounts = [
+        account for account in getattr(connection, "accounts", ())
+        if account.account_id == connection.current_account_id and account.account_type == "CFD"
+    ]
+    return accounts[0].currency if len(accounts) == 1 else None
 
 
 class _CatalogueSearchWorker(QtCore.QObject):
@@ -98,14 +109,20 @@ class _CatalogueDetailsWorker(QtCore.QObject):
         super().__init__()
         self._runtime = runtime
         self._row = row
+        self._connection = runtime.active_ig_connection
+        self._generation = runtime.generation_id
+        self._account = self._connection.current_account_id if self._connection else None
 
     @QtCore.pyqtSlot()
     def run(self) -> None:
         try:
-            connection = self._runtime.active_ig_connection
-            if connection is None:
-                raise RuntimeError("catalogue.not_connected")
-            generation_id = self._runtime.generation_id
+            connection = self._connection
+            if (
+                connection is None or self._runtime.active_ig_connection is not connection
+                or connection.current_account_id != self._account
+                or self._runtime.generation_id != self._generation
+            ):
+                raise RuntimeError("catalogue.context_changed")
             service = ProductDiscoveryService(connection.adapter)
             details = connection.adapter.get_market_details(self._row.epic)
             received_at = datetime.now(UTC)
@@ -119,7 +136,6 @@ class _CatalogueDetailsWorker(QtCore.QObject):
                 ),
                 details,
             )
-            current = self._runtime.read_catalogue()
             barrier = (
                 build_demo_barrier_observation(
                     details, expected_epic=self._row.epic, direction=product.direction,
@@ -130,17 +146,21 @@ class _CatalogueDetailsWorker(QtCore.QObject):
                 if connection.current_account_id
                 else None
             )
-            snapshot = merge_catalogue_product_details(
-                current, product=product, demo_barrier=barrier,
-                exact_product_identity=_has_exact_product_identity(details),
-                market_status=_reported_status(details),
-                status_received_at_utc=received_at,
-            )
-            if snapshot is None:
-                raise RuntimeError("catalogue.product_changed")
-            if generation_id != self._runtime.generation_id or not self._runtime.publish_catalogue(
-                snapshot
-            ):
+            def merge(current: CatalogueVM) -> CatalogueVM | None:
+                if (
+                    self._runtime.active_ig_connection is not connection
+                    or connection.current_account_id != self._account
+                ):
+                    return None
+                return merge_catalogue_product_details(
+                    current, product=product, demo_barrier=barrier,
+                    exact_product_identity=_has_exact_product_identity(details),
+                    account_currency=_account_currency(connection),
+                    market_status=_reported_status(details),
+                    status_received_at_utc=received_at,
+                )
+
+            if not self._runtime.update_catalogue(self._generation, merge):
                 raise RuntimeError("catalogue.context_changed")
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -151,12 +171,20 @@ class _CatalogueDetailsWorker(QtCore.QObject):
 class _FollowedDetailsJob(QtCore.QThread):
     def __init__(
         self, owner: CatalogueSearchController, connection: ActiveIGConnection,
-        generation: int, epics: tuple[str, ...],
+        generation: int, epics: tuple[str, ...], *, selection: bool = False,
     ) -> None:
         super().__init__(owner)
         self._runtime = owner._runtime
         self.connection = connection
+        self.account_id = connection.current_account_id
+        self.session = getattr(connection.adapter, "session", None)
         self.generation = generation
+        self.selection = selection
+        self.fx_only = False
+        self.fx_search: tuple[str, str] | None = None
+        self.followed = frozenset(owner._followed_epics)
+        self.individual_reads: set[str] = set()
+        self.retryable: set[str] = set()
         self.epics = epics
         self.details: dict[str, MarketDetails] = {}
         self.summaries: dict[str, MarketSummary] = {}
@@ -167,7 +195,10 @@ class _FollowedDetailsJob(QtCore.QThread):
         if not self._may_continue():
             return
         try:
-            self._read_products()
+            if self.fx_search:
+                self._discover_pair(self.fx_search)
+            if self.epics and self._may_continue():
+                self._read_products()
         finally:
             self.received_at = datetime.now(UTC)
             LOGGER.info(
@@ -181,14 +212,37 @@ class _FollowedDetailsJob(QtCore.QThread):
             and not self.blocked
             and self._runtime.generation_id == self.generation
             and self._runtime.active_ig_connection is self.connection
+            and self.connection.current_account_id == self.account_id
+            and getattr(self.connection.adapter, "session", None) is self.session
         )
+
+    def _discover_pair(self, pair: tuple[str, str]) -> None:
+        # Discovery never supplies a price or a valuation. Before subscribing,
+        # verify one exact cash pair via its independent market details.
+        for base, counter in (pair, pair[::-1]):
+            if not self._may_continue():
+                return
+            try:
+                results = self.connection.adapter.search_markets(f"{base}/{counter}")
+            except (IGAPIError, OSError, ValueError) as exc:
+                self._record_failure(exc, "fx_search")
+                return
+            for row in results:
+                if (
+                    fx_pair(row.epic) in (pair, pair[::-1])
+                    and row.instrument_type == "CURRENCIES" and row.expiry in ("-", "DFB", None)
+                    and row.market_status in ("TRADEABLE", None)
+                ):
+                    self.epics = (row.epic,)
+                    return
 
     def _read_products(self) -> None:
         adapter = self.connection.adapter
         expected = set(self.epics)
         batch_internal_error = False
         try:
-            for details in adapter.get_markets_details(self.epics):
+            batch = () if self.selection else adapter.get_markets_details(self.epics)
+            for details in batch:
                 if details.epic in expected and _is_exact_market_details(details, details.epic):
                     self.details[details.epic] = details
         except (IGAPIError, OSError, ValueError) as exc:
@@ -200,21 +254,45 @@ class _FollowedDetailsJob(QtCore.QThread):
             # Prioritize the Scanner references when the batch cannot supply any contracts.
             references = tuple(epic for epic in initial_ig_reference_epics() if epic in missing)
             missing = (*references, *(epic for epic in missing if epic not in references))
-        allow_individual_500 = batch_internal_error
-        for epic in missing[:_FOLLOWED_INDIVIDUAL_LIMIT]:
+        allow_individual_500 = batch_internal_error or self.fx_only
+        # /markets v2 can carry the exact identity without the units, dealing
+        # rules or point value needed for execution. Try /markets/{epic} v3 once
+        # within the same bounded budget, prioritising genuinely missing EPICs.
+        currency = _account_currency(self.connection)
+        incomplete = tuple(
+            epic for epic, details in self.details.items()
+            if currency and epic in self.followed and _needs_cfd_detail(details, currency)
+        )
+        for epic in (*missing, *incomplete)[:_FOLLOWED_INDIVIDUAL_LIMIT]:
             if not self._may_continue():
                 return
+            self.individual_reads.add(epic)
             try:
                 details = adapter.get_market_details(epic)
             except (IGAPIError, OSError, ValueError) as exc:
                 isolated_500 = allow_individual_500 and _is_http_500(exc)
-                self._record_failure(exc, "details", recoverable=isolated_500)
+                transient = (self.selection or epic in incomplete) and (
+                    isinstance(exc, OSError)
+                    or isinstance(exc, IGHTTPError) and exc.status_code in {404, 500, 502, 503, 504}
+                )
+                if transient:
+                    self.retryable.add(epic)
+                self._record_failure(exc, "details", recoverable=isolated_500 or transient)
                 if isolated_500:
                     allow_individual_500 = False
                 continue
             if _is_exact_market_details(details, epic):
-                self.details[epic] = details
+                if (
+                    epic not in incomplete
+                    or _has_terms(details, currency) or _has_terms(details, None)
+                    # Preserve a usable native contract from the batch. Otherwise keep
+                    # the exact v3 evidence, including why its price unit was rejected.
+                    or not _has_terms(self.details[epic], None)
+                ):
+                    self.details[epic] = details
 
+        if self.selection:
+            return
         terms: dict[str, set[str]] = {}
         for epic in missing:
             if epic not in self.details and (reference := resolve_ig_display_reference(epic, ())):
@@ -236,6 +314,22 @@ class _FollowedDetailsJob(QtCore.QThread):
             step, type(exc).__name__, exc.status_code if isinstance(exc, IGHTTPError) else None,
             self.blocked,
         )
+
+
+def _has_terms(details: MarketDetails, currency: str | None) -> bool:
+    return cash_cfd_terms_from_market_details(
+        details.raw, expected_epic=details.epic, currency=currency,
+    ) is not None
+
+
+def _needs_cfd_detail(details: MarketDetails, currency: str) -> bool:
+    instrument = details.raw["instrument"]
+    kind = str(instrument.get("type") or "").upper()
+    return (
+        not kind.startswith(("OPT_", "KNOCKOUTS_", "OPTION"))
+        # Dated CFD terms are also broker-verified. Don't prefilter them as cash.
+        and not _has_terms(details, currency)
+    )
 
 
 def _is_exact_market_details(details: MarketDetails, epic: str) -> bool:
@@ -295,15 +389,37 @@ class CatalogueSearchController(QtCore.QObject):
         self._followed_job: _FollowedDetailsJob | None = None
         self._followed_connection: ActiveIGConnection | None = None
         self._followed_generation = -1
+        self._followed_session = None
         self._followed_epics: tuple[str, ...] = ()
         self._followed_requested: set[str] = set()
+        self._fx_searched: set[tuple[str, str]] = set()
+        self._focused_epic = ""
+        self._watchlist_enabled = False
+        self._individual_reads: set[str] = set()
+        self._retryable: set[str] = set()
         self._followed_blocked = False
         self._closing_followed = False
 
     def load_followed_details(self, epics: tuple[str, ...]) -> None:
         """Read followed contracts and Scanner references once for this connection."""
         self._followed_epics = epics
+        self._watchlist_enabled = True
         self._start_followed_details()
+
+    @QtCore.pyqtSlot(str)
+    def focus_contract(self, epic: str) -> None:
+        """Enrich a selected CFD, including search results outside the watchlist."""
+        if epic and epic != self._focused_epic:
+            # A user selection can retry a transient failure once. Timer ticks,
+            # catalogue changes and repeated notifications cannot start a retry.
+            pairs = self._runtime.cfd_fx_requests((), epic)
+            self._individual_reads.difference_update(
+                self._retryable.intersection((epic, *pairs.values()))
+            )
+            self._fx_searched.difference_update(pairs)
+        self._focused_epic = epic
+        if epic:
+            self._start_followed_details()
 
     def close_followed_details(self) -> bool:
         self._closing_followed = True
@@ -317,20 +433,55 @@ class CatalogueSearchController(QtCore.QObject):
         if self._closing_followed or self._followed_job is not None or connection is None:
             return
         generation = self._runtime.generation_id
-        if connection is not self._followed_connection or generation != self._followed_generation:
+        session = getattr(connection.adapter, "session", None)
+        if (
+            connection is not self._followed_connection or generation != self._followed_generation
+            or session is not self._followed_session
+        ):
+            self._followed_session = session
             self._followed_connection = connection
             self._followed_generation = generation
             self._followed_requested.clear()
+            self._fx_searched.clear()
+            self._individual_reads.clear()
+            self._retryable.clear()
             self._followed_blocked = False
         if self._followed_blocked:
             return
-        epics = tuple(dict.fromkeys((*self._followed_epics, *initial_ig_reference_epics())))
+        references = initial_ig_reference_epics() if self._watchlist_enabled else ()
+        epics = tuple(dict.fromkeys((*self._followed_epics, *references)))
         scoped = tuple(epic for epic in epics if epic not in self._followed_requested)
-        if not scoped:
-            return
-        batch = scoped[:_FOLLOWED_BATCH_LIMIT]
-        self._followed_requested.update(batch)
-        job = _FollowedDetailsJob(self, connection, generation, batch)
+        if scoped:
+            batch = scoped[:_FOLLOWED_BATCH_LIMIT]
+            self._followed_requested.update(batch)
+            job = _FollowedDetailsJob(self, connection, generation, batch)
+        else:
+            epic = self._focused_epic
+            row = next((r for r in self._runtime.read_catalogue().rows if r.epic == epic), None)
+            if (
+                epic and epic not in self._individual_reads and _account_currency(connection)
+                and row is not None and (row.cfd_terms is None or epic in self._retryable)
+                and row.product_type in (ProductType.CASH_OR_DFB, ProductType.UNKNOWN)
+            ):
+                job = _FollowedDetailsJob(self, connection, generation, (epic,), selection=True)
+            else:
+                pairs = self._runtime.cfd_fx_requests(self._followed_epics, epic)
+                for pair, candidate in pairs.items():
+                    if candidate in self._individual_reads or (
+                        not candidate and pair in self._fx_searched
+                    ):
+                        continue
+                    job = _FollowedDetailsJob(
+                        self, connection, generation, (candidate,) if candidate else (),
+                        selection=True,
+                    )
+                    job.fx_only = True
+                    if not candidate:
+                        job.fx_search = pair
+                        self._fx_searched.add(pair)
+                    break
+                else:
+                    return
         self._followed_job = job
         job.finished.connect(self._finish_followed_details, type=QtCore.Qt.QueuedConnection)
         job.start()
@@ -343,9 +494,25 @@ class CatalogueSearchController(QtCore.QObject):
             not self._closing_followed and job.received_at is not None
             and self._runtime.active_ig_connection is job.connection
             and self._runtime.generation_id == job.generation
+            and job.account_id == job.connection.current_account_id
+            and job.session is getattr(job.connection.adapter, "session", None)
         ):
+            self._individual_reads.update(job.individual_reads)
+            self._retryable.difference_update(job.individual_reads)
+            self._retryable.update(job.retryable)
             self._followed_blocked = job.blocked
-            if job.details or job.summaries:
+            for epic in job.individual_reads.intersection(job.details):
+                if not fx_pair(epic):
+                    continue
+                if not self._runtime.publish_cfd_fx_details(
+                    job.generation, job.connection, job.details[epic],
+                ):
+                    self._retryable.add(epic)
+                elif job.fx_only and job.fx_search:
+                    # Invalidate the PRICE scope without adding the conversion
+                    # instrument to the user's watchlist or Scanner.
+                    self._runtime.update_catalogue(job.generation, lambda current: current)
+            if not job.fx_only and (job.details or job.summaries):
                 self._runtime.update_catalogue(
                     job.generation, lambda current: _merge_followed_details(current, job),
                 )
@@ -512,6 +679,7 @@ def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> C
             current, product=product,
             demo_barrier=barrier if barrier is not None else existing_barrier,
             exact_product_identity=_has_exact_product_identity(details),
+            account_currency=_account_currency(job.connection),
             market_status=market_status, status_received_at_utc=job.received_at,
         ) or current
     if not job.summaries:

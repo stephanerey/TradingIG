@@ -106,6 +106,8 @@ class MarketHorizon:
     excluded_pre_gap: int
     required_candles: int
     bias: DirectionalBias = DirectionalBias.UNKNOWN
+    first_missing_m1_utc: datetime | None = None
+    recovery_at_utc: datetime | None = None
 
     @property
     def remaining_candles(self) -> int:
@@ -183,6 +185,7 @@ class MarketPlan:
     next_review_at_utc: datetime | None = None
     trigger_operator: MarketTriggerOperator = MarketTriggerOperator.RETEST_M1
     origin: str = "technical"
+    suggested_contract: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trigger_operator", MarketTriggerOperator(self.trigger_operator))
@@ -216,6 +219,11 @@ class MarketPlan:
             raise ValueError("market plan trigger must be finite and use its stated price scope")
 
     @property
+    def entry_until_utc(self) -> datetime:
+        """The thesis can outlast the unchanged local entry window."""
+        return min(self.expires_at_utc, self.created_at_utc + timedelta(minutes=15))
+
+    @property
     def alert_armed(self) -> bool:
         return self.decision is MarketPlanDecision.CONDITIONAL and self.trigger is not None
 
@@ -243,6 +251,10 @@ class ContractTerms:
     expiry: str | None = None
     conversion_rate: Decimal | None = None
     conversion_currency: str | None = None
+    commission_source: str | None = None
+    fee_minimum_notional: Decimal | None = None
+    followed: bool = False
+    verified_cfd: bool = False
 
 
 @dataclass(frozen=True)

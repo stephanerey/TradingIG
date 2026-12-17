@@ -1,0 +1,23 @@
+1. Biais M5 bearish | états ['WAIT', 'WAIT']
+   Affichage Baissier | ordre inversé Baissier | invariant True
+2. Comparaison CFD. Toutes les valeurs sont des hypothèses synthétiques.
+   US_TECH_100 UNAVAILABLE ('TRADING_COSTS_UNKNOWN',) -> COMPARABLE | validité locale demandée 60 min, obtenue 1:00:00
+   FRANCE_40 UNAVAILABLE ('TRADING_COSTS_UNKNOWN',) -> COMPARABLE | validité locale demandée 60 min, obtenue 1:00:00
+   GERMANY_40 UNAVAILABLE ('TRADING_COSTS_UNKNOWN',) -> COMPARABLE | validité locale demandée 60 min, obtenue 1:00:00
+   SPOT_GOLD UNAVAILABLE ('TRADING_COSTS_UNKNOWN',) -> COMPARABLE | validité locale demandée 60 min, obtenue 1:00:00
+   US_CRUDE UNAVAILABLE ('TRADING_COSTS_UNKNOWN',) -> COMPARABLE | validité locale demandée 60 min, obtenue 1:00:00
+3. Annonce fictive. Le calendrier est supposé couvert.
+   T -5 min veille hold high | plans hold high | fin 2026-12-16 19:15:00+00:00
+   T +0 min veille hold high | plans hold high | fin 2026-12-16 19:15:00+00:00
+   T +1 min veille hold high | plans hold high | fin 2026-12-16 19:15:00+00:00
+   T+10 min veille hold high | plans hold high | fin 2026-12-16 19:15:00+00:00
+   T+14 min veille hold high | plans hold high | fin 2026-12-16 19:15:00+00:00
+   T+15 min veille clear low | plans clear low | fin None
+4. Routage du titre BoJ {'US_TECH_100': 0, 'FRANCE_40': 0, 'GERMANY_40': 0, 'SPOT_GOLD': 0, 'US_CRUDE': 0}
+5. Contrôle final isolé pour un achat hypothétique, sans fait directionnel.
+   Toute source de calendrier configurée est supposée disponible. Hors pilote assisté.
+   US_TECH_100 wait NEWS_EVIDENCE_UNKNOWN
+   FRANCE_40 wait NEWS_EVIDENCE_UNKNOWN
+   GERMANY_40 wait NEWS_EVIDENCE_UNKNOWN
+   SPOT_GOLD wait NEWS_EVIDENCE_UNKNOWN
+   US_CRUDE wait CALENDAR_COVERAGE_UNKNOWN

@@ -1,0 +1,12 @@
+windows tests/integration
+....................................                                     [100%]
+36 passed in 46.23s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_workspace_order_ticket.py tests/unit/test_gui_daily_market_context.py tests/unit/test_gui_v2_account_review.py
+.....................................................                    [100%]
+53 passed in 12.70s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_trading_workspace_shell.py tests/unit/test_gui_v2_catalogue.py
+...................................................................      [100%]
+67 passed in 13.02s
+Tentatives réseau Python interceptées · 0

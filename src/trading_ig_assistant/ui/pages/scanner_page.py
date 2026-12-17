@@ -122,6 +122,9 @@ class ScannerPage(QtWidgets.QWidget):
     stream_scope_changed = QtCore.pyqtSignal(object, int)
     market_open_requested = QtCore.pyqtSignal(str)
     product_open_requested = QtCore.pyqtSignal(object)
+    product_preview_requested = QtCore.pyqtSignal(object)
+    market_preview_requested = QtCore.pyqtSignal(str)
+    back_requested = QtCore.pyqtSignal()
 
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
@@ -135,7 +138,17 @@ class ScannerPage(QtWidgets.QWidget):
         font.setPointSize(16)
         font.setBold(True)
         self.title.setFont(font)
-        layout.addWidget(self.title)
+        heading = QtWidgets.QHBoxLayout()
+        heading.addWidget(self.title, 1)
+        self.back_button = QtWidgets.QPushButton()
+        self.back_button.clicked.connect(self.back_requested)
+        self.back_button.hide()
+        heading.addWidget(self.back_button)
+        layout.addLayout(heading)
+        self.local_note = QtWidgets.QLabel()
+        self.local_note.setWordWrap(True)
+        self.local_note.hide()
+        layout.addWidget(self.local_note)
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setMinimumSize(0, 0)
         self.tabs.setUsesScrollButtons(True)
@@ -156,6 +169,10 @@ class ScannerPage(QtWidgets.QWidget):
         self.follow_button.clicked.connect(self._open_selected_product)
         controls.addWidget(self.query, stretch=1)
         controls.addWidget(self.search_button)
+        self.preview_button = QtWidgets.QPushButton()
+        self.preview_button.clicked.connect(self._preview_selection)
+        self.preview_button.setEnabled(False)
+        controls.addWidget(self.preview_button)
         controls.addWidget(self.follow_button)
         catalogue_layout.addLayout(controls)
         self.status = QtWidgets.QLabel()
@@ -183,7 +200,10 @@ class ScannerPage(QtWidgets.QWidget):
         header.resizeSection(1, 320)
         self.table.verticalScrollBar().valueChanged.connect(self._schedule_stream_scope)
         self.table.viewport().installEventFilter(self)
-        self.table.doubleClicked.connect(self._open_product)
+        self.table.activated.connect(self._preview_product)
+        self.table.selectionModel().selectionChanged.connect(
+            lambda: self.preview_button.setEnabled(bool(self._selected_epic()))
+        )
         self.table.selectionModel().selectionChanged.connect(
             lambda _selected, _deselected: self.follow_button.setEnabled(
                 self._selected_epic() is not None
@@ -194,6 +214,7 @@ class ScannerPage(QtWidgets.QWidget):
         for mode in ("all", "long", "short", "watch"):
             panel = _ScannerMarketPanel(language, mode)
             panel.market_open_requested.connect(self.market_open_requested)
+            panel.market_preview_requested.connect(self.market_preview_requested)
             self._market_panels.append(panel)
             self.tabs.addTab(panel, "")
         layout.addWidget(self.tabs, stretch=1)
@@ -336,6 +357,20 @@ class ScannerPage(QtWidgets.QWidget):
         rows = self.table.selectionModel().selectedRows()
         return str(rows[0].data(QtCore.Qt.UserRole)) if rows else None
 
+    def workspace_navigation(self) -> None:
+        self.back_button.show()
+        self.local_note.show()
+
+    def _preview_selection(self) -> None:
+        selected = self.table.selectionModel().selectedRows()
+        if selected:
+            self._preview_product(selected[0])
+
+    def _preview_product(self, index: QtCore.QModelIndex) -> None:
+        row = self.model.row_at(self.proxy.mapToSource(index).row())
+        if row is not None:
+            self.product_preview_requested.emit(row)
+
     @QtCore.pyqtSlot(QtCore.QModelIndex)
     def _open_product(self, index: QtCore.QModelIndex) -> None:
         source = self.proxy.mapToSource(index)
@@ -373,6 +408,9 @@ class ScannerPage(QtWidgets.QWidget):
 
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.scanner"))
+        self.local_note.setText(self._language.text("daily.local"))
+        self.back_button.setText(self._language.text("daily.back"))
+        self.preview_button.setText(self._language.text("daily.preview"))
         spec = PAGE_SPEC_BY_KEY["scanner"]
         for index, key in enumerate(spec.tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
@@ -380,7 +418,7 @@ class ScannerPage(QtWidgets.QWidget):
             panel.retranslate_ui()
         self.query.setPlaceholderText(self._language.text("catalogue.query_placeholder"))
         self.search_button.setText(self._language.text("catalogue.search"))
-        self.follow_button.setText(self._language.text("catalogue.follow"))
+        self.follow_button.setText(self._language.text("daily.add"))
         self._render_stream_state()
         self.model.retranslate_ui()
 
@@ -405,6 +443,7 @@ class _ScannerFilterProxy(QtCore.QSortFilterProxyModel):
 
 
 class _ScannerMarketPanel(QtWidgets.QWidget):
+    market_preview_requested = QtCore.pyqtSignal(str)
     market_open_requested = QtCore.pyqtSignal(str)
 
     def __init__(self, language: LanguageManager, mode: str) -> None:
@@ -424,7 +463,7 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSortingEnabled(True)
-        self.table.doubleClicked.connect(self._open_market)
+        self.table.activated.connect(self._preview_market)
         self.follow_button = QtWidgets.QPushButton()
         self.follow_button.setEnabled(False)
         self.follow_button.clicked.connect(self._follow_selected_market)
@@ -442,7 +481,7 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         self._render_status()
 
     def retranslate_ui(self) -> None:
-        self.follow_button.setText(self._language.text("catalogue.follow"))
+        self.follow_button.setText(self._language.text("daily.add"))
         self.model.retranslate_ui()
         self._render_status()
 
@@ -461,6 +500,11 @@ class _ScannerMarketPanel(QtWidgets.QWidget):
         )
 
     @QtCore.pyqtSlot(QtCore.QModelIndex)
+    def _preview_market(self, index: QtCore.QModelIndex) -> None:
+        epic = self.model.data(self.proxy.mapToSource(index), QtCore.Qt.UserRole + 1)
+        if epic:
+            self.market_preview_requested.emit(str(epic))
+
     def _open_market(self, index: QtCore.QModelIndex) -> None:
         source = self.proxy.mapToSource(index)
         epic = self.model.data(source, QtCore.Qt.UserRole + 1)

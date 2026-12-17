@@ -131,10 +131,22 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
         lines.append(text("manual_demo.confirm.market").format(
             epic=ticket.epic, side=text(f"manual_demo.{ticket.direction.lower()}")
         ))
+        fx = ticket.fx_rate
+        currency = fx.account_currency if fx else ticket.currency
+        if ticket.contract:
+            lines.append(f"{ticket.contract.expiry} · {ticket.currency}")
+        if fx and fx.account_currency != ticket.currency:
+            lines.append(text("manual_demo.confirm.fx").format(
+                pair=f"{currency}/{ticket.currency}",
+                bid=format(fx.bid, ".6f").replace(".", decimal_point),
+                offer=format(fx.offer, ".6f").replace(".", decimal_point),
+                fee=format_money(fx.fee_rate * 100, decimal_point=decimal_point),
+            ))
         if ticket.order_type is not None:
             lines.append(text(f"manual_demo.pending.type.{ticket.order_type.lower()}"))
             expiry = (
-                ticket.good_till_date_utc.strftime("%Y-%m-%d %H:%M UTC")
+                ticket.good_till_date_utc.astimezone().strftime("%d/%m/%Y %H:%M UTC%z")
+                + ticket.good_till_date_utc.strftime(" (%Y-%m-%d %H:%M UTC)")
                 if ticket.good_till_date_utc is not None else text("manual_demo.pending.gtc")
             )
             lines.append(text("manual_demo.pending.confirm.expiry").format(value=expiry))
@@ -150,15 +162,20 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
             ("stop_level", ticket.stop_level),
         ):
             if value is not None:
-                lines.append(text(f"manual_demo.confirm.{field}").format(value=format(value, "f")))
+                rendered = format(value, "f").replace(".", decimal_point)
+                lines.append(text(f"manual_demo.confirm.{field}").format(value=rendered))
         for field, amount in (
+            ("at_stop", ticket.estimated_loss_at_stop),
+            ("after_fees", ticket.estimated_net_target_gain),
             ("loss", ticket.estimated_loss),
-            ("gain", ticket.estimated_target_gain),
+            ("gain", ticket.estimated_target_gain if not fx or not fx.fee_rate else None),
             ("budget", ticket.budget),
         ):
             if amount is not None:
                 value = format_money(amount, decimal_point=decimal_point)
-                lines.append(text(f"manual_demo.confirm.{field}").format(value=value))
+                lines.append(text(f"manual_demo.confirm.{field}").format(
+                    value=value, currency=currency,
+                ))
         if ticket.action in {"open", "pending_create", "pending_edit"}:
             lines.append(text("manual_demo.confirm.slippage"))
         if ticket.action in {"pending_create", "pending_edit"}:
@@ -343,6 +360,10 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
         if self._workspace_managed and self._scope is not None:
             self.initial_read_requested.emit()
 
+    def set_opening_visible(self, visible: bool) -> None:
+        self.entry_group.setVisible(visible)
+        self._sync_controls()
+
     def set_context(self, scope: str | None) -> None:
         """Invalidate the previous snapshot and any displayed confirmation on scope change."""
 
@@ -436,7 +457,7 @@ class ManualDemoPanel(ManualDemoConfirmationPanel):
     def _sync_controls(self, *_args: object) -> None:
         ready = bool(self._scope) and not self._busy
         allowed = self._can_mutate()
-        can_open = allowed and not self._openings_blocked
+        can_open = allowed and not self._openings_blocked and not self.entry_group.isHidden()
         self.arm_openings.setEnabled(allowed)
         for field in (
             self.product, self.direction, self.quantity, self.stop_distance, self.limit_distance

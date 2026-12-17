@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
 
 from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.domain.ai_context import MarketAIRequest, is_ai_citation_eligible
@@ -27,6 +28,7 @@ class OpenAIHttpResponse:
     body: bytes
     final_url: str
     content_type: str
+    provider_request_id: str = ""
 
 
 ResponsesTransport = Callable[
@@ -125,6 +127,7 @@ def request_openai_responses_json(
         "Authorization": f"Bearer {config.api_key.reveal()}",
         "Content-Type": "application/json",
         "User-Agent": "TradingIG-context/0.1",
+        "X-Client-Request-Id": uuid4().hex,
     }
     send = transport or _fetch_response
     try:
@@ -307,7 +310,9 @@ def _parse_response(
     try:
         document = json.loads(response.body)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise OpenAIContextProviderError("OpenAI response contains invalid JSON") from exc
+        raise OpenAIContextProviderError(
+            "OpenAI response contains invalid JSON", reason_code="INVALID_JSON",
+        ) from exc
     if not isinstance(document, Mapping) or document.get("status") != "completed":
         raise OpenAIContextProviderError(
             "OpenAI response is incomplete",
@@ -341,7 +346,9 @@ def _parse_response(
     try:
         parsed = json.loads(texts[0], object_pairs_hook=_unique_json_object)
     except ValueError as exc:
-        raise OpenAIContextProviderError("OpenAI structured output is invalid JSON") from exc
+        raise OpenAIContextProviderError(
+            "OpenAI structured output is invalid JSON", reason_code="INVALID_JSON",
+        ) from exc
     if not isinstance(parsed, Mapping):
         raise OpenAIContextProviderError("OpenAI structured output is not an object")
     return parsed
@@ -377,6 +384,7 @@ def _fetch_response(
             response_body = raw_response.read(max_response_bytes + 1)
             final_url = raw_response.geturl()
             content_type = raw_response.headers.get("Content-Type", "")
+            provider_id = raw_response.headers.get("x-request-id", "")
     except HTTPError as exc:
         reason_code = (
             "AI_PROVIDER_AUTH_ERROR"
@@ -402,4 +410,5 @@ def _fetch_response(
         body=response_body,
         final_url=final_url,
         content_type=content_type,
+        provider_request_id=provider_id,
     )

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from trading_ig_assistant.app.projections.scanner_assisted_news import (
+    demo_news_by_market,
     qualify_demo_neutral_news,
     select_demo_pilot_news,
 )
@@ -145,3 +146,41 @@ def test_fresh_ai_disagreement_blocks_the_neutral_route_even_without_enough_sour
 
     expired = replace(note, expires_at_utc=NOW)
     assert select_demo_pilot_news(expired, snapshot.sentiments, snapshot, now=NOW) is not None
+
+
+def test_demo_neutral_sources_and_unresolved_ai_are_scoped_to_the_market():
+    tech = CanonicalUnderlyingId.US_TECH_100
+    gold = CanonicalUnderlyingId.SPOT_GOLD
+    snapshot = _snapshot()
+    unrelated = WatchItem(
+        "company-noise", "Report on an individual car test", "News aggregator",
+        "https://example.com/industry", ContextCategory.OTHER, NOW,
+        markets=(tech,), verification="unconfirmed",
+    )
+    sentiments = (*snapshot.sentiments, *(
+        score_market_sentiment(market, (unrelated,), as_of_utc=NOW, calendar_covered=True)
+        for market in (tech, gold)
+    ))
+    assert sentiments[-2].evidence[0].reason_code == "unverified_source"
+    assert sentiments[-2].evidence[0].contribution is None
+    sources = (*snapshot.sources, *(
+        WatchSourceState(source, source, "official", 180, "available", NOW, NOW, observed_items=2)
+        for source in ("census-economic-indicators-rss", "federal-reserve-monetary-rss")
+    ))
+    snapshot = replace(snapshot, events=(unrelated,), sentiments=sentiments, sources=sources)
+    notes = demo_news_by_market(snapshot, {}, now=NOW)
+    assert set(notes) == {MARKET, tech, gold}
+    assert len({note.proof for note in notes.values()}) == 3
+    assert notes[tech].sentiment.score == 0
+    assert notes[tech].neutral_sources == (
+        "census-economic-indicators-rss", "federal-reserve-monetary-rss",
+    )
+
+    warning = MarketNewsAssessment(
+        gold, SentimentHorizon.INTRADAY, -20, DirectionalBias.BEARISH, "low", "low", (), False,
+        NOW - timedelta(seconds=2), NOW - timedelta(seconds=1), NOW + timedelta(minutes=5),
+        "test-model",
+    )
+    assert set(demo_news_by_market(snapshot, {gold: warning}, now=NOW)) == {MARKET, tech}
+    without_fed = replace(snapshot, sources=sources[:-1])
+    assert set(demo_news_by_market(without_fed, {}, now=NOW)) == {MARKET}

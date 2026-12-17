@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,11 +30,7 @@ from trading_ig_assistant.domain.strategy_research import (
     StrategyEvaluationRecord,
     StrategyEvaluationStatus,
 )
-from trading_ig_assistant.persistence.repositories import (
-    DuplicateResearchRecordError,
-    JournalEventRepository,
-    StrategyEvaluationRepository,
-)
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.product_context_projection_service import (
     ProductContextProjection,
@@ -67,7 +64,6 @@ class TechnicalResearchRecorder:
         self._store = store
         self._store_initialized = store_initialized
         self._repository = JournalEventRepository(store)
-        self._evaluation_repository = StrategyEvaluationRepository(store)
 
     def record(
         self,
@@ -80,47 +76,32 @@ class TechnicalResearchRecorder:
             if not self._store_initialized:
                 self._store.initialize()
                 self._store_initialized = True
-            events, semantic_skips = self._events_for_result(
-                result,
-                environment=environment,
-                account_id=account_id,
+            account_ref = technical_research_account_ref(environment, account_id)
+            appended, skipped = self._repository.append_technical_batch(
+                account_ref=account_ref,
+                availability_types=self._AVAILABILITY_EVENT_TYPES,
+                signals=_evaluation_events_for_result(
+                    result, environment=environment, account_id=account_id,
+                ),
+                evaluations=_strategy_evaluations_for_result(
+                    result, environment=environment, account_id=account_id,
+                ),
+                transitions=lambda latest: self._availability_events(
+                    result, environment, account_ref, latest,
+                ),
             )
-            existing_ids = self._repository.existing_event_ids(
-                tuple(event.event_id for event in events)
-            )
-            pending = tuple(event for event in events if event.event_id not in existing_ids)
-            self._repository.append_many(pending)
-            for evaluation in _strategy_evaluations_for_result(
-                result,
-                environment=environment,
-                account_id=account_id,
-            ):
-                try:
-                    self._evaluation_repository.append(evaluation)
-                except DuplicateResearchRecordError:
-                    pass
         except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
             raise TechnicalResearchJournalError("technical_journal.write_failed") from exc
-        return TechnicalJournalWriteReport(
-            appended_events=len(pending),
-            skipped_events=semantic_skips + len(events) - len(pending),
-        )
+        return TechnicalJournalWriteReport(appended_events=appended, skipped_events=skipped)
 
-    def _events_for_result(
-        self,
+    @staticmethod
+    def _availability_events(
         result: ScannerRuntimeBatchResult,
-        *,
         environment: IGEnvironment,
-        account_id: str | None,
+        account_ref: str,
+        latest: Mapping[str, JournalEvent],
     ) -> tuple[tuple[JournalEvent, ...], int]:
-        events = list(
-            _evaluation_events_for_result(
-                result,
-                environment=environment,
-                account_id=account_id,
-            )
-        )
-        account_ref = technical_research_account_ref(environment, account_id)
+        events: list[JournalEvent] = []
         evaluated_at = result.batch.evaluated_at_utc
         correlation_id = _stable_id(
             "technical-batch",
@@ -133,7 +114,7 @@ class TechnicalResearchRecorder:
 
         for instrument_id, reason in failures.items():
             event_type = _failure_event_type(reason)
-            previous = self._latest_availability_event(account_ref, instrument_id)
+            previous = latest.get(instrument_id)
             if (
                 event_type == "technical_analysis_unavailable"
                 and previous is not None
@@ -156,7 +137,7 @@ class TechnicalResearchRecorder:
             )
 
         for instrument_id in {item.product.epic for item in result.batch.items}:
-            previous = self._latest_availability_event(account_ref, instrument_id)
+            previous = latest.get(instrument_id)
             if previous is None or previous.event_type == "technical_analysis_recovered":
                 continue
             events.append(
@@ -173,19 +154,6 @@ class TechnicalResearchRecorder:
                 )
             )
         return tuple(events), skipped
-
-    def _latest_availability_event(
-        self,
-        account_ref: str,
-        instrument_id: str,
-    ) -> JournalEvent | None:
-        events = self._repository.recent_events_for_instrument(
-            account_ref=account_ref,
-            instrument_id=instrument_id,
-            event_types=self._AVAILABILITY_EVENT_TYPES,
-            limit=1,
-        )
-        return events[0] if events else None
 
 
 def _strategy_evaluations_for_result(

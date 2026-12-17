@@ -33,6 +33,8 @@ class TicketBuilder:
         signal_id: str | None = None,
         scanner_ranking: Decimal | None = None,
         scanner_commentary: str = "",
+        point_value: Decimal = Decimal(1),
+        financing_cost: Decimal = Decimal(0),
     ) -> TicketDraft:
         if account.broker_id != "paper" or account.environment != "paper":
             raise TicketValidationError("R06 ticket builder accepts only paper accounts")
@@ -45,17 +47,19 @@ class TicketBuilder:
             entry = quote.bid - assumptions.slippage_points_per_side
         self._validate_levels(direction, entry, stop, target, knockout)
 
-        spread_cost = (quote.ask - quote.bid) * quantity
+        units = quantity * point_value
+        spread_cost = (quote.ask - quote.bid) * units
         fee_estimate = assumptions.fee_per_unit_per_side * quantity * Decimal("2")
-        exit_slippage = assumptions.slippage_points_per_side * quantity
+        exit_slippage = assumptions.slippage_points_per_side * units
         slippage_estimate = exit_slippage * Decimal("2")
         # The executable entry already includes the spread and opening slippage.
-        estimated_loss = abs(entry - stop) * quantity + fee_estimate + exit_slippage
+        extra_costs = fee_estimate + exit_slippage + financing_cost
+        estimated_loss = abs(entry - stop) * units + extra_costs
         estimated_gain = None
         reward_risk_ratio = None
         if target is not None:
             estimated_gain = max(
-                abs(target - entry) * quantity - fee_estimate - exit_slippage,
+                abs(target - entry) * units - extra_costs,
                 Decimal("0"),
             )
             if estimated_loss > 0:
@@ -88,6 +92,8 @@ class TicketBuilder:
             scanner_ranking=scanner_ranking,
             scanner_commentary=scanner_commentary,
             warnings=tuple(warnings),
+            point_value=point_value,
+            financing_cost=financing_cost,
         )
 
     @staticmethod
@@ -101,8 +107,8 @@ class TicketBuilder:
             account=account,
             underlying_id=ticket.intent.underlying_id,
             action=RiskAction.OPEN,
-            estimated_stop_loss=stop_loss,
-            anticipated_costs=ticket.fee_estimate,
+            estimated_stop_loss=stop_loss * ticket.point_value,
+            anticipated_costs=ticket.fee_estimate + ticket.financing_cost,
             scenario_slippage=ticket.slippage_estimate / Decimal("2"),
             maximum_ko_loss=maximum_ko_loss,
             price_fresh=True,

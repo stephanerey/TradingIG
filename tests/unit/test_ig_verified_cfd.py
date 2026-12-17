@@ -17,6 +17,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoScopeError,
     IGManualDemoAdapter,
     IGManualLiveAdapter,
+    qualify_cfd_details,
 )
 from trading_ig_assistant.adapters.ig_rest import HttpResponse, IGRestAdapter, IGSession
 from trading_ig_assistant.app.config import IGEnvironment
@@ -131,8 +132,11 @@ def test_verified_cfd_writes_exact_scoped_payloads(environment):
 
 @pytest.mark.parametrize("instrument", [
     {"type": "KNOCKOUTS_COMMODITIES"}, {"type": "OPT_COMMODITIES"}, {"type": "BINARY"},
-    {"expiry": "SEP-26"}, {"unit": "AMOUNT"}, {"epic": PILOT_EPIC},
-    {"currencies": [{"code": "USD", "isDefault": False}, {"code": "EUR", "isDefault": True}]},
+    {"expiry": "XYZ-26"}, {"unit": "AMOUNT"}, {"epic": PILOT_EPIC},
+    {
+        "currencies": [{"code": "USD", "isDefault": False}, {"code": "EUR", "isDefault": True}],
+        "valueOfOnePip": "EUR 2.50",
+    },
     {"onePipMeans": "0.01 $/Troy Ounce"}, {"valueOfOnePip": "GBP 2.50"},
     {"valueOfOnePip": "0"},
 ])
@@ -229,3 +233,29 @@ def test_verified_child_reads_account_ledger_in_its_native_currency():
         starts_at_utc=_NOW - timedelta(hours=4), ends_at_utc=_NOW, currency="USD",
     )
     assert ledger.net_pnl == Decimal("-12.30")
+
+
+@pytest.mark.parametrize(("description", "factor"), [
+    ("1", 1), ("1.0", 1), ("1.00", 1), ("0.01 USD per barrel", 100),
+    ("0.01 USD par baril", 100), ("1 US$ per troy ounce", 1),
+])
+def test_contract_pip_alternative_units_require_matching_scale(description, factor):
+    body = _market(onePipMeans=description, scaling=factor)
+    terms, issue = qualify_cfd_details(body, expected_epic=_EPIC)
+    assert issue is None and terms.point_value == Decimal("2.50")
+    assert terms.currency == "USD"
+    body["snapshot"]["scalingFactor"] = 10
+    assert qualify_cfd_details(body, expected_epic=_EPIC) == (None, "CFD_PRICE_UNIT_UNVERIFIED")
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"onePipMeans": "0.01"}, "CFD_PRICE_UNIT_UNVERIFIED"),
+    ({"onePipMeans": "1 USD per barrel x 10"}, "CFD_PRICE_UNIT_UNVERIFIED"),
+    ({"onePipMeans": "1", "type": "CURRENCIES"}, "CFD_PRICE_UNIT_UNVERIFIED"),
+    ({"unit": "UNKNOWN"}, "CFD_PRODUCT_UNSUPPORTED"),
+    ({"currencies": [{"code": "USD"}, {"code": "EUR"}]}, "CFD_CURRENCY_UNVERIFIED"),
+    ({"contractSize": None}, "CFD_DETAILS_INVALID"),
+    ({"epic": "WRONG"}, "CFD_IDENTITY_UNVERIFIED"),
+])
+def test_contract_rejection_does_not_replace_a_missing_unit_or_leak_data(changes, code):
+    assert qualify_cfd_details(_market(**changes), expected_epic=_EPIC) == (None, code)

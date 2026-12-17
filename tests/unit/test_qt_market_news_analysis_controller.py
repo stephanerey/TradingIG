@@ -1,10 +1,18 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from socket import gaierror
 from threading import Event
 
+import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
 
+from trading_ig_assistant.adapters.openai_market_context import (
+    OPENAI_RESPONSES_URL,
+    OpenAIHttpResponse,
+)
 from trading_ig_assistant.app.qt_market_watch_controller import MarketWatchController
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias
 from trading_ig_assistant.domain.market_watch import WatchItem, WatchResult, WatchSource
@@ -15,7 +23,9 @@ from trading_ig_assistant.services.market_news_analysis import (
     MARKET_NEWS_PREVIEW_TTL,
     MarketNewsAssessment,
 )
+from trading_ig_assistant.services.market_news_automation import AutomaticMarketNewsBudget
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
+from trading_ig_assistant.services.openai_activity import OpenAIActivityJournal
 
 NOW = datetime(2026, 12, 9, 10, 44, tzinfo=UTC)
 FRANCE = CanonicalUnderlyingId.FRANCE_40
@@ -337,3 +347,99 @@ def test_revoking_the_account_scope_during_key_read_stops_automatic_dispatch(tmp
             loop.exec()
         app.processEvents()
     assert not calls and not results
+
+
+def _wait_for(check):
+    for _ in range(120):
+        if check():
+            return
+        QtTest.QTest.qWait(20)
+    assert check()
+
+
+def _headline_response():
+    output = {"assessments": [{
+        "source_id": "news_1", "direction": "bullish", "impact": "low", "reason": "growth",
+        "fact_excerpt": "La production manufacturière augmente",
+    }]}
+    message = {"type": "message", "content": [{"type": "output_text", "text": json.dumps(output)}]}
+    return OpenAIHttpResponse(
+        json.dumps({"status": "completed", "output": [message]}).encode(),
+        OPENAI_RESPONSES_URL, "application/json",
+    )
+
+
+@pytest.mark.parametrize(("failure", "remaining"), [(None, 0), (TimeoutError, 0), (gaierror, 1)])
+def test_manual_news_available_during_auto_mode_without_changing_quota_or_schedule(
+    tmp_path, failure, remaining,
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    watch = _watch(tmp_path, published_age=timedelta(minutes=30))
+    journal = JournalEventRepository(SQLiteStore(tmp_path / "watch.sqlite"))
+    activity = OpenAIActivityJournal(journal, now=lambda: NOW)
+    budget = AutomaticMarketNewsBudget(journal)
+    started, release = Event(), Event()
+    calls, previews, results, busy, manual = [], [], [], [], []
+
+    def factory(request, on_dispatch):
+        def fake_send(_url, _headers, _body, _timeout, _max_bytes):
+            calls.append(request.origin)
+            if request.origin is AnalysisOrigin.AUTOMATIC:
+                started.set()
+                assert release.wait(3)
+                if failure is not None:
+                    raise failure("fixture")
+            return _headline_response()
+
+        return activity.track(
+            kind="watch_manual" if request.origin is AnalysisOrigin.MANUAL else "watch_automatic",
+            origin=request.origin, on_dispatch=on_dispatch, transport=fake_send,
+            model=request.model, markets=(request.market.value,),
+        )
+
+    controller = MarketWatchController(
+        watch, openai_key_reader=lambda: "fixture", now_provider=lambda: NOW,
+        news_transport_factory=factory,
+    )
+    controller.automatic_news_busy_changed.connect(busy.append)
+    controller.news_analysis_preview_ready.connect(previews.append)
+    controller.automatic_news_analysis_changed.connect(results.append)
+    controller.news_analysis_changed.connect(manual.append)
+    try:
+        controller.configure_background(public=True)
+        controller.configure_automatic_analysis(
+            "demo:tested-account", markets=(FRANCE,), max_requests_per_day=1,
+        )
+        _wait_for(started.is_set)
+        assert busy == [True]
+        controller.prepare_news_analysis(FRANCE.value, "day", "fr-FR")
+        release.set()
+        _wait_for(lambda: bool(results))
+        assert not previews and busy == [True, False]
+        assert results[-1].state.status == ("failed" if failure else "ready")
+        before = budget.status(max_requests_per_day=1, now_utc=NOW)
+        assert before.remaining == remaining
+        timer = controller._automatic_attempted_at
+        for _ in range(2):
+            controller.prepare_news_analysis(FRANCE.value, "day", "fr-FR")
+            assert previews[-1].origin is AnalysisOrigin.MANUAL
+            controller.start_news_analysis(previews[-1])
+            controller.start_news_analysis(previews[-1])
+            _wait_for(lambda: controller._news_worker is None)
+            assert manual[-1].status == "ready"
+            assert budget.status(max_requests_per_day=1, now_utc=NOW) == before
+            assert controller._automatic_attempted_at == timer
+        assert calls == [AnalysisOrigin.AUTOMATIC, AnalysisOrigin.MANUAL, AnalysisOrigin.MANUAL]
+        records = activity.recent()
+        assert [row.origin for row in records] == list(reversed(calls))
+        assert records[0].validation == records[1].validation == "VALID"
+        assert records[2].delivery == (
+            "not_sent" if failure is gaierror else "no_response" if failure else "received"
+        )
+    finally:
+        release.set()
+        if not controller.close():
+            _wait_for(lambda: (
+                controller._news_worker is None and not controller.automatic_news_busy
+            ))
+        app.processEvents()

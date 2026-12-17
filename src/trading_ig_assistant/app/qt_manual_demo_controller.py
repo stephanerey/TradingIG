@@ -1,8 +1,10 @@
-"""Qt boundary for explicitly confirmed operations in the IG DEMO pilot."""
+"""Qt boundary for explicitly confirmed operations on the current IG account."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -17,22 +19,28 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoPosition,
     DemoScopeError,
     DemoWorkingOrder,
+    VerifiedCfdContract,
+    matches_cfd_working_order,
 )
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL, IG_LIVE_BASE_URL
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM
+from trading_ig_assistant.app.projections.order_ticket import verified_terms
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 from trading_ig_assistant.services.manual_demo_execution import (
     DemoAction,
+    DemoQuote,
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoNotSentError,
     ManualDemoTicket,
     is_pilot_position,
     is_pilot_working_order,
+    matches_cfd_position,
 )
 
 
@@ -74,6 +82,11 @@ class ManualDemoConfirmation:
     previous_entry_level: Decimal | None = None
     environment: IGEnvironment = IGEnvironment.DEMO
     account_label: str | None = None
+    currency: str = PILOT_CURRENCY
+    contract: VerifiedCfdContract | None = None
+    fx_rate: CfdFxRate | None = None
+    estimated_loss_at_stop: Decimal | None = None
+    estimated_net_target_gain: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +145,7 @@ class _Scope:
     connection: ActiveIGConnection = field(repr=False)
     account_id: str = field(repr=False)
     workspace_preferences: AccountTradingPreferences | None = None
+    currency: str = PILOT_CURRENCY
 
 
 @dataclass(frozen=True)
@@ -156,6 +170,8 @@ _ERROR_CODES = frozenset({
     "working_order_expiry", "working_order_risk",
     "live_disabled", "live_openings_disarmed",
     "position_cap", "amount_cap", "exposure_unresolved",
+    "product_unsupported", "cfd_currency", "cfd_price_unit", "costs_unavailable",
+    "fx_unavailable", "fx_changed",
 })
 _SUBMISSION_ACTIONS = frozenset({"submit", "submit_pending"})
 _WorkspacePreferencesReader = Callable[[IGEnvironment, str], AccountTradingPreferences]
@@ -216,11 +232,15 @@ class ManualDemoController(QtCore.QObject):
         journal: JournalEventRepository,
         *,
         workspace_preferences: _WorkspacePreferencesReader | None = None,
+        cfd_fee_reader: Callable[[], Decimal | None] | None = None,
+        workspace_paused: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__()
         self._runtime = runtime
         self._journal = journal
         self._workspace_preferences = workspace_preferences
+        self._cfd_fee_reader = cfd_fee_reader or (lambda: None)
+        self._workspace_paused = workspace_paused or (lambda: False)
         self._worker: _DemoWorker | None = None
         self._scope: _Scope | None = None
         self._connection_busy = False
@@ -278,7 +298,9 @@ class ManualDemoController(QtCore.QObject):
         generation_id = self._runtime.generation_id
         account_id = (
             _eligible_account(
-                connection, manual_live_enabled=getattr(self._runtime, "manual_live_enabled", False)
+                connection,
+                manual_live_enabled=getattr(self._runtime, "manual_live_enabled", False),
+                workspace=self.workspace_managed,
             )
             if not self._connection_busy and connection is not None
             else None
@@ -288,22 +310,27 @@ class ManualDemoController(QtCore.QObject):
             preferences = self._manual_preferences(connection.environment, account_id)
             if preferences is None:
                 account_id = None
+        currency = next((
+            item.currency for item in connection.accounts if item.account_id == account_id
+        ), None) if connection is not None and account_id else None
         current = self._scope
-        if account_id is None:
+        if account_id is None or not currency:
             if current is None:
                 return
             self._scope = None
         elif (
             current is not None
             and current.connection is connection
-            and current.account_id == account_id
+            and current.account_id == account_id and current.currency == currency
             and current.generation_id == generation_id
             and current.workspace_preferences == preferences
         ):
             return
         else:
             assert connection is not None
-            self._scope = _Scope(uuid4().hex, generation_id, connection, account_id, preferences)
+            self._scope = _Scope(
+                uuid4().hex, generation_id, connection, account_id, preferences, currency,
+            )
         self._positions.clear()
         self._positions_checked_at = None
         self._history = None
@@ -343,7 +370,8 @@ class ManualDemoController(QtCore.QObject):
         preferences = self._workspace_preferences(environment, account_id)
         return (
             preferences if isinstance(preferences, AccountTradingPreferences)
-            and preferences.mode is TradingMode.MANUAL else None
+            and preferences.mode in (TradingMode.MANUAL, TradingMode.AUTOMATIC)
+            and not self._workspace_paused() else None
         )
 
     @QtCore.pyqtSlot()
@@ -382,47 +410,113 @@ class ManualDemoController(QtCore.QObject):
 
         self._start("reconcile", verify)
 
+    @property
+    def account_currency(self) -> str | None:
+        scope = getattr(self, "_scope", None)
+        return scope.currency if scope is not None else None
+
+    def contract_quote(self, terms: VerifiedCfdContract, generation: int) -> DemoQuote | None:
+        scope = self._scope
+        if not scope or scope.generation_id != generation:
+            return None
+        return self._runtime.read_manual_cfd_quote(
+            generation, scope.connection, terms.epic, terms.currency,
+        )
+
+    def conversion_quote(self, terms: VerifiedCfdContract, generation: int) -> DemoQuote | None:
+        scope = self._scope
+        if not scope or scope.generation_id != generation or scope.currency == terms.currency:
+            return None
+        return self._runtime.read_cfd_fx_quote(
+            generation, scope.connection, scope.currency, terms.currency,
+        )
+
+    def _catalogue_terms(self, epic: str) -> VerifiedCfdContract | None:
+        scope, snapshot = self._scope, self._catalogue
+        if not scope or not snapshot or snapshot.generation_id != scope.generation_id:
+            return None
+        rows = [row for row in snapshot.rows if row.epic == epic]
+        return verified_terms(rows[0]) if len(rows) == 1 else None
+
+    def _prepare_entry(self, epic: str, operation: _ExecutionOperation) -> None:
+        self.sync_context()
+        if self._are_openings_blocked():
+            self._set_status("manual_demo.error.blocked")
+            return
+        terms = self._catalogue_terms(epic) if self.workspace_managed else None
+        if terms is None:
+            # The original fixed-size contract is independently checked by its adapter.
+            if epic != PILOT_EPIC or self.account_currency != PILOT_CURRENCY:
+                self._set_status("manual_demo.error.product_unsupported")
+                return
+            self._start("prepare", operation)
+            return
+        self._start("prepare", operation, epic=epic, expected=terms)
+
     @QtCore.pyqtSlot(str, str, str, str, str)
     def prepare_open(
         self, epic: str, direction: str, size: str, stop_distance: str, limit_distance: str = ""
     ) -> None:
-        if epic != PILOT_EPIC:
-            self._set_status("manual_demo.error.market")
-            return
-        if self._are_openings_blocked():
-            self._set_status("manual_demo.error.blocked")
-            return
-        self._start("prepare", lambda execution: execution.prepare_open(
+        self._prepare_entry(epic, lambda execution: execution.prepare_open(
             epic, direction, size, stop_distance, limit_distance=limit_distance
         ))
+
+    def _manageable(self, item: DemoPosition | DemoWorkingOrder) -> bool:
+        if isinstance(item, DemoPosition):
+            if is_pilot_position(item):
+                return True
+        elif is_pilot_working_order(item):
+            return True
+        if not self.workspace_managed:
+            return False
+        # The service qualifies the EPIC again even for positions outside the current list.
+        terms = self._catalogue_terms(item.epic)
+        if isinstance(item, DemoWorkingOrder):
+            if terms is not None:
+                return matches_cfd_working_order(item, terms)
+            return (
+                not item.guaranteed_stop and not item.dma and item.order_type in {"LIMIT", "STOP"}
+            )
+        return terms is None or matches_cfd_position(item, terms)
+
+    def _prepare_management(
+        self, item: DemoPosition | DemoWorkingOrder, operation: _ExecutionOperation,
+    ) -> None:
+        legacy = (
+            is_pilot_position(item) if isinstance(item, DemoPosition)
+            else is_pilot_working_order(item)
+        )
+        legacy = legacy and self.account_currency == PILOT_CURRENCY
+        self._start(
+            "prepare", operation, epic=None if legacy else item.epic, currency=item.currency,
+        )
 
     @QtCore.pyqtSlot(str, str)
     def prepare_stop(self, position_id: str, stop_level: str) -> None:
         position = self._positions.get(position_id)
-        if position is None or not _stop_editable(position):
+        if position is None or not self._manageable(position) or not _stop_editable(position):
             self._set_status("manual_demo.error.position")
             return
-        self._start("prepare", lambda execution: execution.prepare_stop(
+        self._prepare_management(position, lambda execution: execution.prepare_stop(
             position.deal_id, stop_level
         ))
 
     @QtCore.pyqtSlot(str)
     def prepare_close(self, position_id: str) -> None:
         position = self._positions.get(position_id)
-        if position is None or not is_pilot_position(position):
+        if position is None or not self._manageable(position):
             self._set_status("manual_demo.error.position")
             return
-        self._start("prepare", lambda execution: execution.prepare_close(position.deal_id))
+        self._prepare_management(
+            position, lambda execution: execution.prepare_close(position.deal_id),
+        )
 
     def prepare_pending(
         self, direction: str, size: str, order_type: str, level: str, stop_distance: str,
-        limit_distance: str, good_till_date_utc: datetime | None,
+        limit_distance: str, good_till_date_utc: datetime | None, epic: str = PILOT_EPIC,
     ) -> None:
-        if self._are_openings_blocked():
-            self._set_status("manual_demo.error.blocked")
-            return
-        self._start("prepare", lambda execution: execution.prepare_pending(
-            PILOT_EPIC, direction, size, order_type, level, stop_distance,
+        self._prepare_entry(epic, lambda execution: execution.prepare_pending(
+            epic, direction, size, order_type, level, stop_distance,
             limit_distance, good_till_date_utc,
         ))
 
@@ -433,19 +527,21 @@ class ManualDemoController(QtCore.QObject):
             self._set_status("manual_demo.error.blocked")
             return
         order = self._orders.get(order_id)
-        if order is None or order.stop_distance is None or not is_pilot_working_order(order):
+        if order is None or order.stop_distance is None or not self._manageable(order):
             self._set_status("manual_demo.error.working_order_changed")
             return
-        self._start("prepare", lambda execution: execution.prepare_pending_edit(
+        self._prepare_management(order, lambda execution: execution.prepare_pending_edit(
             order.deal_id, level, stop_distance, limit_distance,
         ))
 
     def prepare_pending_cancel(self, order_id: str) -> None:
         order = self._orders.get(order_id)
-        if order is None or not is_pilot_working_order(order):
+        if order is None or not self._manageable(order):
             self._set_status("manual_demo.error.working_order_changed")
             return
-        self._start("prepare", lambda execution: execution.prepare_pending_cancel(order.deal_id))
+        self._prepare_management(
+            order, lambda execution: execution.prepare_pending_cancel(order.deal_id),
+        )
 
     @QtCore.pyqtSlot(str)
     def confirm(self, ticket_id: str) -> None:
@@ -461,7 +557,12 @@ class ManualDemoController(QtCore.QObject):
             return execution.submit(pending, openings_blocked=openings_blocked)
 
         action = "submit_pending" if pending.action.startswith("pending_") else "submit"
-        self._start(action, submit)
+        terms = pending.cfd_contract
+        if terms is not None and pending.action in (DemoAction.OPEN, DemoAction.PENDING_CREATE):
+            if self._catalogue_terms(pending.epic) != terms:
+                self._set_status("manual_demo.error.changed")
+                return
+        self._start(action, submit, epic=pending.epic if terms else None, expected=terms)
 
     @QtCore.pyqtSlot(str)
     def cancel_confirmation(self, ticket_id: str) -> None:
@@ -480,6 +581,8 @@ class ManualDemoController(QtCore.QObject):
         self,
         action: str,
         operation: _ExecutionOperation,
+        *, epic: str | None = None, expected: VerifiedCfdContract | None = None,
+        currency: str | None = None,
     ) -> None:
         self.sync_context()
         scope = self._scope
@@ -495,7 +598,9 @@ class ManualDemoController(QtCore.QObject):
             self._set_submission_status(None)
         worker = _DemoWorker(
             scope,
-            lambda: self._execute(scope, action, operation),
+            lambda: self._execute(
+                scope, action, operation, epic=epic, expected=expected, currency=currency,
+            ),
             self,
             action=action,
         )
@@ -511,6 +616,8 @@ class ManualDemoController(QtCore.QObject):
         scope: _Scope,
         action: str,
         operation: _ExecutionOperation,
+        *, epic: str | None = None, expected: VerifiedCfdContract | None = None,
+        currency: str | None = None,
     ) -> _Outcome:
         try:
             def authorize_workspace_mutation() -> bool:
@@ -525,19 +632,65 @@ class ManualDemoController(QtCore.QObject):
             session = (
                 self._runtime.manual_live_session if live else self._runtime.manual_demo_session
             )
-            with session(scope.connection, scope.account_id) as broker:
-                if self._runtime.generation_id != scope.generation_id:
+            with ExitStack() as stack:
+                # An automatic cycle can briefly own the session. Only wait for
+                # acquisition in this worker. Never retry a broker operation.
+                for attempt in range(21):
+                    if workspace_authorized is not None and not workspace_authorized():
+                        return self._context_changed(action)
+                    try:
+                        broker = stack.enter_context(session(scope.connection, scope.account_id))
+                        break
+                    except RuntimeError as exc:
+                        reason = str(exc)
+                        if reason == "manual_demo.error.context_changed":
+                            return self._context_changed(action)
+                        if reason != "manual_demo.error.busy":
+                            raise
+                        if attempt == 20 or self._closing:
+                            if action in _SUBMISSION_ACTIONS:
+                                return _Outcome(
+                                    "", self._reconciliation_required,
+                                    submission_status=ManualDemoSubmissionStatus(
+                                        "manual_demo.submission.not_sent", reason
+                                    ),
+                                )
+                            return _Outcome(reason, self._reconciliation_required)
+                        time.sleep(0.05)
+                if self._runtime.generation_id != scope.generation_id or (
+                    workspace_authorized is not None and not workspace_authorized()
+                ):
                     return self._context_changed(action)
                 read_quote = (
                     self._runtime.read_manual_live_quote if live
                     else self._runtime.read_manual_demo_quote
                 )
+
+                native = expected.currency if expected else currency or scope.currency
+
+                def read_contract(target: str) -> DemoQuote | None:
+                    other = self._catalogue_terms(target) if target != epic else None
+                    denomination = native if target == epic else (
+                        other.currency if other else scope.currency
+                    )
+                    return self._runtime.read_manual_cfd_quote(
+                        scope.generation_id, scope.connection, target, denomination,
+                    )
+
+                def read_fx(denomination: str) -> DemoQuote | None:
+                    return self._runtime.read_cfd_fx_quote(
+                        scope.generation_id, scope.connection, scope.currency, denomination,
+                    )
+
                 execution = ManualDemoExecution(
                     broker, scope.account_id, self._journal,
                     lambda: read_quote(scope.generation_id),
                     references=self._references,
                     environment=scope.connection.environment,
                     portfolio_preferences=scope.workspace_preferences,
+                    account_currency=scope.currency,
+                    fx_quote=read_fx if self.workspace_managed else None,
+                    portfolio_quote=read_contract if self.workspace_managed else None,
                     opening_authorized=workspace_authorized,
                     mutation_authorized=workspace_authorized,
                     live_opening_armed=(
@@ -550,6 +703,14 @@ class ManualDemoController(QtCore.QObject):
                     assert isinstance(result, ManualDemoHistorySnapshot)
                     return _Outcome("", history=result)
                 try:
+                    if epic is not None:
+                        execution = execution.for_manual_cfd(
+                            epic, currency=native, quote=lambda: read_contract(epic),
+                            portfolio_quote=read_contract, fee_per_side=self._cfd_fee_reader(),
+                            allow_published_fee=not live,
+                        )
+                        if expected is not None and execution.verified_contract != expected:
+                            raise ManualDemoError("dealing_rules_changed")
                     result = operation(execution)
                 except ManualDemoError as exc:
                     code = exc.code if exc.code in _ERROR_CODES else "unavailable"
@@ -721,7 +882,7 @@ class ManualDemoController(QtCore.QObject):
                 ManualDemoWorkingOrderRow(
                     token, order.epic, order.direction.value, order.size, order.currency,
                     order.order_type, order.level, order.stop_distance, order.limit_distance,
-                    order.time_in_force, order.good_till_date_utc, is_pilot_working_order(order),
+                    order.time_in_force, order.good_till_date_utc, self._manageable(order),
                 )
                 for token, order in self._orders.items()
             )
@@ -752,8 +913,8 @@ class ManualDemoController(QtCore.QObject):
                 entry_level=position.level,
                 stop_level=position.stop_level,
                 currency=position.currency,
-                manageable=is_pilot_position(position),
-                stop_editable=_stop_editable(position),
+                manageable=self._manageable(position),
+                stop_editable=self._manageable(position) and _stop_editable(position),
                 limit_level=position.limit_level,
             )
             for token, position in self._positions.items()
@@ -822,7 +983,7 @@ def _history_row(activity: DemoActivity) -> ManualDemoHistoryRow | None:
 
 
 def _eligible_account(
-    connection: ActiveIGConnection, *, manual_live_enabled: bool = False,
+    connection: ActiveIGConnection, *, manual_live_enabled: bool = False, workspace: bool = False,
 ) -> str | None:
     adapter = connection.adapter
     environment = connection.environment
@@ -843,15 +1004,18 @@ def _eligible_account(
     if len(matches) != 1:
         return None
     account = matches[0]
-    if account.account_type == "CFD" and account.currency == PILOT_CURRENCY:
+    currency = account.currency
+    if account.account_type == "CFD" and (
+        currency == PILOT_CURRENCY or workspace and isinstance(currency, str)
+        and len(currency) == 3 and currency.isascii() and currency.isalpha() and currency.isupper()
+    ):
         return account_id
     return None
 
 
 def _stop_editable(position: DemoPosition) -> bool:
     return (
-        is_pilot_position(position)
-        and position.stop_level is not None
+        position.stop_level is not None
         and not position.controlled_risk
         and not position.trailing
     )
@@ -880,6 +1044,10 @@ def _confirmation(ticket: ManualDemoTicket, scope: _Scope) -> ManualDemoConfirma
             ticket.working_order.level if ticket.working_order is not None else None
         ),
         environment=scope.connection.environment,
+        currency=ticket.cfd_contract.currency if ticket.cfd_contract else PILOT_CURRENCY,
+        contract=ticket.cfd_contract, fx_rate=ticket.fx_rate,
+        estimated_loss_at_stop=ticket.estimated_loss_at_stop,
+        estimated_net_target_gain=ticket.estimated_net_target_gain,
         account_label=(
             f"…{scope.account_id[-2:]}"
             if scope.connection.environment is IGEnvironment.LIVE and len(scope.account_id) >= 4

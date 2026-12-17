@@ -128,7 +128,7 @@ class ManualDemoPositionsPanel(QtWidgets.QWidget):
             message = text("manual_demo.working")
         elif self._checked_at is not None:
             key = "positions.broker_checked" if self.table.rowCount() else "positions.broker_empty"
-            timestamp = self._checked_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            timestamp = self._checked_at.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
             message = text(key).format(timestamp=timestamp)
         elif self.refresh is not None:
             message = text("positions.broker_unchecked")

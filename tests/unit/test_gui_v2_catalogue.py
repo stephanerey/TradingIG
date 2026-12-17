@@ -1213,6 +1213,89 @@ def test_watchlist_five_minute_indicators_are_exact_and_do_not_need_a_scanner_si
         app.processEvents()
 
 
+def test_watchlist_keeps_indicator_popup_stable_while_bars_arrive() -> None:
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+
+    app = _application()
+    now = datetime(2026, 12, 15, 17, tzinfo=UTC)
+    epic = "CS.D.CFEGOLD.CEF.IP"
+    catalogue = build_catalogue_projection(
+        generation_id=0, query="fixture", generated_at_utc=now,
+        products=(TradableProduct(epic, "Spot Gold", ProductType.CASH_OR_DFB),),
+    )
+    language = LanguageManager("fr_FR")
+    page = WatchlistPage(language, "DEMO")
+    page.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    combo = page.indicator_panel_combo
+    view = combo.view()
+    view.window().setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+
+    def advance(first, last):
+        for index in range(first, last):
+            price = 100.0 + index / 10
+            page.apply_chart_update(ChartCandleUpdate(
+                epic=epic, interval="1MINUTE",
+                timestamp_ms=int(now.timestamp()) * 1000 + index * 60_000,
+                raw={
+                    **{f"BID_{key}": price for key in ("OPEN", "HIGH", "LOW", "CLOSE")},
+                    **{f"OFR_{key}": price + 0.4 for key in ("OPEN", "HIGH", "LOW", "CLOSE")},
+                },
+            ))
+        page._flush_chart_update()
+        app.processEvents()
+
+    try:
+        page.set_tracked_products(catalogue.rows)
+        page.show()
+        advance(0, 111)
+        assert combo.currentData() == "rsi" and combo.findData("macd") < 0
+        changed = QtTest.QSignalSpy(combo.currentIndexChanged)
+        removed = QtTest.QSignalSpy(combo.model().rowsRemoved)
+        combo.showPopup()
+        app.processEvents()
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Down)
+        assert view.currentIndex().data(QtCore.Qt.UserRole) == "atr"
+        for start in range(111, 176, 5):
+            advance(start, start + 5)
+            assert view.isVisible() and len(removed) == 0
+            assert view.currentIndex().data(QtCore.Qt.UserRole) == "atr"
+            assert combo.findData("macd") < 0
+        assert "35 bougies" in page.indicator_snapshot_label.text()
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Return)
+        app.processEvents()
+        assert combo.currentData() == "atr" and combo.findData("macd") > 0
+        assert page.chart._indicator_panel.label == "ATR 14"
+        assert len(changed) == 1
+        combo.setCurrentIndex(combo.findData("none"))
+        combo.showPopup()
+        advance(176, 181)
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Escape)
+        app.processEvents()
+        assert combo.currentData() == "none" and page.chart._indicator_panel is None
+
+        # Mouse hit target remains valid while the series is being updated.
+        combo.showPopup()
+        app.processEvents()
+        target = combo.model().index(combo.findData("macd"), 0)
+        point = view.visualRect(target).center()
+        QtTest.QTest.mouseMove(view.viewport(), point)
+        advance(181, 186)
+        assert view.indexAt(point) == target
+        QtTest.QTest.mouseClick(view.viewport(), QtCore.Qt.LeftButton, pos=point)
+        app.processEvents()
+        assert combo.currentData() == "macd"
+        assert page.chart._indicator_panel.label.startswith("MACD")
+        advance(186, 191)
+        assert combo.currentData() == "macd"
+    finally:
+        combo.hidePopup()
+        page.close()
+        language.close()
+        app.processEvents()
+
+
 def test_watchlist_projects_advisory_ai_context_with_scope_and_ttl_guards() -> None:
     from dataclasses import replace
     from decimal import Decimal
@@ -1515,7 +1598,7 @@ def test_scanner_market_tabs_follow_the_exact_catalogue_product(
         row.reference_epic
     )
     router.open_page("scanner")
-    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+    panel.table.activated.emit(panel.proxy.index(0, 0))
     assert router.current_key == "watchlist"
     assert changes == [(row.reference_epic,)]
 
@@ -1564,7 +1647,10 @@ def test_scanner_requires_an_explicit_choice_for_linked_products(monkeypatch, sw
         return items[1], True
 
     monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", choose)
-    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+    panel.table.selectRow(0)
+    panel.table.activated.emit(panel.proxy.index(0, 0))
+    assert router._followed_product_epics == ()
+    panel.follow_button.click()
     assert changes == ([] if switch_account else [("PRODUCT.SELL",)])
     assert router.current_key == ("scanner" if switch_account else "watchlist")
 
@@ -1593,7 +1679,10 @@ def test_scanner_keeps_the_current_page_when_only_unlinked_products_exist(monkey
     scanner = stack.currentWidget()
     scanner.tabs.setCurrentIndex(1)
     panel = scanner.tabs.currentWidget()
-    panel.table.doubleClicked.emit(panel.proxy.index(0, 0))
+    panel.table.selectRow(0)
+    panel.table.activated.emit(panel.proxy.index(0, 0))
+    assert router._followed_product_epics == ()
+    panel.follow_button.click()
 
     assert router.current_key == "scanner"
     assert len(messages) == 1 and row.reference_epic in messages[0]

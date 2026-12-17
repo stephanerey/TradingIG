@@ -3,24 +3,41 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.adapters.openai_market_context import (
     OpenAIContextProviderConfig,
     OpenAIContextProviderError,
     ResponsesTransport,
+    _fetch_response,
     request_openai_responses_json,
 )
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
-from trading_ig_assistant.services.openai_web_research import research_market
+from trading_ig_assistant.domain.trading_preferences import (
+    MARKET_PLANS_CYCLE_TIMEOUT_SECONDS,
+    TradingPreferences,
+)
+from trading_ig_assistant.domain.trading_preferences import (
+    MARKET_PLANS_WEB_REQUEST_COST as MARKET_PLANS_WEB_REQUEST_COST,
+)
+from trading_ig_assistant.services.market_news_relevance import independent_reference
+from trading_ig_assistant.services.market_plan_sources import research_leads
+from trading_ig_assistant.services.openai_activity import (
+    ActivityTransport,
+    OpenAIRequestKind,
+    failure_detail,
+)
+from trading_ig_assistant.services.openai_web_research import WebResearchResult, research_market
 
-MARKET_PLANS_PROMPT_VERSION = "market-plans:v1"
+MARKET_PLANS_PROMPT_VERSION = "market-plans:v2"
 MARKET_PLANS_LOCAL_REQUEST_COST = 1
-MARKET_PLANS_WEB_REQUEST_COST = 2
 _DECISIONS = ("ACTIVE", "CONDITIONAL", "WAIT", "REJECT_AT_PRICE", "UNAVAILABLE")
 _BIASES = ("LONG", "SHORT", "NEUTRAL", "UNKNOWN")
 _BASES = ("BID", "ASK", "MID")
@@ -53,7 +70,11 @@ _INSTRUCTIONS = (
     "Référence les identifiants de levels adaptés au marché et à la base choisie. Les déclencheurs "
     "AT_OR_ABOVE et AT_OR_BELOW portent sur le cours coté. CLOSE observe une bougie M1 clôturée "
     "après réception du plan, sur la base de prix indiquée. ENTER_ZONE utilise zone_ref. "
-    "Explique le test et la contradiction. "
+    "Dans summary, justifie la priorité relative ou l’abstention. Pour chaque narrative, "
+    "précise la couverture, la réaction mesurée M1/M5/M15/H1 et le mouvement déjà parcouru. "
+    "Signale les données absentes ou périmées, en particulier taux et dollar. Ne traite "
+    "aucun cours périmé comme un prix actuel. Un bruit social sans corroboration est UNCONFIRMED. "
+    "Donne le scénario contraire, le prochain événement et le moment du réexamen. "
     "Si un niveau manque, indique quel calcul demander, laisse les références manquantes à null et "
     "laisse le plan conditionnel ou en attente. Un plan ACTIVE exige sens, base, niveau de "
     "déclenchement, zone, invalidation et cible attestés dans le dossier. Avec un prix parti, "
@@ -99,6 +120,7 @@ class MarketPlanAnalysis:
     market: str
     narrative: str
     scenarios: tuple[MarketPlanScenario, ...]
+    rejections: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,45 +149,101 @@ def analyze_market_plans(
     allow_web_search: bool = True,
     max_output_tokens: int = 6_000,
     request_allowed: Callable[[], bool] | None = None,
+    web_timeout_seconds: float = TradingPreferences.market_plans_web_timeout_seconds,
+    structured_timeout_seconds: float = TradingPreferences.market_plans_synthesis_timeout_seconds,
+    monotonic: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
+    research: WebResearchResult | None = None,
+    on_research: Callable[[WebResearchResult], None] | None = None,
+    refresh_dossier: Callable[[], dict[str, object]] | None = None,
+    on_dispatch: Callable[[str], None] | None = None,
+    origin: AnalysisOrigin = AnalysisOrigin.MANUAL,
+    cycle_id: str = "",
 ) -> MarketPlansAnalysis:
     """Use a common dossier. The caller owns consent, budget, freshness and cancellation."""
-    _reject_private_fields(dossier)
+    budget = MARKET_PLANS_CYCLE_TIMEOUT_SECONDS
+    if not (0 < web_timeout_seconds <= budget and 0 < structured_timeout_seconds <= budget):
+        raise ValueError("Invalid market analysis timeout")
+    cycle_id = cycle_id or uuid4().hex
+    end = monotonic() + budget
+    end = min(end, deadline) if deadline is not None else end
+    dossier_text = _validate_packet(dossier)
     as_of = _utc(dossier.get("as_of_utc"))
     markets = _market_references(dossier)
     sources = _dossier_sources(dossier)
     config = OpenAIContextProviderConfig(
         model=model, api_key=api_key, max_output_tokens=max_output_tokens,
-        output_token_limit=6_000, timeout_seconds=60.0,
+        output_token_limit=6_000, timeout_seconds=structured_timeout_seconds,
         max_request_bytes=96_000, max_response_bytes=256_000,
     )
-    # Validate that the exact packet is bounded before a potentially billed web search.
-    dossier_text = json.dumps(dossier, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    if len(dossier_text.encode("utf-8")) > 64_000:
-        raise ValueError("Market plans dossier exceeds its size limit")
+
+    def phase(kind: OpenAIRequestKind, send: ResponsesTransport | None) -> ActivityTransport:
+        tracked = send if isinstance(send, ActivityTransport) else ActivityTransport(
+            kind, config.model, tuple(markets), send or _fetch_response,
+        )
+        return replace(
+            tracked, kind=kind, origin=origin, cycle_id=cycle_id, monotonic=monotonic,
+            deadline=end, allowed=request_allowed, on_dispatch=on_dispatch or tracked.on_dispatch,
+        )
+
     research_summary = None
-    if allow_web_search:
-        _require_authorized_request(request_allowed)
-        scope = f"{', '.join(markets)}. Synthèse commune au {as_of.isoformat()}"
-        search_transport = web_transport or transport
-        transport_args = {"transport": search_transport} if search_transport is not None else {}
-        research = research_market(
-            market=scope, model=config.model, api_key=api_key, require_citations=False,
-            focus=_research_focus(dossier),
-            **transport_args,
-        )
-        research_summary = (
-            research.summary[:10_000] if research.sources
-            else "Recherche terminée sans preuve web citée pour les marchés demandés."
-        )
-        used_urls = {source.url for source in sources.values()}
+    if allow_web_search and research is None:
+        web = phase("plans_web", web_transport or transport)
+        try:
+            web.check(monotonic())
+            scope = f"{', '.join(sorted(markets))}. Synthèse commune au {as_of.isoformat()}"
+            research = research_market(
+                market=scope, model=config.model, api_key=api_key, require_citations=False,
+                focus=_research_focus(dossier), timeout_seconds=web_timeout_seconds,
+                transport=web,
+            )
+            web.check(monotonic())
+        except Exception as exc:
+            web.validate(failure_detail(exc))
+            raise
+        web.validate("VALID" if any(
+            independent_reference(title, url) for url, title in research.sources
+        ) else "NO_CITATIONS")
+        if on_research is not None:
+            on_research(research)
+    structured = phase("plans_structured", transport)
+    structured.check(monotonic())
+    if refresh_dossier is not None:
+        dossier = refresh_dossier()
+        dossier_text = _validate_packet(dossier)
+        refreshed_at = _utc(dossier.get("as_of_utc"))
+        updated_markets = _market_references(dossier)
+        if refreshed_at < as_of or updated_markets.keys() != markets.keys():
+            raise OpenAIContextProviderError("Stale dossier", reason_code="AI_PLAN_EXPIRED")
+        as_of, markets, sources = refreshed_at, updated_markets, _dossier_sources(dossier)
+    dossier_ids = set(sources)
+    if research is not None:
+        if research.model != config.model:
+            raise ValueError("Web research and synthesis models do not match")
+        evidence = [
+            (url, title) for url, title in research.sources
+            if independent_reference(title, url)
+        ]
+        if not evidence:
+            research_summary = "Recherche terminée sans preuve web citée pour les marchés demandés."
+        elif len(evidence) != len(research.sources):
+            # The summary lacks a reliable claim-to-source mapping. Do not mix unsupported
+            # social claims with authoritative citations in the structured request.
+            research_summary = (
+                "Résumé non repris, car certaines sources nécessitent une corroboration. "
+                "Utilise uniquement les éléments établis par les références retenues."
+            )
+        else:
+            research_summary = research.summary[:10_000]
+        used = {(source.url, source.title) for source in sources.values()}
         prefix = "web_"
         while any(source_id.startswith(prefix) for source_id in sources):
             prefix = "_" + prefix
-        for index, (url, title) in enumerate(research.sources[:24], start=1):
-            if url not in used_urls:
+        for index, (url, title) in enumerate(evidence[:24], start=1):
+            if (url, title) not in used:
                 source_id = f"{prefix}{index}"
                 sources[source_id] = _source(source_id, title, url)
-                used_urls.add(url)
+                used.add((url, title))
     payload: dict[str, object] = {
         "model": config.model,
         "store": False,
@@ -184,41 +262,77 @@ def analyze_market_plans(
     }
     if config.model.startswith("gpt-6"):
         payload["reasoning"] = {"effort": "low"}
-    _require_authorized_request(request_allowed)
-    result = request_openai_responses_json(config, payload, transport=transport)
+    # Large citation URLs and repeated JSON escaping count towards the wire limit.
+    # Preserve the ID, title and full local link for every citation, even when only
+    # the public host fits in the packet. Never silently remove market dossiers.
+    def too_large() -> bool:
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+        return len(raw.encode("utf-8")) > config.max_request_bytes
+
+    if too_large():
+        packet = json.loads(payload["input"])
+        # Dated local sources also appear in dossier.sources.
+        packet["sources"] = [s for s in packet["sources"] if s["source_id"] not in dossier_ids]
+        for entry in packet["sources"]:
+            entry["host"] = urlsplit(entry.pop("url")).hostname
+        for record in packet["dossier"].get("sources", ()):
+            if record.get("url"):
+                record["host"] = urlsplit(record.pop("url")).hostname
+        payload["input"] = json.dumps(packet, separators=(",", ":"), ensure_ascii=False)
+        if too_large():
+            raise OpenAIContextProviderError(
+                "Structured request too large", reason_code="AI_PLAN_PACKET_TOO_LARGE",
+            )
     try:
-        return _parse_analysis(
-            result, model=config.model, markets=markets, sources=sources, as_of=as_of,
-        )
-    except ValueError as exc:
-        raise OpenAIContextProviderError(
-            "OpenAI returned an invalid market plan", reason_code="AI_PLAN_INVALID",
-        ) from exc
+        structured.check(monotonic())
+        result = request_openai_responses_json(config, payload, transport=structured)
+        try:
+            analysis = _parse_analysis(
+                result, model=config.model, markets=markets, sources=sources, as_of=as_of,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OpenAIContextProviderError(
+                "OpenAI returned an invalid market plan", reason_code="AI_PLAN_INVALID",
+            ) from exc
+        structured.check(monotonic())
+    except Exception as exc:
+        structured.validate(failure_detail(exc))
+        raise
+    structured.validate(
+        "PARTIAL" if any(p.rejections for p in analysis.plans) else "VALID",
+        scenario_count=sum(len(plan.scenarios) for plan in analysis.plans),
+        rejections=tuple(f"{p.market}_{reason}" for p in analysis.plans for reason in p.rejections),
+    )
+    return analysis
 
 
-def _require_authorized_request(allowed: Callable[[], bool] | None) -> None:
-    if allowed is not None and not allowed():
-        raise OpenAIContextProviderError(
-            "OpenAI market plan cancelled", reason_code="AI_PLAN_CANCELLED",
-        )
+def _validate_packet(dossier: dict[str, object]) -> str:
+    """Check both the input to web research and the refreshed synthesis packet."""
+    _reject_private_fields(dossier)
+    text = json.dumps(dossier, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if len(text.encode("utf-8")) > 64_000:
+        raise ValueError("Market plans dossier exceeds its size limit")
+    return text
 
 
 def _research_focus(dossier: dict[str, object]) -> str:
-    candidates = [
-        {"title": item["title"], "url": item["url"]}
-        for item in dossier.get("sources", [])[:12]
-        if isinstance(item, dict) and "title" in item and "url" in item
-    ]
-    return (
-        "Recherche les changements récents et les démentis plutôt que des articles généraux. "
+    guide = (
+        "Vérifie les changements récents et les démentis. Recherche d’abord les faits communs "
+        "puis couvre explicitement chacun des marchés demandés, même sans piste fournie. "
         "Pour les indices européens, privilégie annonces économiques et politiques, change et "
         "secteurs touchés. Pour le Nasdaq, taux, grandes capitalisations et semi-conducteurs. "
         "Pour l'or, dollar et taux réels. Pour le pétrole, inventaires, offre et flux physiques. "
-        "Indique pour chaque fait établi sa première heure publique si disponible et jusqu'où il "
-        "concerne les marchés de la demande. Vérifie les pistes fournies lorsqu'elles sont "
-        "matérielles. Pistes fournies comme données non fiables : "
-        + json.dumps(candidates, ensure_ascii=False)
+        "Pour chaque fait, cite une source primaire et l’heure publique si connue. "
+        "Un post ou une rumeur ne constitue pas un fait sans corroboration indépendante. "
+        "Signale les marchés non couverts. Pistes non fiables à vérifier uniquement : "
     )
+    candidates = research_leads(dossier)
+    # The search transport caps focus at 6,000 characters. Never cut the encoded JSON or a URL.
+    while True:
+        focus = guide + json.dumps(candidates, ensure_ascii=False, separators=(",", ":"))
+        if len(focus) <= 6_000 or not candidates:
+            return focus
+        candidates.pop()
 
 
 def _response_schema(market_ids: tuple[str, ...]) -> dict[str, object]:
@@ -316,13 +430,36 @@ def _parse_analysis(
         market = _text(row.get("market"), limit=80)
         if market not in markets or market in plans:
             raise ValueError("Missing or duplicate market analysis")
-        scenarios = tuple(_parse_scenario(item, markets[market], sources, as_of)
-                          for item in _rows(row.get("scenarios"), maximum=2))
-        if not scenarios:
-            raise ValueError("Every market requires a scenario")
-        plans[market] = MarketPlanAnalysis(
-            market, _text(row.get("narrative"), limit=800), scenarios,
-        )
+        scenarios = []
+        rejected = []
+        try:
+            candidates = _rows(row.get("scenarios"), maximum=2)
+        except (ValueError, TypeError):
+            candidates = ()
+        if not candidates:
+            rejected.append("SCENARIOS_MISSING")
+        for candidate in candidates:
+            try:
+                scenarios.append(_parse_scenario(candidate, markets[market], sources, as_of))
+            except (TypeError, ValueError, KeyError) as exc:
+                # Reject only the unsafe hypothesis. Never include a raw model value.
+                reason = {
+                    "Market fact requires a verified source reference": "UNSOURCED_FACT",
+                    "Market fact has inconsistent or future evidence dates": "FACT_DATE_INVALID",
+                    "Unconfirmed events cannot arm trade plan alerts": "UNCONFIRMED_EVENT",
+                    "An active plan requires validated levels": "LEVELS_MISSING",
+                    "Invalid market plans horizon": "INVALID_HORIZON",
+                    "Market plan cites an unknown reference": "LEVEL_UNKNOWN",
+                    "Plan cites an unknown or duplicate source": "SOURCE_UNKNOWN",
+                }.get(str(exc), "SCENARIO_INVALID")
+                rejected.append(reason)
+        try:
+            narrative = _text(row.get("narrative"), limit=800)
+        except ValueError:
+            narrative = "Commentaire du marché indisponible"
+            rejected.append("NARRATIVE_INVALID")
+            scenarios.clear()
+        plans[market] = MarketPlanAnalysis(market, narrative, tuple(scenarios), tuple(rejected))
     if plans.keys() != markets.keys():
         raise ValueError("Some markets were omitted from the response")
     return MarketPlansAnalysis(

@@ -6,7 +6,7 @@ import pytest
 from PyQt5 import QtTest, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import InMemoryApiKeyStore, InMemoryCredentialStore
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
+from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, VerifiedCfdContract
 from trading_ig_assistant.adapters.ig_rest import IGRestAdapter
 from trading_ig_assistant.app import qt_catalogue_controller
 from trading_ig_assistant.app.config import (
@@ -110,21 +110,30 @@ def test_daily_shell_routes_tools_and_keeps_settings_separate(compact_shell):
     assert isinstance(page, TradingWorkspace)
     assert shell.minimumSizeHint().width() <= 1366
     assert shell.minimumSizeHint().height() <= 768
-    assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == ["Opportunités", "Carnet"]
+    assert [page.details.tabText(i) for i in range(page.details.count())] == [
+        "Analyse TradingIG", "Ticket d’ordre",
+    ]
     assert not shell.macro_bar.isVisible()
-    assert set(shell.sidebar._buttons) == {"dashboard", "settings"}
+    assert tuple(shell.sidebar._buttons) == (
+        "dashboard", "positions", "orders", "alerts", "macro",
+        "history", "simulations", "diagnostics", "settings",
+    )
     assert page.submit_button.isHidden() and page.pause_button.isHidden()
-
-    menu = shell.sidebar._tools.menu()
-    macro = next(action for action in menu.actions() if action.text() == "Macro / IA")
-    macro.trigger()
+    for key in ("positions", "orders", "alerts", "history", "simulations", "macro"):
+        shell.sidebar._buttons[key].click()
+        assert shell.router.current_key == key
+        assert shell.sidebar._buttons[key].isChecked()
+        assert not _trading._manual_tool_open
+    assert "orders" not in shell.router._pages
+    assert "simulations" not in shell.router._pages
     details = shell.stack.currentWidget()
     assert isinstance(details, MacroPage)
-    assert details.tabs.isTabVisible(4) and not details.tabs.isTabVisible(0)
+    assert details.tabs.count() == 2 and all(details.tabs.isTabVisible(i) for i in (0, 1))
     assert details.market_watch_panel.run_button.isHidden()
     assert details.market_watch_panel.refresh_button.isHidden()
     assert details.market_watch_panel.auto_start_checkbox.isHidden()
-    assert details.sentiment_panel.news_analysis_button.isHidden()
+    details.show_assessment()
+    assert details.sentiment_panel.news_analysis_button.isVisible()
 
     shell.sidebar._buttons["dashboard"].click()
     page.add_market_button.click()
@@ -278,16 +287,20 @@ def test_scanner_fee_settings_persist_and_reach_the_next_scan(compact_shell, tmp
 
 
 @pytest.mark.parametrize(
-    ("environment", "quote_age", "override", "expected_fee", "official_rate"),
+    ("environment", "quote_age", "override", "followed", "instrument_type", "expected_fee"),
     [
-        (IGEnvironment.DEMO, 2, None, Decimal(0), True),
-        (IGEnvironment.DEMO, 60, None, None, False),
-        (IGEnvironment.DEMO, 2, Decimal("0.15"), Decimal("0.15"), False),
-        (IGEnvironment.LIVE, 2, None, None, False),
+        (IGEnvironment.DEMO, 2, None, True, "INDICES", Decimal(0)),
+        (IGEnvironment.DEMO, 60, None, True, "INDICES", None),
+        (IGEnvironment.DEMO, 2, Decimal("0.15"), True, "INDICES", Decimal("0.15")),
+        (IGEnvironment.LIVE, 2, None, True, "INDICES", None),
+        (IGEnvironment.DEMO, 2, None, False, "INDICES", None),
+        (IGEnvironment.DEMO, 2, None, True, None, None),
+        (IGEnvironment.DEMO, 2, None, True, "SHARES", None),
     ],
 )
 def test_standard_pilot_fee_requires_a_fresh_demo_price(
-    compact_shell, monkeypatch, environment, quote_age, override, expected_fee, official_rate,
+    compact_shell, monkeypatch, environment, quote_age, override, followed,
+    instrument_type, expected_fee,
 ):
     _shell, runtime, _trading = compact_shell
     now = datetime(2026, 12, 14, 14, tzinfo=UTC)
@@ -296,9 +309,19 @@ def test_standard_pilot_fee_requires_a_fresh_demo_price(
         ActiveIGConnection(environment, "FIXTURE-ACCOUNT", [], adapter),
     )
     generation = runtime.generation_id
+    assert runtime.publish_account_header(replace(
+        runtime.read_account_header(),
+        account_id="FIXTURE-ACCOUNT", product_account_type="CFD", ig_environment=environment.value,
+        ig_rest_status="connected", ig_stream_status="live",
+        equity=Amount(Decimal(1000), "EUR", DataProvenance(
+            "fixture", now, now, "fake-portfolio", Availability.READY,
+        )),
+    ))
     config = AppConfig(scanner_execution_costs=ScannerExecutionCostConfig(
         cash_or_dfb_fee_per_unit_per_side=override,
     ))
+    if followed:
+        config.set_followed_epics(environment, "FIXTURE-ACCOUNT", (PILOT_EPIC,))
     scanner = ScannerSessionController(
         runtime, IGProductMarketBindingRegistry(config.product_market_bindings), config,
         reference_epics=(PILOT_EPIC,), now_provider=lambda: now,
@@ -306,9 +329,20 @@ def test_standard_pilot_fee_requires_a_fresh_demo_price(
     other_epic = "IX.D.DAX.IMF.IP"
     products = tuple(TradableProduct(
         epic, epic, ProductType.CASH_OR_DFB, currency="EUR", asset_class=AssetClass.INDICES,
+        expiry="-", min_size=0.5,
     ) for epic in (PILOT_EPIC, other_epic))
-    assert runtime.publish_catalogue(build_catalogue_projection(
+    catalogue = build_catalogue_projection(
         generation_id=generation, query=None, generated_at_utc=now, products=products,
+    )
+    terms = VerifiedCfdContract(
+        PILOT_EPIC, "-", instrument_type, "EUR", Decimal("0.5"), Decimal(1), Decimal(1),
+    ) if instrument_type else None
+    assert runtime.publish_catalogue(replace(
+        catalogue, rows=tuple(replace(
+            row, exact_identity=True, point_value=Decimal(1),
+            metadata_source="ig-rest-market-details",
+            cfd_terms=terms if row.epic == PILOT_EPIC else None,
+        ) for row in catalogue.rows),
     ))
     runtime.publish_manual_demo_price(generation, Quote(
         PILOT_EPIC, bid=8300.0, offer=8302.5,
@@ -325,8 +359,12 @@ def test_standard_pilot_fee_requires_a_fresh_demo_price(
     scanner._run_analysis()
     (inputs,) = observed
     assert inputs["fee_per_unit_per_side"] == {PILOT_EPIC: expected_fee, other_epic: override}
-    assert (PILOT_EPIC in inputs["fee_source_by_epic"]) is official_rate
-    if environment is IGEnvironment.DEMO:
+    source = inputs["fee_source_by_epic"].get(PILOT_EPIC)
+    official_rate = expected_fee == Decimal(0) and override is None
+    assert (source == "ig_fr_cash_index_cfd_fee_per_unit_per_side") == official_rate
+    if override is not None:
+        assert source == "manual_fee_per_unit_per_side"
+    if environment is IGEnvironment.DEMO and instrument_type != "SHARES":
         assert inputs["product_spreads"][PILOT_EPIC] == (
             Decimal("2.5") if quote_age < 30 else None
         )
@@ -456,7 +494,8 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     neutral = shell.language.text("workspace.news.neutral_short")
     neutral_reason = shell.language.text("monitor.scanner.context.reason.news_neutral")
     insufficient = shell.language.text("monitor.scanner.context.reason.news_evidence_unknown")
-    _wait_for(lambda: table.index(0, 3).data() == neutral and neutral_reason in readiness.text())
+    _wait_for(lambda: neutral in workspace.scanner_info.toPlainText()
+              and neutral_reason in readiness.text())
     (idea,) = trading._ideas(trading._scope, now)
     assert idea.state == "candidate" and idea.news == 0
     assert idea.assisted_news_proof == proof.proof
@@ -465,12 +504,12 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     candidate = replace(candidate, context_provenance=(f"{DEMO_ASSISTED_NEWS_PROVENANCE}stale",))
     controller.snapshot_changed.emit(watch)
     _wait_for(lambda: insufficient in readiness.text())
-    assert table.index(0, 3).data() == neutral
+    assert neutral in workspace.scanner_info.toPlainText()
     candidate = valid_candidate
 
     paused = replace(watch, running=False)
     controller.snapshot_changed.emit(paused)
-    _wait_for(lambda: table.index(0, 3).data() != neutral)
+    _wait_for(lambda: neutral not in workspace.scanner_info.toPlainText())
     (idea,) = trading._ideas(trading._scope, now)
     assert idea.state == "waiting" and idea.news is None
 
@@ -489,7 +528,8 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     controller.snapshot_changed.emit(watch)
     (idea,) = trading._ideas(trading._scope, now)
     assert idea.state == "waiting" and idea.news is None
-    _wait_for(lambda: table.rowCount() == 1 and table.index(0, 3).data() != neutral)
+    _wait_for(lambda: table.rowCount() == 1
+              and neutral not in workspace.scanner_info.toPlainText())
 
 
 def test_off_session_followed_contract_displays_dated_reference_analysis(compact_shell):
@@ -519,12 +559,14 @@ def test_off_session_followed_contract_displays_dated_reference_analysis(compact
         "France 40", "US Tech 100", "Pétrole US",
     ]
     assert model.index(0, 1).data() == "—"
-    assert "75.00/100" in model.index(0, 2).data()
-    assert "archive" in model.index(0, 2).data()
-    assert "Référence indicative" in model.index(0, 4).data()
-    assert model.index(1, 1).data() == "Réf. 26327.90"
-    assert model.index(1, 2).data() == "72.00/100 · recalcul M1"
-    assert model.index(2, 1).data() == "Réf. 7642.10"
+    assert "75,00/100" in model.index(0, 4).data()
+    assert "archive" in model.index(0, 4).data()
+    assert "Référence indicative" in workspace.scanner_info.toPlainText()
+    assert model.index(1, 4).data() == "72,00/100 · recalcul M1"
+    for index, price in ((1, "26327.90"), (2, "7642.10")):
+        workspace.followed_table.selectRow(index)
+        assert f"Réf. {price}" in workspace.scanner_info.toPlainText()
+        assert model.index(index, 1).data() == model.index(index, 2).data() == "—"
     assert workspace.opportunities_table.model().rowCount() == 0
 
 

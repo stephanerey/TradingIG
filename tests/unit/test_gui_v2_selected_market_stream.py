@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from threading import Thread
 
 import pytest
 from PyQt5 import QtCore, QtWidgets
@@ -37,7 +38,10 @@ from trading_ig_assistant.domain.market_data import (
     ChartCandleUpdate,
     Quote,
 )
-from trading_ig_assistant.domain.market_navigation import IGProductMarketBinding
+from trading_ig_assistant.domain.market_navigation import (
+    IGProductMarketBinding,
+    initial_ig_reference_epics,
+)
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.services.market_navigation_catalog_service import (
@@ -498,6 +502,225 @@ def test_followed_exact_product_keeps_price_stream_when_it_is_also_a_chart_refer
         "1MINUTE",
     )
     assert "IX.D.NASDAQ.IFD.IP" in adapters[0].subscriptions[-1]
+
+
+_NASDAQ_FOLLOWED = "IX.D.NASDAQ.IEN.IP"
+_NASDAQ_REFERENCE = "IX.D.NASDAQ.IFD.IP"
+_PRICE_TIME = datetime(2026, 12, 17, 7, 20, tzinfo=UTC)
+
+
+def _plans_stream(
+    *, references: tuple[str, ...] = (_NASDAQ_REFERENCE,),
+    products: tuple[str, ...] = (_NASDAQ_FOLLOWED,),
+    price_capacity: int = 39,
+):
+    runtime = _runtime_with_catalogue()
+    runtime.publish_catalogue(build_catalogue_projection(
+        generation_id=runtime.generation_id, query=None, generated_at_utc=_PRICE_TIME,
+        products=tuple(
+            TradableProduct(epic, epic, ProductType.CASH_OR_DFB, asset_class=AssetClass.INDICES)
+            for epic in products
+        ),
+    ))
+    adapters: list[FakeStreamAdapter] = []
+    controller = CatalogueMarketStreamController(
+        runtime,
+        adapter_factory=lambda _session, _account, sink: (
+            adapters.append(FakeStreamAdapter(sink)) or adapters[-1]
+        ),
+        now_provider=lambda: _PRICE_TIME,
+        chart_epics=references, plan_price_epics=references,
+        item_budget=price_capacity,
+    )
+    coverage = []
+    controller.reference_coverage.connect(coverage.append)
+    return runtime, controller, adapters, coverage
+
+
+@pytest.mark.parametrize("include_ifd", [False, True])
+def test_plans_nasdaq_ien_and_ifd_have_separate_price_and_chart_routes(include_ifd) -> None:
+    app = _application()
+    products = (_NASDAQ_FOLLOWED, _NASDAQ_REFERENCE) if include_ifd else (_NASDAQ_FOLLOWED,)
+    runtime, controller, adapters, coverage = _plans_stream(products=products)
+    exact, advisory, charts = [], [], []
+    controller.quote_received.connect(exact.append)
+    controller.reference_price.connect(advisory.append)
+    controller.chart_update_received.connect(charts.append)
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    controller.sync_scope(products, len(products))
+    assert adapters[0].subscriptions == [[_NASDAQ_FOLLOWED, _NASDAQ_REFERENCE]]
+    assert adapters[0].chart_subscriptions == [([_NASDAQ_REFERENCE], "1MINUTE")]
+    assert coverage[-1] == {_NASDAQ_REFERENCE: ("demandé", "demandé")}
+
+    sink = adapters[0].sink
+    now_ms = int(_PRICE_TIME.timestamp() * 1000)
+    followed = Quote(_NASDAQ_FOLLOWED, 26567.4, 26569.9, timestamp_ms=now_ms)
+    sink.on_quote(followed)
+    for remaining in range(120, 0, -1):
+        sink.on_chart(ChartCandleUpdate(
+            _NASDAQ_REFERENCE, "1MINUTE", timestamp_ms=now_ms - remaining * 60_000,
+            close=26000.0, end_of_candle=True,
+            raw={"BID_CLOSE": "25999", "OFR_CLOSE": "26001"},
+        ))
+    app.processEvents()
+    assert len(charts) == 120
+    assert exact == [followed]
+    assert advisory == []  # neither the watched price nor 120 two-sided CHARTs are IFD PRICE
+    scanner, catalogue = runtime.read_scanner(), runtime.read_catalogue()
+    reference = Quote(_NASDAQ_REFERENCE, 26580.0, 26584.0, timestamp_ms=now_ms)
+    sink.on_quote(reference)
+    app.processEvents()
+    assert advisory == [reference] and exact == [followed]
+    assert runtime.read_scanner() == scanner and runtime.read_catalogue() == catalogue
+    execution = runtime.read_scanner_cfd_quote
+    args = runtime.generation_id, runtime.active_ig_connection
+    assert execution(*args, _NASDAQ_FOLLOWED, "USD").bid == Decimal("26567.4")
+    assert execution(*args, _NASDAQ_REFERENCE, "USD") is None
+    controller.stop()
+    assert coverage[-1] == {_NASDAQ_REFERENCE: ("interrompu", "interrompu")}
+
+
+@pytest.mark.parametrize("capacity", [39, 2])
+def test_plans_stream_caps_shared_account_price_chart_budget_and_reports_missing_slots(
+    capacity: int,
+) -> None:
+    app = _application()
+    refs = initial_ig_reference_epics()
+    products = (_NASDAQ_FOLLOWED,) + tuple(f"PRODUCT.{index}" for index in range(45))
+    _, controller, adapters, coverage = _plans_stream(
+        products=products, references=refs, price_capacity=capacity,
+    )
+    counts = []
+    controller.coverage_changed.connect(lambda *args: counts.append(args))
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    app.processEvents()
+    requested = min(1 + len(refs), capacity)
+    assert counts[-1][1:] == (requested + len(refs), 0, requested + len(refs))
+    controller.sync_scope(products, len(products))
+    prices = adapters[0].subscriptions[-1]
+    charts, scale = adapters[0].chart_subscriptions[-1]
+    assert charts == list(refs) and scale == "1MINUTE"
+    assert 1 + len(prices) + len(charts) <= 40
+    assert len(set(prices)) == len(prices) == min(capacity, 39 - len(refs))
+    assert prices[:requested] == [_NASDAQ_FOLLOWED, *refs[:requested - 1]]
+    assert coverage[-1] == {
+        epic: ("demandé" if epic in prices else "hors abonnement", "demandé")
+        for epic in refs
+    }
+    controller.stop()
+
+
+@pytest.mark.parametrize("price_error", ["21 Invalid group", "-1 Insufficient permissions"])
+def test_plans_distinguish_denied_references_and_reject_late_ticks(price_error: str) -> None:
+    app = _application()
+    refs = (_NASDAQ_REFERENCE, "CC.D.CL.UEF.IP")
+    _, controller, adapters, coverage = _plans_stream(references=refs)
+    advisory, charts = [], []
+    controller.reference_price.connect(advisory.append)
+    controller.chart_update_received.connect(charts.append)
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    sink = adapters[0].sink
+    sink.on_stream_error(f"Subscription error for PRICE: {price_error}")
+    sink.on_stream_error(f"Subscription error for PRICE:{refs[0]}: {price_error}")
+    sink.on_stream_error(
+        "Subscription error for CHART:2-markets:1MINUTE: -1 Insufficient permissions"
+    )
+    sink.on_stream_error(
+        f"Subscription error for CHART:{refs[1]}:1MINUTE: -1 Insufficient permissions"
+    )
+    app.processEvents()
+    assert adapters[0].individual_market_subscriptions == [[_NASDAQ_FOLLOWED, *refs]]
+    assert coverage[-1] == {refs[0]: ("refusé", "demandé"), refs[1]: ("demandé", "refusé")}
+    for epic in refs:
+        sink.on_quote(Quote(epic, 1, 2, timestamp_ms=int(_PRICE_TIME.timestamp() * 1000)))
+        sink.on_chart(ChartCandleUpdate(epic, "1MINUTE", timestamp_ms=1_794_233_000_000, close=1))
+    app.processEvents()
+    assert [price.epic for price in advisory] == [refs[1]]
+    assert [chart.epic for chart in charts] == [refs[0]]
+    controller.stop()
+
+
+def test_plans_single_chart_denial_preserves_exact_followed_price() -> None:
+    app = _application()
+    runtime, controller, adapters, coverage = _plans_stream(products=(_NASDAQ_REFERENCE,))
+    controller.track_epics((_NASDAQ_REFERENCE,))
+    sink = adapters[0].sink
+    price = Quote(_NASDAQ_REFERENCE, 26580, 26581, timestamp_ms=int(_PRICE_TIME.timestamp() * 1000))
+    sink.on_quote(price)
+    args = runtime.generation_id, runtime.active_ig_connection, _NASDAQ_REFERENCE, "USD"
+    assert runtime.read_scanner_cfd_quote(*args) is not None
+    sink.on_stream_error(
+        f"Subscription error for CHART:{_NASDAQ_REFERENCE}:1MINUTE: -1 Insufficient permissions"
+    )
+    app.processEvents()
+    assert coverage[-1][_NASDAQ_REFERENCE] == ("demandé", "refusé")
+    assert runtime.read_scanner_cfd_quote(*args) is not None
+    controller.stop()
+
+
+def test_plans_ignore_old_bridge_even_if_connection_replaced_in_same_generation() -> None:
+    app = _application()
+    runtime, controller, adapters, coverage = _plans_stream()
+    advisory, charts = [], []
+    controller.reference_price.connect(advisory.append)
+    controller.chart_update_received.connect(charts.append)
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    old_sink = adapters[0].sink
+    old_sink.on_stream_error("Subscription error for PRICE: 21 Invalid group")
+    old_sink.on_stream_error(f"Subscription error for PRICE:{_NASDAQ_REFERENCE}: 21 Invalid group")
+    assert coverage[-1][_NASDAQ_REFERENCE][0] == "refusé"
+    price = Quote(_NASDAQ_REFERENCE, 26580, 26581, timestamp_ms=int(_PRICE_TIME.timestamp() * 1000))
+    chart = ChartCandleUpdate(_NASDAQ_REFERENCE, "1MINUTE", timestamp_ms=price.timestamp_ms)
+
+    def send_ticks(sink):
+        sink.on_quote(price)
+        sink.on_chart(chart)
+        if sink is old_sink:
+            sink.on_stream_status("DISCONNECTED")
+            sink.on_stream_error("Subscription error for PRICE: 21 Invalid group")
+
+    # Queue actual worker events on Qt, then reconnect before delivery.
+    old_worker = Thread(target=send_ticks, args=(old_sink,))
+    old_worker.start()
+    old_worker.join()
+    runtime.replace_ig_connection_for_legacy_migration(
+        replace(runtime.active_ig_connection, adapter=FakeRestAdapter())
+    )
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    assert adapters[0].stopped == 1
+    assert adapters[1].subscriptions == [[_NASDAQ_FOLLOWED, _NASDAQ_REFERENCE]]
+    app.processEvents()
+    assert not charts and not advisory
+    assert not adapters[1].individual_market_subscriptions
+    assert coverage[-1][_NASDAQ_REFERENCE] == ("demandé", "demandé")
+    new_worker = Thread(target=send_ticks, args=(adapters[1].sink,))
+    new_worker.start()
+    new_worker.join()
+    app.processEvents()
+    assert charts == [chart] and advisory == [price]
+    controller.stop()
+
+
+def test_unfollowing_exact_price_keeps_plans_without_stale_execution_evidence() -> None:
+    app = _application()
+    runtime, controller, adapters, _ = _plans_stream(products=(_NASDAQ_REFERENCE,))
+    exact, advisory = [], []
+    controller.quote_received.connect(exact.append)
+    controller.reference_price.connect(advisory.append)
+    controller.track_epics((_NASDAQ_REFERENCE,))
+    sink = adapters[0].sink
+    price = Quote(_NASDAQ_REFERENCE, 26580, 26581, timestamp_ms=int(_PRICE_TIME.timestamp() * 1000))
+    sink.on_quote(price)
+    app.processEvents()
+    args = runtime.generation_id, runtime.active_ig_connection, _NASDAQ_REFERENCE, "USD"
+    assert runtime.read_scanner_cfd_quote(*args) is not None
+    controller.track_epics(())
+    updated = replace(price, bid=26579)
+    sink.on_quote(updated)
+    app.processEvents()
+    assert exact == [price] and advisory == [updated]
+    assert runtime.read_scanner_cfd_quote(*args) is None
+    controller.stop()
 
 
 def test_account_stream_tick_updates_header_and_dashboard() -> None:
@@ -979,15 +1202,15 @@ def test_scanner_reuses_closed_progress_during_an_active_minute(
         ingest = controller.ingest_chart_update
 
     input_snapshots = []
-    project = qt_scanner_session_controller.chart_series_to_closed_indicator_input
+    project = qt_scanner_session_controller.closed_continuous_candles
 
     def observe_projection(series):
         result = project(series)
-        input_snapshots.append(result.candles)
+        input_snapshots.append(result)
         return result
 
     monkeypatch.setattr(
-        qt_scanner_session_controller, "chart_series_to_closed_indicator_input", observe_projection,
+        qt_scanner_session_controller, "closed_continuous_candles", observe_projection,
     )
     monkeypatch.setattr(controller, "_run_analysis", lambda **_kwargs: None)
 

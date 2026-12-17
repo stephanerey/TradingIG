@@ -74,6 +74,9 @@ class AccountHeader(QtWidgets.QFrame):
         self.setProperty("role", "panel")
         self._language = language
         self._snapshot: AccountHeaderVM | None = None
+        self._workspace = False
+        self._trading_mode = ""
+        self._preferences = None
         self._connection_controls_available = False
         self._connection_busy = False
         self._broker_busy = False
@@ -220,9 +223,58 @@ class AccountHeader(QtWidgets.QFrame):
         self._update_safety_text()
 
     def set_workspace_mode(self, enabled: bool) -> None:
+        self._workspace = enabled
         self.safety_label.setHidden(enabled)
-        self.execution_label.setHidden(enabled)
+        self.environment_label.setHidden(enabled)
         self.ai_label.setHidden(enabled)
+        if enabled:
+            self._render_modes()
+
+    def set_trading_mode(self, text: str) -> None:
+        self._trading_mode = text
+        self._render_modes()
+
+    def set_analysis_mode(self, preferences) -> None:
+        self._preferences = preferences
+        self._render_modes()
+
+    def restore_selection(self) -> None:
+        self._render_accounts()
+
+    def _render_modes(self) -> None:
+        if not self._workspace:
+            return
+        french = self._language.locale == "fr_FR"
+        prefs = self._preferences
+        mode = "Sur demande" if french else "On demand"
+        if not prefs or not prefs.market_plans_enabled:
+            mode = "Désactivé" if french else "Disabled"
+        elif prefs.market_plans_automatic:
+            mode = self._language.text("daily.automatic")
+        self.execution_label.setText(self._language.text("daily.ai") + " · " + mode)
+        self.execution_label.setToolTip(self.ai_label.text())
+        snapshot = self._snapshot
+        account = snapshot.account_id if snapshot and self._is_connected() else None
+        env = (snapshot.ig_environment or "").lower() if snapshot else ""
+        if self._accounts and account:
+            identity = ""
+        elif account:
+            identity = mask_identifier(account) + " · "
+        else:
+            identity = "Hors connexion · " if french else "Disconnected · "
+        trading = self._trading_mode if account else self._language.text("daily.read_only")
+        self.account_label.setText(identity + (trading or "—"))
+        if env and account and not self._accounts:
+            self.account_label.setText(
+                self._environment_name(env) + " · " + self.account_label.text()
+            )
+        self.account_label.setToolTip(self.account_label.text())
+        self.pnl_card.title.setText("Gains/pertes latents" if french else "Unrealised P/L")
+
+    def _environment_name(self, env: str) -> str:
+        if self._language.locale == "fr_FR":
+            return {"demo": "IG DÉMO", "live": "IG RÉEL"}.get(env.lower(), "IG —")
+        return "IG " + env.upper()
 
     def set_accounts(
         self,
@@ -232,6 +284,7 @@ class AccountHeader(QtWidgets.QFrame):
         self._accounts = accounts
         self._current_account_id = current_account_id
         self._render_accounts()
+        self._render_modes()
 
     def _render_accounts(self) -> None:
         blocker = QtCore.QSignalBlocker(self.account_combo)
@@ -253,7 +306,11 @@ class AccountHeader(QtWidgets.QFrame):
                 account.account_type,
                 account.account_name,
             )
-            descriptor = _account_descriptor(environment, family, account)
+            descriptor = (
+                f"{self._environment_name(environment)} · {family} · "
+                f"{mask_identifier(account.account_id)}"
+                if self._workspace else _account_descriptor(environment, family, account)
+            )
             self.account_combo.addItem(descriptor, account.account_id)
             item_index = self.account_combo.count() - 1
             self.account_combo.setItemData(item_index, descriptor, QtCore.Qt.ToolTipRole)
@@ -275,6 +332,7 @@ class AccountHeader(QtWidgets.QFrame):
             self._render_accounts()
         self._update_safety_text()
         self._render_snapshot()
+        self._render_modes()
 
     def retranslate_ui(self) -> None:
         self.equity_card.title.setText(self._language.text("header.metric.equity"))
@@ -292,6 +350,7 @@ class AccountHeader(QtWidgets.QFrame):
         self._update_safety_text()
         self._render_accounts()
         self._render_snapshot()
+        self._render_modes()
 
     def _render_snapshot(self) -> None:
         snapshot = self._snapshot
@@ -361,6 +420,8 @@ class AccountHeader(QtWidgets.QFrame):
         self.available_card.set_amount(snapshot.available_funds)
         self.pnl_card.set_amount(snapshot.account_profit_loss, pnl=True)
         for card in self._metric_cards:
+            if self._workspace and self._language.locale == "fr_FR":
+                card.value.setText(card.value.text().replace(".", ","))
             card.setToolTip(f"{metrics}\n{metrics_tooltip}")
         self.data_label.setText(
             f"{self._language.text('header.data')}: "

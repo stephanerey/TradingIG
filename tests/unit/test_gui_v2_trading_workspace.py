@@ -207,10 +207,13 @@ def test_scanner_readiness_colors_each_check_and_escapes_market_text(workspace):
     restricted = ScannerReadiness(
         "Or <Spot>", "restricted", None, 36, 24,
         blockers=("execution_cost_input_missing", "missing_context", "missing_market_risk"),
-        price_state="quote_stale", side=SignalSide.BUY,
+        price_state="quote_stale", side=SignalSide.BUY, ranking_score=Decimal("67.65"),
     )
     warming = ScannerReadiness("France 40", "warming_up", None, 5, 24)
-    lines = tuple(_scanner_status(row, language) for row in (restricted, warming))
+    lines = tuple(
+        _scanner_status(row, language, candidate_threshold=Decimal(75))
+        for row in (restricted, warming)
+    )
     page.set_scanner_readiness(lines)
     html = page.findChild(QtWidgets.QLabel, "workspaceScannerReadiness").text()
     assert "Or &lt;Spot&gt;" in html and "Or <Spot>" not in html
@@ -220,6 +223,7 @@ def test_scanner_readiness_colors_each_check_and_escapes_market_text(workspace):
                   "Risque de marché non évalué"):
         assert f'color:#ff9da1">{label}' in html
     assert "#93caff" in html and "5/24 bougies M1 clôturées" in html
+    assert "seuil" in html and "67" in html and "75" in html
 
 
 def test_ledger_keeps_missed_candidates_and_closed_trades_separate(workspace):

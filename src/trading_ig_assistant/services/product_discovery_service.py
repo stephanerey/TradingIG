@@ -15,6 +15,7 @@ from trading_ig_assistant.domain.instruments import (
     MarketNavigation,
     MarketSummary,
 )
+from trading_ig_assistant.domain.market_navigation import SPOT_GOLD_REFERENCE_EPIC
 from trading_ig_assistant.domain.products import (
     AssetClass,
     ProductDirection,
@@ -487,7 +488,11 @@ class ProductDiscoveryService:
         knockout = _reported_knockout(details_raw) or _reported_knockout(summary.raw)
         product_type = _classify_product_type(text, instrument_type, expiry, knockout)
         direction = _classify_direction(text, product_type)
-        asset_class = _classify_asset_class(text, instrument_type)
+        epic = summary.epic or (details.epic if details else "")
+        asset_class = _reference_asset_class(
+            epic, product_type, expiry, instrument_type,
+            _classify_asset_class(text, instrument_type),
+        )
         snapshot_payload = _first_mapping(
             details_raw,
             ["snapshot", "snapshotData", "marketSnapshot", "instrumentSnapshot"],
@@ -496,7 +501,7 @@ class ProductDiscoveryService:
             snapshot_payload = details_raw
 
         return TradableProduct(
-            epic=summary.epic or (details.epic if details else ""),
+            epic=epic,
             name=name,
             product_type=product_type,
             direction=direction,
@@ -682,6 +687,21 @@ def _classify_direction(text: str, product_type: ProductType) -> ProductDirectio
     return ProductDirection.UNKNOWN
 
 
+def _reference_asset_class(
+    epic: str, product_type: ProductType, expiry: str | None, instrument_type: str | None,
+    reported: AssetClass,
+) -> AssetClass:
+    # IG can group the exact Spot Gold reference under currencies. Only the analytical
+    # class changes. Contract qualification still depends on the original IG payload.
+    if (
+        epic == SPOT_GOLD_REFERENCE_EPIC and product_type is ProductType.CASH_OR_DFB
+        and expiry in (None, "-", "DFB") and reported is AssetClass.FOREX
+        and (instrument_type or "").upper() in {"", "CURRENCIES", "FOREX", "FX", "COMMODITIES"}
+    ):
+        return AssetClass.COMMODITIES
+    return reported
+
+
 def _classify_asset_class(text: str, instrument_type: str | None) -> AssetClass:
     instrument_type = (
         (instrument_type or "").upper().removeprefix("KNOCKOUTS_").removeprefix("OPT_")
@@ -716,13 +736,15 @@ def _product_from_mapping(data: dict[str, Any]) -> TradableProduct:
         if product_type in {ProductType.OPTION, ProductType.BARRIER}:
             direction = ProductDirection.UNKNOWN
         product_type = ProductType.CASH_OR_DFB
+    epic = str(data.get("epic", ""))
+    expiry = _optional_string(data.get("expiry"))
     return TradableProduct(
-        epic=str(data.get("epic", "")),
+        epic=epic,
         name=str(data.get("name", "")),
         product_type=product_type,
         direction=direction,
         instrument_type=instrument_type,
-        expiry=_optional_string(data.get("expiry")),
+        expiry=expiry,
         currency=_optional_string(data.get("currency")),
         min_size=_optional_float_value(data.get("min_size")),
         max_size=_optional_float_value(data.get("max_size")),
@@ -730,7 +752,10 @@ def _product_from_mapping(data: dict[str, Any]) -> TradableProduct:
         status=_optional_string(data.get("status")),
         ko_level=_optional_float_value(data.get("ko_level")),
         strike=_optional_float_value(data.get("strike")),
-        asset_class=_enum_or_default(AssetClass, data.get("asset_class"), AssetClass.OTHER),
+        asset_class=_reference_asset_class(
+            epic, product_type, expiry, instrument_type,
+            _enum_or_default(AssetClass, data.get("asset_class"), AssetClass.OTHER),
+        ),
         bid=_optional_float_value(data.get("bid")),
         offer=_optional_float_value(data.get("offer")),
         net_change=_optional_float_value(data.get("net_change")),

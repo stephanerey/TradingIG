@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,10 +19,14 @@ from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_assisted_news import (
     DEMO_ASSISTED_NEWS_PROVENANCE,
     DemoAssistedNews,
+    demo_news_by_market,
     demo_news_scope,
-    select_demo_pilot_news,
 )
 from trading_ig_assistant.app.projections.scanner_context import project_scanner_context
+from trading_ig_assistant.app.projections.scanner_exact_cfd import (
+    ExactCfdContext,
+    exact_cfd_context,
+)
 from trading_ig_assistant.app.projections.scanner_observation import (
     ScannerObservationState,
     project_scanner_observations,
@@ -34,9 +38,11 @@ from trading_ig_assistant.app.projections.trading_market_brief import (
 from trading_ig_assistant.app.qt_market_watch_controller import AutomaticMarketNewsResult
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
-from trading_ig_assistant.domain.macro_context import EventRisk
+from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
+from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.persistence.repositories import (
@@ -49,6 +55,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     ManualDemoError,
     ManualDemoExecution,
     ManualDemoTicket,
+    is_pilot_position,
 )
 from trading_ig_assistant.services.trading_workflow import (
     TradingIdea,
@@ -115,9 +122,9 @@ class TradingWorkspaceController(QtCore.QObject):
         self._scanner: ScannerVM | None = None
         self._news_context: tuple[
             tuple[MarketSentiment, ...],
-            AutomaticMarketNewsResult | None,
+            tuple[AutomaticMarketNewsResult, ...],
             MarketWatchSnapshot | None,
-        ] = ((), None, None)
+        ] = ((), (), None)
         self._closing = False
         self._manual_tool_open = False
         self._suspended_accounts: set[tuple[IGEnvironment, str | None]] = set()
@@ -189,7 +196,7 @@ class TradingWorkspaceController(QtCore.QObject):
 
     def set_evidence(
         self, header: AccountHeaderVM, scanner: ScannerVM, sentiments: tuple[MarketSentiment, ...],
-        *, automatic_news: AutomaticMarketNewsResult | None = None,
+        *, automatic_news: tuple[AutomaticMarketNewsResult, ...] = (),
         market_watch: MarketWatchSnapshot | None = None,
     ) -> None:
         self._header, self._scanner = header, scanner
@@ -228,7 +235,11 @@ class TradingWorkspaceController(QtCore.QObject):
             )
 
     def _tick(self) -> None:
-        if not self._manual_tool_open and not self.busy and monotonic() >= self._next_refresh:
+        automatic = self._scope and self._scope.preferences.mode is TradingMode.AUTOMATIC
+        if (
+            (automatic or not self._manual_tool_open)
+            and not self.busy and monotonic() >= self._next_refresh
+        ):
             when = monotonic()
             self._start(
                 refresh_ledger=when >= self._next_ledger,
@@ -277,7 +288,10 @@ class TradingWorkspaceController(QtCore.QObject):
         self.busy_changed.emit(False)
         if worker.scope is self._scope:
             new = worker.result
-            if not worker.refresh_ledger and not worker.submissions:
+            if new.status == "busy":
+                # A concurrent manual ticket owns the session. Retry observation only.
+                self._next_refresh = self._next_ledger = self._next_history = 0
+            if new.ledger is None and not worker.refresh_ledger and not worker.submissions:
                 new = replace(new, ledger=self.snapshot.ledger)
             elif new.ledger is not None and new.ledger.closed is None and self.snapshot.ledger:
                 new = replace(new, ledger=replace(
@@ -310,7 +324,9 @@ class TradingWorkspaceController(QtCore.QObject):
 
     def _scanner_allowed(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
         return self._opening_allowed(scope) and ticket.action is DemoAction.OPEN and (
-            ticket.epic == PILOT_EPIC or ticket.epic in self._followed_epics
+            ticket.epic in self._followed_epics or (
+                scope.preferences.mode is TradingMode.MANUAL and ticket.epic == PILOT_EPIC
+            )
         ) and any(
             idea.signal_id == ticket.scanner_signal_id and idea.state == "candidate"
             and idea.epic == ticket.epic and idea.side.upper() == ticket.direction.value
@@ -329,18 +345,40 @@ class TradingWorkspaceController(QtCore.QObject):
             return ()
         sentiments, automatic, market_watch = self._news_context
         account_scope = demo_news_scope(header)
-        assisted = None
+        assisted = {}
+        assessments = None
         if (
             scope.connection.environment is IGEnvironment.DEMO and account_scope
-            and header.account_id == scope.connection.current_account_id
+            and header.account_id == scope.account_id
+            and market_watch is not None and market_watch.running and not market_watch.error
         ):
-            assessment = (
-                automatic.state.assessment if automatic is not None
-                and automatic.account_scope == account_scope and automatic.state.status == "ready"
-                else None
-            )
-            assisted = select_demo_pilot_news(assessment, sentiments, market_watch, now=now)
-        return project_trading_ideas(scanner, header, sentiments, now, assisted_news=assisted)
+            assessments = {
+                entry.state.market: entry.state.assessment for entry in automatic
+                if entry.account_scope == account_scope and entry.state.status == "ready"
+                and entry.state.assessment is not None
+            }
+            assisted = demo_news_by_market(market_watch, assessments, now=now)
+        exact = {}
+        if market_watch is not None:
+            macro = self._runtime.read_market_context()
+            for row in scanner.execution_rows:
+                epic = row.reference_epic
+                if (
+                    epic in self._followed_epics
+                    and row.underlying_id == ExactCfdMarket(epic).value
+                    and row.recommendation == "candidate"
+                ):
+                    verified = exact_cfd_context(
+                        epic, market_watch, macro, now=now, demo_assessments=assessments,
+                    )
+                    if verified is not None:
+                        exact[epic] = verified
+        ideas = project_trading_ideas(
+            scanner, header, sentiments, now, news_by_market=assisted, exact_contexts=exact,
+        )
+        if scope.preferences.mode is TradingMode.AUTOMATIC:
+            return tuple(idea for idea in ideas if idea.epic in self._followed_epics)
+        return ideas
 
     def run_operation(self, worker: _WorkspaceWorker) -> WorkflowSnapshot:
         scope = worker.scope
@@ -365,11 +403,21 @@ class TradingWorkspaceController(QtCore.QObject):
                 def opening_allowed() -> bool:
                     return self._opening_allowed(scope)
 
-                def contract_quote(exact_epic: str) -> DemoQuote | None:
+                catalogue = self._runtime.read_catalogue()
+                verified = tuple(
+                    row.cfd_terms for row in catalogue.rows
+                    if catalogue.generation_id == scope.generation and row.exact_identity
+                    and row.product_type == ProductType.CASH_OR_DFB and row.cfd_terms is not None
+                    and row.cfd_terms.epic == row.epic and row.cfd_terms.expiry == row.expiry
+                )
+                denominations = {contract.epic: contract.currency for contract in verified}
+
+                def contract_quote(exact_epic: str, native: str | None = None) -> DemoQuote | None:
                     if not currency:
                         return None
                     return self._runtime.read_scanner_cfd_quote(
-                        scope.generation, connection, exact_epic, currency,
+                        scope.generation, connection, exact_epic,
+                        native or denominations.get(exact_epic, currency),
                     )
 
                 execution = ManualDemoExecution(
@@ -382,11 +430,18 @@ class TradingWorkspaceController(QtCore.QObject):
                         and scope.preferences.mode is not TradingMode.READ_ONLY
                     ),
                     account_currency=currency or "EUR", portfolio_quote=contract_quote,
+                    fx_quote=lambda native: self._runtime.read_cfd_fx_quote(
+                        scope.generation, connection, currency, native,
+                    ) if currency else None,
+                    fee_per_side=self._cfd_fee_reader(),
+                    allow_published_fee=not live and PILOT_EPIC in self._followed_epics,
                 )
                 scoped_executions: dict[str, ManualDemoExecution] = {}
 
-                def execution_for(epic: str, *, opening: bool = True) -> ManualDemoExecution:
-                    if epic == PILOT_EPIC:
+                def execution_for(
+                    epic: str, *, opening: bool = True, native: str | None = None,
+                ) -> ManualDemoExecution:
+                    if epic == PILOT_EPIC and epic not in denominations and currency == "EUR":
                         return execution
                     if not self._scope_current(scope) or not currency:
                         raise ManualDemoError("context_changed")
@@ -394,41 +449,68 @@ class TradingWorkspaceController(QtCore.QObject):
                         raise ManualDemoError("product_not_followed")
                     if epic not in scoped_executions:
                         scoped_executions[epic] = execution.for_scanner_cfd(
-                            epic, currency=currency, quote=lambda: contract_quote(epic),
+                            epic, currency=native or denominations.get(epic, currency),
+                            quote=lambda: contract_quote(epic, native),
                             portfolio_quote=contract_quote, fee_per_side=self._cfd_fee_reader(),
+                            allow_published_fee=not live and epic in self._followed_epics,
                         )
                     return scoped_executions[epic]
                 now = datetime.now(UTC)
-                action_status = ""
-                if worker.positions_action is not None:
-                    action, deal_id, new_level = worker.positions_action
-                    if self._scope_current(scope):
-                        try:
-                            selected = execution
-                            ledger = self.snapshot.ledger
-                            if ledger is not None and deal_id in ledger.scanner_position_ids:
-                                position = next(
-                                    (p for p in ledger.positions if p.deal_id == deal_id), None,
-                                )
-                                if position is not None:
-                                    selected = execution_for(position.epic, opening=False)
-                            ticket = (
-                                selected.prepare_stop(deal_id, new_level) if action == "stop"
-                                else selected.prepare_close(deal_id)
-                            )
-                            if self._scope_current(scope):
-                                selected.submit(ticket, openings_blocked=True)
-                        except ManualDemoError as exc:
-                            action_status = exc.code
                 workflow = TradingWorkflow(self._journal, connection.environment, account_id)
-                result = workflow.refresh(
-                    now=now, ideas=self._ideas(scope, now), execution=execution,
-                    preferences=scope.preferences, automatic_suspended=self.paused,
-                    reconcile=worker.refresh_ledger, submissions=worker.submissions,
-                    execution_for_epic=execution_for,
-                )
-                if action_status:
-                    result = replace(result, status=action_status)
+                if worker.positions_action is not None:
+                    # One confirmation authorizes one position action. Never run the
+                    # automated opening pass as a side effect of tightening or closing.
+                    action, deal_id, new_level = worker.positions_action
+                    ledger = self.snapshot.ledger
+                    positions = tuple(
+                        p for p in (ledger.positions if ledger else ()) if p.deal_id == deal_id
+                    )
+                    try:
+                        if (
+                            not self._scope_current(scope) or not currency
+                            or action not in ("stop", "close")
+                            or ledger is None or len(positions) != 1
+                            or scope.preferences.mode is TradingMode.READ_ONLY
+                        ):
+                            raise ManualDemoError("context_changed")
+                        (position,) = positions
+                        epic = position.epic
+                        if deal_id in ledger.scanner_position_ids:
+                            selected = execution_for(epic, opening=False, native=position.currency)
+                        elif deal_id in ledger.manual_position_ids:
+                            selected = execution.for_manual_cfd(
+                                epic, currency=position.currency,
+                                quote=lambda: self._runtime.read_manual_cfd_quote(
+                                    scope.generation, connection, epic, position.currency,
+                                ),
+                                portfolio_quote=contract_quote, fee_per_side=self._cfd_fee_reader(),
+                                allow_published_fee=not live and epic in self._followed_epics,
+                            )
+                        elif is_pilot_position(position):
+                            selected = execution
+                        else:
+                            raise ManualDemoError("position")
+                        ticket = (
+                            selected.prepare_stop(deal_id, new_level) if action == "stop"
+                            else selected.prepare_close(deal_id)
+                        )
+                        if not self._scope_current(scope) or ticket.position != position:
+                            raise ManualDemoError("changed")
+                        selected.submit(ticket, openings_blocked=True)
+                        action_status = "confirmed"
+                    except ManualDemoError as exc:
+                        action_status = exc.code
+                    result = replace(
+                        self.snapshot, status=action_status,
+                        pending=execution.reconciliation_required(),
+                    )
+                else:
+                    result = workflow.refresh(
+                        now=now, ideas=self._ideas(scope, now), execution=execution,
+                        preferences=scope.preferences, automatic_suspended=self.paused,
+                        reconcile=worker.refresh_ledger, submissions=worker.submissions,
+                        execution_for_epic=execution_for,
+                    )
                 if not (
                     worker.refresh_ledger or worker.submissions or result.status == "confirmed"
                 ):
@@ -436,23 +518,33 @@ class TradingWorkspaceController(QtCore.QObject):
                 try:
                     ledger = read_workspace_ledger(
                         broker, now=now, read_history=worker.refresh_history, currency=currency,
+                        verified_contracts=verified,
                     )
                 except (IGAPIError, OSError):
                     if not worker.refresh_history:
                         return replace(result, status="ledger_unavailable")
                     try:
-                        ledger = read_workspace_ledger(broker, now=now, read_history=False)
+                        ledger = read_workspace_ledger(
+                            broker, now=now, read_history=False, currency=currency,
+                            verified_contracts=verified,
+                        )
                     except (IGAPIError, OSError):
                         return replace(result, status="ledger_unavailable")
                     result = replace(result, status="history_unavailable")
                 return replace(result, ledger=workflow.correlate_closures(ledger))
-        except (IGAPIError, OSError, RuntimeError, sqlite3.Error):
+        except RuntimeError as exc:
+            if str(exc) == "manual_demo.error.busy":
+                return replace(self.snapshot, status="busy")
+            return WorkflowSnapshot(status="unavailable")
+        except (IGAPIError, OSError, sqlite3.Error):
             return WorkflowSnapshot(status="unavailable")
 
 
 def project_trading_ideas(
     scanner: ScannerVM, header: AccountHeaderVM, sentiments: tuple[MarketSentiment, ...],
     now: datetime, *, assisted_news: DemoAssistedNews | None = None,
+    news_by_market: Mapping[CanonicalUnderlyingId, DemoAssistedNews] | None = None,
+    exact_contexts: Mapping[str, ExactCfdContext] | None = None,
 ) -> tuple[TradingIdea, ...]:
     ideas = []
     exact_contracts = bool(scanner.execution_rows)
@@ -471,13 +563,20 @@ def project_trading_ideas(
             for evidence in market.context_provenance
             if evidence.startswith(DEMO_ASSISTED_NEWS_PROVENANCE)
         ), None)
+        evidence = news_by_market.get(market.underlying_id) if news_by_market else None
+        if evidence is None and signal.product_epic == PILOT_EPIC:
+            evidence = assisted_news
         verified_news = None
         if (
-            proof is not None and assisted_news is not None and proof == assisted_news.proof
-            and signal.product_epic == PILOT_EPIC and demo_news_scope(header)
-            and scanner.generation_id == header.generation_id
+            proof is not None and evidence is not None and proof == evidence.proof
+            and evidence.sentiment.market.value == market.underlying_id
+            and (
+                signal.product_epic == PILOT_EPIC
+                or (exact_contracts and signal.product_epic == market.reference_epic)
+            )
+            and demo_news_scope(header) and scanner.generation_id == header.generation_id
         ):
-            verified_news = assisted_news
+            verified_news = evidence
             context = project_scanner_context(row, verified_news.sentiment, now_utc=now)
         sentiment = context.assessment if context else None
         hold_until = sentiment.hold_until_utc if sentiment else None
@@ -502,12 +601,38 @@ def project_trading_ideas(
                 sources = f"Veille DEMO neutre · {', '.join(verified_news.neutral_sources)}"
             else:
                 sources = f"IA DEMO · {verified_news.model} · {sources}"
+        news = sentiment.score if sentiment else None
+        if exact_contracts and market.underlying_id == ExactCfdMarket(signal.product_epic).value:
+            # A global note is independent from every individual family's watch score.
+            scoped = exact_contexts.get(signal.product_epic) if exact_contexts else None
+            verified = False
+            reason = "NEWS_EVIDENCE_UNKNOWN"
+            if (
+                scoped and market.reference_epic == signal.product_epic
+                and scanner.generation_id == header.generation_id
+                and scoped.marker in market.context_provenance
+                and (proof is None or (
+                    scoped.marker == DEMO_ASSISTED_NEWS_PROVENANCE + proof
+                    and demo_news_scope(header)
+                ))
+            ):
+                sources = scoped.sources
+                news = scoped.evidence.news_score
+                if scoped.last_hold_end and signal.generated_at_utc < scoped.last_hold_end:
+                    reason = "AWAIT_FRESH_SIGNAL"
+                elif scoped.evidence.neutral_coverage and proof:
+                    verified, reason = True, "NEWS_NEUTRAL"
+                elif scoped.evidence.directional_bias in (
+                    DirectionalBias.BULLISH, DirectionalBias.BEARISH,
+                ):
+                    bullish = scoped.evidence.directional_bias is DirectionalBias.BULLISH
+                    verified = (signal.side == "buy") == bullish
+                    reason = "NEWS_CONFIRMS_TECHNICAL" if verified else "NEWS_OPPOSES_TECHNICAL"
         ideas.append(TradingIdea(
             signal.signal_id, signal.product_epic, row.name, signal.strategy_id, signal.side,
             signal.generated_at_utc, signal.valid_until_utc, signal.entry_low, signal.entry_high,
             signal.invalidation, signal.target, row.technical_score,
-            sentiment.score if sentiment else None,
-            sources,
+            news, sources,
             "candidate" if verified else "waiting", reason,
             hold_until if hold_until and now < hold_until < now + timedelta(days=1) else None,
             assisted_news_proof=proof,

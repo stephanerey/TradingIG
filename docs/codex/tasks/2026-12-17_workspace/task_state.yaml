@@ -1,0 +1,11 @@
+schema_version: 1
+task_id: "2026-12-17_workspace"
+objective: "Étape 2 PyQt5 · lecture, sélection stable, préparation et suivi sans nouvelle capacité d’envoi"
+status: completed
+skills: ["aurora-lot-runner", "aurora-ui-visual-qa"]
+scope: ["caractérisation et navigation", "sélection et espace quotidien", "tickets et suivi", "recette isolée"]
+protected: ["métier", "étape 1", "réglages et secrets", "aucun ordre, réseau payant ou publication"]
+verification: ["59 cas avant travaux", "tests Qt avec adaptateurs simulés et captures", "non régression de l’étape 1"]
+results: ["1836/1836", "143/143 à 125 % Qt Windows", "365/365 étape 1", "Ruff OK", "git diff --check OK"]
+evidence: ["findings.md", "fichiers.md", "verification.md", "resultats.txt", "five.json", "cycle.json"]
+limits: ["pas de services externes", "pas de changement DPI système", "pas de publication"]

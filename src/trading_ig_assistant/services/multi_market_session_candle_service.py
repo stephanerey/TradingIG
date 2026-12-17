@@ -42,6 +42,12 @@ class MultiMarketSessionCandleService:
         self._candles = candle_history_service or CandleHistoryService()
         self._reference_epics = frozenset(reference_epics)
 
+    def snapshot_for_scan(self) -> MultiMarketSessionCandleService:
+        return MultiMarketSessionCandleService(
+            self._binding_registry, candle_history_service=self._candles.snapshot_for_scan(),
+            reference_epics=tuple(self._reference_epics),
+        )
+
     def ingest_m1_update(
         self,
         *,

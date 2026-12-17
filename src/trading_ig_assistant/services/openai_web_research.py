@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.adapters.openai_market_context import (
@@ -14,6 +14,11 @@ from trading_ig_assistant.adapters.openai_market_context import (
     ResponsesTransport,
     _fetch_response,
 )
+from trading_ig_assistant.domain.trading_preferences import (
+    MARKET_PLANS_CYCLE_TIMEOUT_SECONDS,
+    TradingPreferences,
+)
+from trading_ig_assistant.services.openai_activity import failure_detail
 
 
 @dataclass(frozen=True)
@@ -28,7 +33,7 @@ class WebResearchError(OpenAIContextProviderError):
     """Safe, actionable diagnostic without provider response bodies or credentials."""
 
     def __init__(self, code: str) -> None:
-        super().__init__(code)
+        super().__init__(code, reason_code=code)
         self.code = code
 
 
@@ -40,8 +45,11 @@ def research_market(
     transport: ResponsesTransport = _fetch_response,
     require_citations: bool = True,
     focus: str = "",
+    timeout_seconds: float = TradingPreferences.market_plans_web_timeout_seconds,
 ) -> WebResearchResult:
     """Perform one billed research call; never include account, positions or orders."""
+    if not 0 < timeout_seconds <= MARKET_PLANS_CYCLE_TIMEOUT_SECONDS:
+        raise ValueError("Invalid web research timeout")
     if not market.strip() or not model.strip():
         raise ValueError("A market and model are required")
     payload = {
@@ -68,18 +76,16 @@ def research_market(
     try:
         response = transport(
             OPENAI_RESPONSES_URL,
-            {"Authorization": f"Bearer {api_key.reveal()}", "Content-Type": "application/json"},
+            {
+                "Authorization": f"Bearer {api_key.reveal()}", "Content-Type": "application/json",
+                "X-Client-Request-Id": uuid4().hex,
+            },
             body,
-            60.0,
+            timeout_seconds,
             1_000_000,
         )
-    except OpenAIContextProviderError as exc:
-        cause = exc.__cause__
-        if isinstance(cause, HTTPError):
-            code = {401: "AUTH", 403: "ACCESS", 429: "RATE_LIMIT"}.get(cause.code, "HTTP")
-        else:
-            code = "NETWORK"
-        raise WebResearchError(code) from exc
+    except (OSError, OpenAIContextProviderError) as exc:
+        raise WebResearchError(failure_detail(exc)) from exc
     if (
         response.final_url != OPENAI_RESPONSES_URL
         or response.content_type.partition(";")[0].strip().lower() != "application/json"
@@ -105,7 +111,7 @@ def research_market(
         ):
             raise WebResearchError("NO_SEARCH")
         texts: list[str] = []
-        sources: dict[str, str] = {}
+        sources: dict[tuple[str, str], None] = {}
         for item in outputs:
             if not isinstance(item, dict) or item.get("type") != "message":
                 continue
@@ -130,9 +136,11 @@ def research_market(
                         and not parsed.username
                         and not parsed.password
                     ):
-                        sources[url] = title.strip()[:300]
+                        sources[(url, title.strip()[:300])] = None
         if not texts or (require_citations and not sources):
             raise WebResearchError("NO_CITATIONS")
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise WebResearchError("INVALID_JSON") from exc
+    except (KeyError, TypeError, ValueError) as exc:
         raise WebResearchError("INVALID_RESPONSE") from exc
-    return WebResearchResult(market, model, "\n\n".join(texts), tuple(sources.items()))
+    return WebResearchResult(market, model, "\n\n".join(texts), tuple(sources))

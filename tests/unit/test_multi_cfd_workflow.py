@@ -76,7 +76,9 @@ def _refresh_cfds(
         now=now,
         ideas=ideas,
         execution=cast(ManualDemoExecution, pilot),
-        execution_for_epic=cast(Callable[[str], ManualDemoExecution], children.__getitem__),
+        execution_for_epic=cast(
+            Callable[[str], ManualDemoExecution], {PILOT_EPIC: pilot, **children}.__getitem__,
+        ),
         preferences=preferences,
         automatic_suspended=False,
         reconcile=reconcile,

@@ -9,13 +9,15 @@ from trading_ig_assistant.domain.instruments import (
     MarketNavigationNode,
     MarketSummary,
 )
-from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
+
+SPOT_GOLD_REFERENCE_EPIC = "CS.D.CFEGOLD.CEF.IP"
 
 INITIAL_IG_REFERENCE_EPICS: tuple[tuple[CanonicalUnderlyingId, str], ...] = (
     (CanonicalUnderlyingId.US_TECH_100, "IX.D.NASDAQ.IFD.IP"),
     (CanonicalUnderlyingId.FRANCE_40, "IX.D.CAC.IMF.IP"),
     (CanonicalUnderlyingId.GERMANY_40, "IX.D.DAX.IFMM.IP"),
-    (CanonicalUnderlyingId.SPOT_GOLD, "CS.D.CFEGOLD.CEF.IP"),
+    (CanonicalUnderlyingId.SPOT_GOLD, SPOT_GOLD_REFERENCE_EPIC),
     (CanonicalUnderlyingId.US_CRUDE, "CC.D.CL.UEF.IP"),
 )
 
@@ -144,12 +146,17 @@ class IGProductMarketBinding:
     """Explicit product-to-underlying relation supplied by verified configuration/evidence."""
 
     product_epic: str
-    canonical_underlying_id: CanonicalUnderlyingId
+    canonical_underlying_id: CanonicalUnderlyingId | ExactCfdMarket
     reference_epic: str
     provenance: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.canonical_underlying_id, CanonicalUnderlyingId):
+        if isinstance(self.canonical_underlying_id, ExactCfdMarket):
+            if self.canonical_underlying_id.epic != self.product_epic or (
+                self.reference_epic != self.product_epic
+            ):
+                raise ValueError("an exact CFD can only use its own series")
+        elif not isinstance(self.canonical_underlying_id, CanonicalUnderlyingId):
             raise TypeError("product market binding requires a canonical underlying ID")
         if not self.product_epic.strip() or not self.reference_epic.strip():
             raise ValueError("product and reference EPICs are required")

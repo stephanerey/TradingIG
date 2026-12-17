@@ -19,6 +19,7 @@ from trading_ig_assistant.domain.macro_context import (
     MacroRibbonState,
     MarketRegime,
 )
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 from trading_ig_assistant.services.product_context_projection_service import (
     build_context_score_component,
 )
@@ -261,6 +262,7 @@ def test_verified_price_scale_uses_spread_and_two_manual_fee_sides() -> None:
         market_risk_state=MarketRiskState.NORMAL,
         product_spread=Decimal("0.1"),
         fee_per_unit_per_side=Decimal("0.1"),
+        product_point_value=Decimal(2),
         execution_price_scale_verified=True,
     )
 
@@ -272,7 +274,24 @@ def test_verified_price_scale_uses_spread_and_two_manual_fee_sides() -> None:
     assert costs.band is ScoreBand.EXCEPTIONAL
     assert "product_spread:0.1" in costs.provenance
     assert "manual_fee_per_unit_per_side:0.1" in costs.provenance
+    assert "round_trip_fee_points:0.1" in costs.provenance
     assert result.ranking_score is not None
+
+
+def test_execution_cost_uses_the_account_fx_sides_and_standard_charge() -> None:
+    consensus = StrategyConsensus("SYNTHETIC", ConsensusStatus.SINGLE, (_signal("fx"),), ())
+    fx = CfdFxRate("EUR", "USD", Decimal("1.11"), Decimal("1.12"), Decimal("0.008"))
+    (result,) = ScannerComponentService().score_signals(
+        consensus, build_banded_score_component(ScoreComponentName.CONTEXT, ScoreBand.FAVORABLE),
+        fresh=True, continuous=True, market_risk_state=MarketRiskState.NORMAL,
+        product_spread=Decimal("0.2"), fee_per_unit_per_side=Decimal("0.1"),
+        product_point_value=Decimal(2), execution_price_scale_verified=True, fx_rate=fx,
+    )
+    # Native costs are 0.30 points for a gross target of 6 points (5%).
+    # In EUR the ratio is (0.30 × 1.008 / 1.11) / (6 / 1.12) + 0.008.
+    assert "EXECUTION_COST_PERCENT:5.89" in result.reason_codes
+    costs = next(c for c in result.components if c.name is ScoreComponentName.EXECUTION_COST)
+    assert costs.band is ScoreBand.FAVORABLE and "conversion_fee_rate:0.008" in costs.provenance
 
 
 def test_neutral_news_keeps_the_0827_setup_under_the_opportunity_threshold() -> None:

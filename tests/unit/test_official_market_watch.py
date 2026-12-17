@@ -94,9 +94,9 @@ def test_official_market_watch_registers_public_independent_source_intervals() -
         "census-economic-indicators-rss",
     }
 
-    assert len({source.source_id for source in sources}) == len(sources) == 18
+    assert len({source.source_id for source in sources}) == len(sources) == 19
     assert sum(source.kind == "official" for source in sources) == 14
-    assert sum(source.kind == "calendar" for source in sources) == 4
+    assert sum(source.kind == "calendar" for source in sources) == 5
     assert all(not source.uses_credits for source in sources)
     assert {source.source_id for source in sources if source.interval_seconds == 180} == priority
     official = {row.source_id: row.interval_seconds for row in sources if row.kind == "official"}
@@ -654,7 +654,12 @@ def test_eurostat_uses_documented_release_hours_in_both_luxembourg_seasons() -> 
         schedule = _ics(
             _event("example", "Industrial production", date_text, attributes=";VALUE=DATE"),
             _event("unsupported", "Job vacancy", date_text, attributes=";VALUE=DATE"),
+            _event("labour", "Labour cost index", date_text, attributes=";VALUE=DATE"),
             _event("trade", "International trade in goods", date_text, attributes=";VALUE=DATE"),
+            _event("hicp", "Inflation (HICP)", date_text, attributes=";VALUE=DATE"),
+            _event(
+                "flash", "Flash estimate inflation euro area", date_text, attributes=";VALUE=DATE",
+            ),
         )
         source_id = "eurostat-release-calendar"
         source = _source(source_id, _document(EUROSTAT_CALENDAR_URL, "text/plain", schedule))
@@ -664,19 +669,26 @@ def test_eurostat_uses_documented_release_hours_in_both_luxembourg_seasons() -> 
         assert production.item_id == sha256(
             f"{source_id}\0{date_text}\0\0industrial production".encode(),
         ).hexdigest()
-        for title in ("Industrial production", "International trade in goods"):
+        for title in (
+            "Industrial production", "International trade in goods", "Inflation (HICP)",
+            "Flash estimate inflation euro area",
+        ):
             item = items[title]
             assert item.scheduled_at_utc == now.replace(hour=utc_hour, minute=0)
             assert item.scheduled_date is None
             assert item.published_at_utc is None
             assert EUROSTAT_STANDARD_TIME_TAG in item.tags
-        assert items["Job vacancy"].scheduled_at_utc is None
-        assert items["Job vacancy"].scheduled_date == day
+        for title in ("Job vacancy", "Labour cost index"):
+            assert items[title].scheduled_at_utc is None
+            assert items[title].scheduled_date == day
 
 
-def test_eurostat_time_upgrade_preserves_calendar_history_at_receipt_boundary(tmp_path) -> None:
+@pytest.mark.parametrize("title", ["Industrial production", "Inflation (HICP)"])
+def test_eurostat_time_upgrade_preserves_calendar_history_at_receipt_boundary(
+    tmp_path, title: str,
+) -> None:
     schedule = _ics(
-        _event("production", "Industrial production", "20261215", attributes=";VALUE=DATE"),
+        _event("production", title, "20261215", attributes=";VALUE=DATE"),
     )
     source = _source(
         "eurostat-release-calendar", _document(EUROSTAT_CALENDAR_URL, "text/plain", schedule),
@@ -740,6 +752,7 @@ def test_fomc_preserves_exact_source_slots_when_a_future_month_is_unpublished() 
     assert calls == [DECEMBER_FED, JANUARY_FED]
     assert result.status == "partial"
     assert result.detail == "calendar_future_month_unpublished"
+    assert result.calendar_covered_until_utc == datetime(2027, 1, 1, 5, tzinfo=UTC)
     decision, conference, minutes = result.items
     assert decision.title == "FOMC Meeting"
     assert decision.scheduled_at_utc == datetime(2026, 12, 9, 19, tzinfo=UTC)
@@ -748,6 +761,24 @@ def test_fomc_preserves_exact_source_slots_when_a_future_month_is_unpublished() 
     assert minutes.title == "FOMC Minutes"
     assert minutes.scheduled_at_utc == datetime(2026, 12, 30, 19, tzinfo=UTC)
     assert all(item.source_url == DECEMBER_FED for item in result.items)
+
+
+def test_fomc_unpublished_month_starts_at_midnight_in_new_york() -> None:
+    december = '<h4 class="cal-nojs__rowTitle">FOMC Meetings</h4>'
+
+    def fetch(url: str, *_args) -> FetchedDocument:
+        if url == DECEMBER_FED:
+            return FetchedDocument(december.encode(), url, "text/html")
+        assert url == JANUARY_FED
+        raise HTTPError(url, 404, "not found", {}, None)
+
+    source = _source("fed-fomc-calendar", fetch)
+    boundary = datetime(2027, 1, 1, 5, tzinfo=UTC)
+    before = source.poll(boundary - timedelta(seconds=1))
+    assert before.status == "partial"
+    assert before.calendar_covered_until_utc == boundary
+    with pytest.raises(HTTPError):
+        source.poll(boundary)
 
 
 def test_fomc_rejects_an_untimed_event_instead_of_inventing_a_schedule() -> None:

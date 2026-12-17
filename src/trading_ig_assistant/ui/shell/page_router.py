@@ -49,6 +49,7 @@ from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY, PAGE_SPEC
 
 class PageRouter(QtCore.QObject):
     page_changed = QtCore.pyqtSignal(str)
+    manual_tool_changed = QtCore.pyqtSignal(bool)
     catalogue_search_requested = QtCore.pyqtSignal(str)
     catalogue_product_details_requested = QtCore.pyqtSignal(object)
     catalogue_stream_scope_changed = QtCore.pyqtSignal(object, int)
@@ -93,6 +94,7 @@ class PageRouter(QtCore.QObject):
         self._save_trading_preferences = save_trading_preferences
         self._save_scanner_execution_costs = save_scanner_execution_costs
         self._trading_account: tuple[str, str | None, str | None] = ("demo", None, None)
+        self._monitoring = None
         self._pages: dict[str, QtWidgets.QWidget] = {}
         self._current_key = ""
         self._dashboard_snapshot: DashboardVM | None = None
@@ -126,8 +128,95 @@ class PageRouter(QtCore.QObject):
         return self._current_key
 
     def open_page(self, key: str) -> None:
-        if key not in PAGE_SPEC_BY_KEY:
-            key = PAGE_SPECS[0].key
+        workspace = self._trading_workspace
+        requested = key
+        if workspace is not None:
+            key = {"orders": "positions", "simulations": "history", "watchlist": "dashboard"}.get(
+                key, key,
+            )
+        if key not in PAGE_SPEC_BY_KEY and not (workspace is not None and key == "alerts"):
+            requested = key = PAGE_SPECS[0].key
+        page = self._ensure_page(key)
+        if workspace is not None:
+            if key == "positions":
+                page.show_section(requested)
+            elif key == "history":
+                page.show_section(requested)
+            elif key == "macro":
+                page.set_selected_market(workspace.selection.market if workspace.selection else "")
+            elif key == "diagnostics" and self._market_watch_controller is not None:
+                page.install_source_details(self._ensure_page("macro").source_details)
+            elif requested == "watchlist":
+                workspace.proposals.setChecked(False)
+                requested = "dashboard"
+        self._stack.setCurrentWidget(page)
+        if isinstance(page, SettingsPage):
+            page.sync_trading_preferences()
+        scanner_page = self._pages.get("scanner")
+        if isinstance(scanner_page, ScannerPage):
+            scanner_page.set_stream_scope_active(key == "scanner")
+        if requested != self._current_key:
+            self._current_key = requested
+            self.page_changed.emit(requested)
+
+    def integrate_workspace(self) -> None:
+        workspace = self._trading_workspace
+        workspace.install_chart(self._ensure_page("watchlist"))
+        workspace.favourite_requested.connect(self._open_watchlist_product)
+        workspace.remove_requested.connect(self._remove_followed_product)
+        workspace.market_changed.connect(self._update_macro_market)
+        workspace.manual_tool_changed.connect(self.manual_tool_changed)
+
+    def _update_macro_market(self, market: str) -> None:
+        page = self._pages.get("macro")
+        if page is not None:
+            page.set_selected_market(market)
+
+    def _source_details(self) -> None:
+        self.open_page("diagnostics")
+        self._pages["diagnostics"].show_source_details()
+
+    def _view_alert(self, market: str) -> None:
+        if self._trading_workspace.open_market(market):
+            self.open_page("dashboard")
+
+    def _show_lab(self) -> None:
+        self.open_page("simulations")
+        self._pages["history"].show_strategy_lab()
+
+    def _install_monitoring(self, history: HistoryPage) -> None:
+        from trading_ig_assistant.ui.pages.simulation_monitoring_panel import (
+            SimulationMonitoringPanel,
+        )
+        self._monitoring = panel = SimulationMonitoringPanel(self._language)
+        panel.scanner_ticket_requested.connect(self._open_scanner_ticket)
+        if self._paper_history_snapshot is not None:
+            panel.set_paper_history(self._paper_history_snapshot)
+        if self._dashboard_snapshot is not None:
+            panel.set_dashboard(self._dashboard_snapshot)
+        panel.set_research(self._research_dashboard_snapshot)
+        panel.set_scanner_tickets(self._pages["watchlist"].scanner_ticket_statuses)
+        history.install_simulations(self._ensure_page("positions"), panel)
+        self._monitor_scanner()
+
+    def _monitor_scanner(self) -> None:
+        if self._monitoring is None:
+            return
+        from datetime import UTC, datetime
+
+        from trading_ig_assistant.app.projections.scanner_observation import (
+            project_scanner_observations,
+        )
+        scanner = self._scanner_snapshot
+        if scanner is None or scanner.generation_id != self._scanner_generation:
+            self._monitoring.set_scanner_observations(())
+            return
+        self._monitoring.set_scanner_observations(project_scanner_observations(
+            scanner, now_utc=datetime.now(UTC), rest_status=self._ig_market_data_status[0],
+            stream_status=self._ig_market_data_status[1], sentiments=self._market_sentiments,
+        ))
+
+    def _ensure_page(self, key: str) -> QtWidgets.QWidget:
         page = self._pages.get(key)
         if page is None:
             if key == "dashboard" and self._trading_workspace is not None:
@@ -165,6 +254,11 @@ class PageRouter(QtCore.QObject):
                 scanner.stream_scope_changed.connect(self.catalogue_stream_scope_changed)
                 scanner.market_open_requested.connect(self._open_watchlist_market)
                 scanner.product_open_requested.connect(self._open_watchlist_product)
+                scanner.product_preview_requested.connect(self._preview_product)
+                scanner.market_preview_requested.connect(self._preview_market)
+                if self._trading_workspace is not None:
+                    scanner.workspace_navigation()
+                    scanner.back_requested.connect(lambda: self.open_page("dashboard"))
                 scanner.set_stream_coverage(
                     self._stream_state,
                     self._stream_subscribed,
@@ -213,7 +307,11 @@ class PageRouter(QtCore.QObject):
                 watchlist.set_tracked_products(self._resolved_followed_products())
                 page = watchlist
             elif key == "positions":
-                positions = PositionsPage(self._language, self._manual_demo_controller)
+                positions = PositionsPage(
+                    self._language, self._manual_demo_controller, workspace=self._trading_workspace,
+                )
+                if self._trading_workspace is not None:
+                    positions.manual_tool_changed.connect(self.manual_tool_changed)
                 positions.paper_save_requested.connect(self.paper_save_requested)
                 positions.paper_restore_requested.connect(self.paper_restore_requested)
                 positions.paper_stop_requested.connect(self.paper_stop_requested)
@@ -221,6 +319,13 @@ class PageRouter(QtCore.QObject):
                 if self._dashboard_snapshot is not None:
                     positions.set_snapshot(self._dashboard_snapshot)
                 page = positions
+            elif key == "alerts":
+                plans = self._trading_workspace.plans
+                if plans is not None:
+                    page = plans.alerts_page
+                    page.analysis_requested.connect(self._view_alert)
+                else:
+                    page = QtWidgets.QLabel(self._language.text("daily.waiting"))
             elif key == "diagnostics":
                 diagnostics = DiagnosticsPage(
                     self._language, archive_navigation=self._strategy_lab_controller is not None,
@@ -234,11 +339,14 @@ class PageRouter(QtCore.QObject):
                 if self._market_watch_snapshot is not None:
                     diagnostics.set_public_watch(self._market_watch_snapshot)
                 diagnostics.set_data_quality(self._data_quality_snapshot)
-                diagnostics.set_research(self._research_snapshot)
                 diagnostics.set_openai_activity(self._openai_activity)
                 page = diagnostics
             elif key == "history":
                 history = HistoryPage(self._language, self._strategy_lab_controller)
+                if self._trading_workspace is not None:
+                    history.bind_workspace(self._trading_workspace)
+                    history.simulations_requested.connect(self._show_lab)
+                    self._install_monitoring(history)
                 self._configure_strategy_lab(history)
                 if history.strategy_lab is not None:
                     history.strategy_lab.suggest_dates(self._data_quality_snapshot)
@@ -253,7 +361,9 @@ class PageRouter(QtCore.QObject):
             elif key == "macro":
                 macro = MacroPage(self._language)
                 if self._market_watch_controller is not None:
-                    macro.attach_market_watch(self._market_watch_controller)
+                    macro.attach_market_watch(
+                        self._market_watch_controller, initial_snapshot=self._market_watch_snapshot,
+                    )
                     rest_status, stream_status = self._ig_market_data_status
                     macro.set_market_data_status(
                         rest_status=rest_status, stream_status=stream_status
@@ -267,6 +377,7 @@ class PageRouter(QtCore.QObject):
                 macro.set_ai_key_present(self._macro_ai_key_present)
                 if self._trading_workspace is not None:
                     macro.set_background_only()
+                    macro.diagnostics_requested.connect(self._source_details)
                     macro.set_archived_technical(self._archived_technical)
                 page = macro
             elif key == "settings":
@@ -286,21 +397,9 @@ class PageRouter(QtCore.QObject):
             else:
                 page = EmptyPage(PAGE_SPEC_BY_KEY[key], self._language)
             self._pages[key] = page
-            self._stack.addWidget(page)
-        self._stack.setCurrentWidget(page)
-        if isinstance(page, SettingsPage):
-            page.sync_trading_preferences()
-        if (
-            self._trading_workspace is not None and isinstance(page, PositionsPage)
-            and page.manual_demo_panel is not None
-        ):
-            page.tabs.setCurrentWidget(page.manual_demo_panel)
-        scanner_page = self._pages.get("scanner")
-        if isinstance(scanner_page, ScannerPage):
-            scanner_page.set_stream_scope_active(key == "scanner")
-        if key != self._current_key:
-            self._current_key = key
-            self.page_changed.emit(key)
+            if key != "watchlist" or self._trading_workspace is None:
+                self._stack.addWidget(page)
+        return page
 
     def set_trading_account(
         self, environment: str, account_id: str | None, currency: str | None,
@@ -327,6 +426,9 @@ class PageRouter(QtCore.QObject):
             page.tabs.setCurrentWidget(page.catalogue_tab)
 
     def open_followed_market(self, epic: str) -> None:
+        if self._trading_workspace is not None:
+            self._preview_market(epic)
+            return
         products = self._resolved_followed_products()
         product = next((row for row in products if row.epic == epic), None)
         if product is not None:
@@ -334,6 +436,8 @@ class PageRouter(QtCore.QObject):
 
     def set_dashboard_snapshot(self, snapshot: DashboardVM) -> None:
         self._dashboard_snapshot = snapshot
+        if self._monitoring:
+            self._monitoring.set_dashboard(snapshot)
         page = self._pages.get("dashboard")
         if isinstance(page, DashboardPage):
             page.set_snapshot(snapshot)
@@ -344,13 +448,26 @@ class PageRouter(QtCore.QObject):
         if isinstance(history, HistoryPage):
             history.set_snapshot(snapshot)
 
+    def accepts_catalogue(self, snapshot: CatalogueVM) -> bool:
+        current = self._catalogue_snapshot
+        if (self._scanner_generation is not None
+                and snapshot.generation_id < self._scanner_generation):
+            return False
+        return current is None or (
+            snapshot.generation_id, snapshot.generated_at_utc
+        ) >= (current.generation_id, current.generated_at_utc)
+
     def set_catalogue_snapshot(self, snapshot: CatalogueVM) -> None:
+        if not self.accepts_catalogue(snapshot):
+            return
         self._catalogue_snapshot = snapshot
+        if self._trading_workspace is not None:
+            self._trading_workspace.set_catalogue(snapshot)
         page = self._pages.get("scanner")
         if isinstance(page, ScannerPage):
             page.set_snapshot(snapshot)
         watchlist = self._pages.get("watchlist")
-        if isinstance(watchlist, WatchlistPage):
+        if isinstance(watchlist, WatchlistPage) and self._trading_workspace is None:
             watchlist.set_catalogue_snapshot(snapshot)
             watchlist.set_tracked_products(self._resolved_followed_products())
 
@@ -367,7 +484,8 @@ class PageRouter(QtCore.QObject):
         if isinstance(page, WatchlistPage):
             for epic in set(previous).difference(self._followed_product_epics):
                 page.close_scanner_ticket(epic)
-            page.set_tracked_products(self._resolved_followed_products())
+            if self._trading_workspace is None:
+                page.set_tracked_products(self._resolved_followed_products())
 
     def set_market_data_status(
         self, *, rest_status: str, stream_status: str, generation_id: int | None = None
@@ -385,6 +503,7 @@ class PageRouter(QtCore.QObject):
             return
         self._ig_market_data_status = status
         self._scanner_generation = generation_id
+        self._monitor_scanner()
         dashboard = self._pages.get("dashboard")
         if isinstance(dashboard, DashboardPage):
             dashboard.set_scanner_status(
@@ -408,6 +527,7 @@ class PageRouter(QtCore.QObject):
         ):
             return
         self._scanner_snapshot = snapshot
+        self._monitor_scanner()
         dashboard = self._pages.get("dashboard")
         if isinstance(dashboard, DashboardPage):
             dashboard.set_scanner_snapshot(snapshot)
@@ -432,10 +552,15 @@ class PageRouter(QtCore.QObject):
         dashboard = self._pages.get("dashboard")
         if isinstance(dashboard, DashboardPage):
             dashboard.set_scanner_tickets(rows)
+        if self._monitoring:
+            self._monitoring.set_scanner_tickets(rows)
 
     @QtCore.pyqtSlot(str)
     def _open_scanner_ticket(self, epic: str) -> None:
         watchlist = self._pages.get("watchlist")
+        if self._trading_workspace is not None:
+            if not self._trading_workspace.select(self._trading_workspace._contract(epic)):
+                return
         if isinstance(watchlist, WatchlistPage) and watchlist.open_scanner_ticket(epic):
             self.open_page("watchlist")
 
@@ -522,7 +647,7 @@ class PageRouter(QtCore.QObject):
             or selection.first_candle_at_utc is None or selection.last_candle_at_utc is None
         ):
             return
-        self.open_page("history")
+        self.open_page("simulations" if self._trading_workspace is not None else "history")
         history = self._pages["history"]
         if (
             isinstance(history, HistoryPage) and history.strategy_lab is not None
@@ -530,7 +655,10 @@ class PageRouter(QtCore.QObject):
                 selection.scope, selection.first_candle_at_utc, selection.last_candle_at_utc
             )
         ):
-            history.tabs.setCurrentWidget(history.strategy_lab_tab)
+            if self._trading_workspace is not None:
+                history.show_strategy_lab()
+            else:
+                history.tabs.setCurrentWidget(history.strategy_lab_tab)
             return
         self.open_page("diagnostics")
         diagnostics = self._pages["diagnostics"]
@@ -554,21 +682,22 @@ class PageRouter(QtCore.QObject):
         snapshots: tuple[ResearchExperimentVM, ...],
     ) -> None:
         self._research_snapshot = snapshots
-        page = self._pages.get("diagnostics")
-        if isinstance(page, DiagnosticsPage):
-            page.set_research(snapshots)
         history = self._pages.get("history")
         if isinstance(history, HistoryPage):
             history.set_research(snapshots)
 
     def set_research_dashboard_snapshot(self, snapshot: ResearchDashboardVM | None) -> None:
         self._research_dashboard_snapshot = snapshot
+        if self._monitoring:
+            self._monitoring.set_research(snapshot)
         page = self._pages.get("dashboard")
         if isinstance(page, DashboardPage):
             page.set_research_snapshot(snapshot)
 
     def set_paper_history_snapshot(self, snapshot: PaperHistoryVM) -> None:
         self._paper_history_snapshot = snapshot
+        if self._monitoring:
+            self._monitoring.set_paper_history(snapshot)
         page = self._pages.get("history")
         if isinstance(page, HistoryPage):
             page.set_paper_history(snapshot)
@@ -675,6 +804,37 @@ class PageRouter(QtCore.QObject):
         ):
             self._open_watchlist_product(choices[selection])
 
+    def _preview_market(self, epic: str) -> None:
+        if self._catalogue_snapshot:
+            for row in self._catalogue_snapshot.rows:
+                if row.epic == epic:
+                    self._preview_product(row)
+                    return
+        workspace = self._trading_workspace
+        if workspace and workspace.plans:
+            for plan in workspace.plans.rows:
+                if epic == plan.reference_epic:
+                    self._view_alert(plan.market)
+                    return
+
+    def _preview_product(self, row: ProductRowVM) -> None:
+        snapshot = self._catalogue_snapshot
+        if not snapshot or row not in snapshot.rows:
+            return
+        workspace = self._trading_workspace
+        if workspace is not None:
+            if not workspace.open_product(row):
+                return
+            self.open_page("dashboard")
+        else:
+            self.open_page("watchlist")
+            watch = self._pages["watchlist"]
+            watch.focus_contract(row.epic, row, self._resolved_followed_products())
+        if row.product_type == "barrier" or any(
+            b.product_epic == row.epic for b in self._config.product_market_bindings
+        ):
+            self.catalogue_product_details_requested.emit(row)
+
     @QtCore.pyqtSlot(object)
     def _open_watchlist_product(self, value: object) -> None:
         if not isinstance(value, ProductRowVM):
@@ -694,6 +854,16 @@ class PageRouter(QtCore.QObject):
         if not any(
             row.epic == value.epic for row in self._catalogue_snapshot.rows
         ):
+            return
+        if self._trading_workspace is not None:
+            if not self._trading_workspace.open_product(value):
+                return
+            if value.epic not in self._followed_product_epics:
+                self._followed_product_epics = (*self._followed_product_epics, value.epic)
+                self.followed_product_epics_changed.emit(self._followed_product_epics)
+            self.open_page("dashboard")
+            if binding is not None or value.product_type == "barrier":
+                self.catalogue_product_details_requested.emit(value)
             return
         if value.epic not in self._followed_product_epics:
             self._followed_product_epics = (*self._followed_product_epics, value.epic)
@@ -722,7 +892,8 @@ class PageRouter(QtCore.QObject):
         page = self._pages.get("watchlist")
         if isinstance(page, WatchlistPage):
             page.close_scanner_ticket(normalized)
-            page.set_tracked_products(self._resolved_followed_products())
+            if self._trading_workspace is None:
+                page.set_tracked_products(self._resolved_followed_products())
         self.followed_product_epics_changed.emit(self._followed_product_epics)
 
     def _resolved_followed_products(self) -> tuple[ProductRowVM, ...]:
@@ -757,6 +928,8 @@ class PageRouter(QtCore.QObject):
             page.set_stream_coverage(state, subscribed, total, priority)
 
     def retranslate_ui(self) -> None:
+        if self._monitoring:
+            self._monitoring.retranslate_ui()
         for page in self._pages.values():
             retranslate = getattr(page, "retranslate_ui", None)
             if callable(retranslate):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -118,6 +119,36 @@ class _PreparedScannerTicket:
     wait_reason_codes: tuple[str, ...] = ()
     last_status: ScannerTicketStatus | None = None
     expiry_requested: bool = False
+
+
+class _IndicatorSelector(QtWidgets.QComboBox):
+    popup_closed = QtCore.pyqtSignal()
+
+    def hidePopup(self) -> None:
+        was_open = self.view().isVisible()
+        super().hidePopup()
+        if was_open:
+            self.popup_closed.emit()
+
+
+def _sync_chart_choices(
+    combo: QtWidgets.QComboBox, choices: list[tuple[str, str]], selected: int, enabled: bool,
+) -> None:
+    """Preserve the current model indexes when prices or signal timestamps change."""
+    with QtCore.QSignalBlocker(combo):
+        while combo.count() > len(choices):
+            combo.removeItem(combo.count() - 1)
+        for index, (key, label) in enumerate(choices):
+            if index >= combo.count():
+                combo.addItem(label, key)
+                continue
+            if combo.itemData(index) != key:
+                combo.setItemData(index, key)
+            if combo.itemText(index) != label:
+                combo.setItemText(index, label)
+        if combo.currentIndex() != selected:
+            combo.setCurrentIndex(selected)
+        combo.setEnabled(enabled)
 
 
 class WatchlistPage(QtWidgets.QWidget):
@@ -247,7 +278,12 @@ class WatchlistPage(QtWidgets.QWidget):
         overlay_row.addWidget(self.ema_overlay_check, 1, 3)
         overlay_row.addWidget(self.structure_overlay_check, 1, 4)
         self.indicator_panel_label = QtWidgets.QLabel()
-        self.indicator_panel_combo = QtWidgets.QComboBox()
+        self.indicator_panel_combo = _IndicatorSelector()
+        # Qt hides the popup before it commits the selected row. Wait for
+        # currentIndexChanged to record the user's choice before reconciling.
+        self.indicator_panel_combo.popup_closed.connect(
+            self._refresh_closed_indicator_selector, type=QtCore.Qt.QueuedConnection,
+        )
         self.indicator_panel_combo.setMinimumWidth(145)
         self.indicator_panel_combo.setSizePolicy(
             QtWidgets.QSizePolicy.Preferred,
@@ -259,7 +295,14 @@ class WatchlistPage(QtWidgets.QWidget):
         overlay_row.addWidget(self.indicator_panel_label, 1, 5)
         overlay_row.addWidget(self.indicator_panel_combo, 1, 6)
         overlay_row.setColumnStretch(7, 1)
-        chart_column.addLayout(overlay_row)
+        self._chart_options = QtWidgets.QWidget()
+        self._chart_options.setLayout(overlay_row)
+        self._options_toggle = QtWidgets.QPushButton()
+        self._options_toggle.setCheckable(True)
+        self._options_toggle.setAutoDefault(False)
+        self._options_toggle.hide()
+        self._options_toggle.toggled.connect(self._chart_options.setVisible)
+        chart_column.addWidget(self._chart_options)
         self.indicator_snapshot_label = QtWidgets.QLabel()
         self.indicator_snapshot_label.setWordWrap(True)
         self.indicator_snapshot_label.setStyleSheet(
@@ -290,6 +333,97 @@ class WatchlistPage(QtWidgets.QWidget):
         layout.addWidget(self.tabs, stretch=1)
         self.tabs.currentChanged.connect(self._on_watchlist_tab_changed)
         self.retranslate_ui()
+
+    def integrate_chart(self) -> None:
+        """The workspace owns selection. Keep the existing indicators and replay controls."""
+        self.title.hide()
+        self.demo_barrier.hide()
+        self._embedded_chart = True
+        self.layout().setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)
+        self.tabs.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        self.indicator_snapshot_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred,
+        )
+        self._chart_options.hide()
+        self.tabs.setCornerWidget(self._options_toggle)
+        self._options_toggle.show()
+        self.tabs.currentChanged.connect(self._fit_workspace_tab)
+        grid = self._chart_options.layout()
+        grid.addWidget(self.signal_overlay_combo, 0, 1, 1, 3)
+        grid.addWidget(self.structure_overlay_check, 2, 0, 1, 2)
+        grid.addWidget(self.indicator_panel_label, 2, 2)
+        grid.addWidget(self.indicator_panel_combo, 2, 3)
+        self.chart.set_workspace_locale(self._language.locale)
+        self.chart.layout().setContentsMargins(2, 2, 2, 2)
+        self._fit_workspace_tab(0)
+        self.retranslate_ui()
+        self.market_list.hide()
+        self.remove_product_button.hide()
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.chart_panel.layout().setContentsMargins(4, 4, 4, 4)
+        self.chart._plot.setMinimumHeight(155)
+        self.chart._indicator_plot.setMinimumHeight(72)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(QtCore.Qt.ElideRight)
+        self._managed_watchlist = True
+        self._clear_selection()
+
+    def _fit_workspace_tab(self, index: int) -> None:
+        self._options_toggle.setVisible(index == 0)
+        for i in range(self.tabs.count()):
+            mode = (QtWidgets.QSizePolicy.Preferred if i == index
+                    else QtWidgets.QSizePolicy.Ignored)
+            self.tabs.widget(i).setSizePolicy(mode, mode)
+        self.tabs.updateGeometry()
+        self.updateGeometry()
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        if (getattr(self, "_embedded_chart", False)
+                and self.tabs.currentWidget() is self.chart_panel):
+            # Qt otherwise reserves the full order-form height for a hidden sibling tab.
+            return self.minimumSizeHint().height() + (40 if width < 555 else 18)
+        return super().heightForWidth(width)
+
+    def minimumSizeHint(self) -> QtCore.QSize:  # noqa: N802
+        if getattr(self, "_embedded_chart", False):
+            size = self.tabs.currentWidget().minimumSizeHint()
+            if self.tabs.currentWidget() is self.chart_panel:
+                return QtCore.QSize(max(408, size.width() + 6), size.height() + 45)
+            return QtCore.QSize(max(394, size.width() + 6), size.height() + 42)
+        return super().minimumSizeHint()
+
+    def reset_market_session(self) -> None:
+        self._chart_updates.clear()
+        self._snapshot = None
+        self._tracked_products.clear()
+        self._clear_scanner_tickets()
+        self._clear_selection()
+
+    def focus_contract(
+        self, epic: str, product: ProductRowVM | None, tracked: tuple[ProductRowVM, ...],
+    ) -> None:
+        """A missing reference may still have real scanner data. Never retain another chart."""
+        self._tracked_products = {row.epic: row for row in tracked}
+        if product is not None:
+            self._tracked_products[epic] = product
+        if not epic or (product is None and self._row_for_epic(epic) is None):
+            if self._selected_epic:
+                self._clear_selection()
+            return
+        if self._selected_epic != epic or (
+            self._selected_product is None
+        ) != (product is None) or (
+            product and self._selected_product and product.expiry != self._selected_product.expiry
+        ):
+            self._clear_selection()
+            self._select_epic(epic)
+        elif product != self._selected_product:
+            self._selected_product = product
+            self._refresh_paper_ticket()
+            self._refresh_selected_quote()
+            self._refresh_analysis_panels()
+        elif product is None:
+            self._refresh_selected_quote()
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
         self._snapshot = snapshot
@@ -446,12 +580,17 @@ class WatchlistPage(QtWidgets.QWidget):
 
     def apply_chart_update(self, update: ChartCandleUpdate) -> None:
         updates = self._chart_updates.setdefault(update.epic, [])
-        if updates and updates[-1].timestamp_ms == update.timestamp_ms:
-            updates[-1] = update
+        # Late M1 bars may fill a gap. They must never become the latest chart price.
+        if updates and updates[-1].timestamp_ms >= update.timestamp_ms:
+            index = bisect_left(updates, update.timestamp_ms, key=lambda bar: bar.timestamp_ms)
+            if updates[index].timestamp_ms == update.timestamp_ms:
+                updates[index] = update
+            else:
+                updates.insert(index, update)
         else:
             updates.append(update)
-            if len(updates) > 500:
-                del updates[:-500]
+        if len(updates) > 500:
+            del updates[:-500]
         if update.epic != self._selected_epic:
             return
         if self.history_panel.isVisible():
@@ -464,6 +603,13 @@ class WatchlistPage(QtWidgets.QWidget):
         spec = PAGE_SPEC_BY_KEY["watchlist"]
         for index, key in enumerate(spec.tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
+        if getattr(self, "_embedded_chart", False):
+            french = self._language.locale == "fr_FR"
+            self._options_toggle.setText("Indicateurs" if french else "Indicators")
+            self.tabs.setTabText(2, "Contexte IA" if french else "AI context")
+            self.tabs.setTabText(3, "Simulation locale" if french else "Local simulation")
+            self.tabs.setTabText(4, "Cours" if french else "Prices")
+            self.chart.set_workspace_locale(self._language.locale)
         self.indicator_heading.setText(
             self._language.text("watchlist.indicators.heading")
         )
@@ -619,7 +765,7 @@ class WatchlistPage(QtWidgets.QWidget):
         epic = self._selected_epic
         if epic is None:
             return
-        if self._managed_watchlist:
+        if self._managed_watchlist and epic in self._tracked_products:
             product = self._tracked_products.get(epic)
             if product is None:
                 return
@@ -728,7 +874,8 @@ class WatchlistPage(QtWidgets.QWidget):
     def _refresh_paper_ticket(self) -> None:
         product = self._selected_product
         if (
-            self._environment in {"DEMO", "LIVE"}
+            not getattr(self, "_embedded_chart", False)
+            and self._environment in {"DEMO", "LIVE"}
             and product is not None
             and product.product_type == "barrier"
         ):
@@ -1676,10 +1823,9 @@ class WatchlistPage(QtWidgets.QWidget):
         signals: tuple[ScannerSignalVM, ...],
         selected_row: int,
     ) -> None:
-        self.signal_overlay_combo.blockSignals(True)
-        self.signal_overlay_combo.clear()
-        for signal in signals:
-            self.signal_overlay_combo.addItem(
+        choices = [
+            (
+                signal.signal_id,
                 self._language.text("watchlist.overlay.signal_option").format(
                     strategy=signal.strategy_id,
                     direction=signal.side.upper(),
@@ -1689,11 +1835,10 @@ class WatchlistPage(QtWidgets.QWidget):
                         else f"watchlist.indicator.state.{signal.data_state}"
                     ),
                 ),
-                signal.signal_id,
             )
-        self.signal_overlay_combo.setEnabled(bool(signals))
-        self.signal_overlay_combo.setCurrentIndex(selected_row)
-        self.signal_overlay_combo.blockSignals(False)
+            for signal in signals
+        ]
+        _sync_chart_choices(self.signal_overlay_combo, choices, selected_row, bool(signals))
 
     def _apply_selected_signal_overlay(self) -> None:
         epic = self._selected_epic
@@ -1956,6 +2101,11 @@ class WatchlistPage(QtWidgets.QWidget):
             if panel is not None
         }
 
+    @QtCore.pyqtSlot()
+    def _refresh_closed_indicator_selector(self) -> None:
+        self._configure_indicator_panel_selector(self._selected_signal)
+        self._apply_selected_signal_overlay()
+
     def _retranslate_indicator_panel_combo(self) -> None:
         preferred = str(self.indicator_panel_combo.currentData() or "none")
         self._configure_indicator_panel_selector(self._selected_signal, preferred=preferred)
@@ -1966,6 +2116,10 @@ class WatchlistPage(QtWidgets.QWidget):
         *,
         preferred: str | None = None,
     ) -> None:
+        # Do not disturb the row under the pointer or the keyboard highlight.
+        # The chart still computes and displays the most recent indicator data.
+        if self.indicator_panel_combo.view().isVisible():
+            return
         signal = self._compatible_chart_signal(signal)
         epic = self._selected_epic
         panels = self._chart_indicators(epic, signal)[2] if epic is not None else {}
@@ -2000,14 +2154,8 @@ class WatchlistPage(QtWidgets.QWidget):
         options = [("none", self._language.text("watchlist.panel.none"))]
         for key in available_keys:
             options.append((key, panels[key].label))
-        self.indicator_panel_combo.blockSignals(True)
-        self.indicator_panel_combo.clear()
-        for key, label in options:
-            self.indicator_panel_combo.addItem(label, key)
-        selected_index = self.indicator_panel_combo.findData(current)
-        self.indicator_panel_combo.setCurrentIndex(max(selected_index, 0))
-        self.indicator_panel_combo.setEnabled(bool(panels))
-        self.indicator_panel_combo.blockSignals(False)
+        selected = next(i for i, (key, _) in enumerate(options) if key == current)
+        _sync_chart_choices(self.indicator_panel_combo, options, selected, bool(panels))
 
     def _configure_overlay_controls(self, signal: ScannerSignalVM | None) -> None:
         signal = self._compatible_chart_signal(signal)

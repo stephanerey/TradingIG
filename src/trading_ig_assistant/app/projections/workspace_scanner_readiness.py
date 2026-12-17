@@ -23,6 +23,12 @@ from trading_ig_assistant.domain.market_data import QUOTE_FRESHNESS_SECONDS
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import WatchItem
 
+_COST_BLOCKERS = (
+    "CFD_IDENTITY_UNVERIFIED", "CFD_CURRENCY_UNVERIFIED", "CFD_PRICE_UNIT_UNVERIFIED",
+    "CFD_PRODUCT_UNSUPPORTED", "CFD_DETAILS_INVALID", "CFD_TERMS_UNVERIFIED",
+    "CFD_POINT_VALUE_MISSING", "CFD_FX_PAIR_UNVERIFIED", "CFD_FX_QUOTE_MISSING",
+    "CFD_SPREAD_MISSING", "CFD_COMMISSION_UNVERIFIED",
+)
 _ANALYSIS_BLOCKERS = (
     ("execution_cost_input_missing", {"EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST"}),
     ("missing_context", {"MISSING_CONTEXT"}),
@@ -52,6 +58,7 @@ class ScannerReadiness:
     execution_cost_percent: Decimal | None = None
     calendar_event: WatchItem | None = None
     calendar_hold_until_utc: datetime | None = None
+    reference_epic: str = ""
 
 
 def project_scanner_readiness(
@@ -82,12 +89,17 @@ def project_scanner_readiness(
             stream_status=header.ig_stream_status, sentiments=sentiments,
             retain_current_during_evaluation=True, exact_contracts=True,
         )
-        canonical_epics = {row.reference_epic for row in scanner.rows}
-        markets.extend(
-            (row, observation)
+        # For a favourite use the same observation as the order workflow, including
+        # when this EPIC is also a reference for an advisory market plan.
+        by_epic = {
+            row.reference_epic: (row, observation)
             for row, observation in zip(scanner.execution_rows, exact, strict=True)
-            if row.reference_epic in followed_epics and row.reference_epic not in canonical_epics
-        )
+            if row.reference_epic in followed_epics
+        }
+        markets = [
+            by_epic.pop(row.reference_epic, (row, observation)) for row, observation in markets
+        ]
+        markets.extend(by_epic.values())
     result = []
     for market, observation in markets:
         state = observation.state.value
@@ -133,6 +145,13 @@ def project_scanner_readiness(
                             label for label, evidence in _ANALYSIS_BLOCKERS
                             if not codes.isdisjoint(evidence)
                         )
+                        missing_inputs = tuple(
+                            key.lower() for key in _COST_BLOCKERS if key in codes
+                        )
+                        if missing_inputs:
+                            blockers = missing_inputs + tuple(
+                                name for name in blockers if name != "execution_cost_input_missing"
+                            )
                         execution_cost = _execution_cost_percent(observation.reason_codes)
                         assessment = intraday.get(market.underlying_id)
                         if assessment is not None:
@@ -148,6 +167,7 @@ def project_scanner_readiness(
                         state = "reference_missing"
         result.append(ScannerReadiness(
             market.name, state, reason, observation.observed_candles, observation.required_candles,
+            reference_epic=market.reference_epic,
             quote_at_utc=None if chart_only else provenance.observed_at_utc,
             status_at_utc=status_at,
             blockers=blockers,

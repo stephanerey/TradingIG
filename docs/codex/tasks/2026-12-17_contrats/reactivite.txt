@@ -1,0 +1,18 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.8, pytest-9.2.0, pluggy-1.7.0
+rootdir: E:\PLDesign\IG_trading
+configfile: pyproject.toml
+collected 26 items
+
+tests\unit\test_qt_scan_queue.py .....5 × 10 000 M1 · GUI 220.3 ms · result 1104.5 ms
+.
+tests\unit\test_qt_technical_journal.py Navigation with journal held (ms) [8, 8, 12, 19, 10, 10]
+..
+tests\unit\test_scanner_chart_batch.py ........5 EPIC × 500 M1 · burst 102.5 ms · full scan 46.4 ms
+.5 EPIC × 10000 M1 · burst 1089.8 ms · full scan 918.2 ms
+.
+tests\unit\test_technical_research_incremental.py .......
+tests\unit\test_gui_v2_catalogue.py .
+
+============================= 26 passed in 6.71s ==============================
+Tentatives réseau Python interceptées · 0

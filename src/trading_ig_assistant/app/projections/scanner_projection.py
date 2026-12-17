@@ -27,7 +27,7 @@ from trading_ig_assistant.domain.analysis import (
 )
 from trading_ig_assistant.domain.market_data import Quote
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
-from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
 )
@@ -93,8 +93,12 @@ def build_scanner_projection(
         generated_at_utc=generated_at_utc,
         paused=scoped_previous.paused if scoped_previous else False,
         execution_rows=tuple(
-            _row(CanonicalUnderlyingId(row.underlying_id), row.reference_epic, product,
-                 generated_at_utc, row, name=row.name)
+            _row(
+                ExactCfdMarket(row.reference_epic)
+                if row.underlying_id == ExactCfdMarket(row.reference_epic).value
+                else CanonicalUnderlyingId(row.underlying_id),
+                row.reference_epic, product, generated_at_utc, row, name=row.name,
+            )
             for row in (scoped_previous.execution_rows if scoped_previous else ())
             if (product := products.get(row.reference_epic)) is not None
         ),
@@ -187,7 +191,7 @@ def _quote_observed_at_utc(timestamp_ms: int | None) -> datetime | None:
 
 
 def _row(
-    underlying_id: CanonicalUnderlyingId,
+    underlying_id: CanonicalUnderlyingId | ExactCfdMarket,
     reference_epic: str,
     product: ProductRowVM | None,
     generated_at_utc: datetime,
@@ -222,8 +226,8 @@ def _row(
     return ScannerMarketRowVM(
         underlying_id=underlying_id.value,
         reference_epic=reference_epic,
-        name=name or _MARKET_NAMES[underlying_id],
-        asset_class=_ASSET_CLASSES[underlying_id],
+        name=name or _MARKET_NAMES.get(underlying_id, reference_epic),
+        asset_class=_ASSET_CLASSES.get(underlying_id, product.asset_class if product else "other"),
         bid=priced.bid if priced is not None else None,
         offer=priced.offer if priced is not None else None,
         net_change=priced.net_change if priced is not None else None,

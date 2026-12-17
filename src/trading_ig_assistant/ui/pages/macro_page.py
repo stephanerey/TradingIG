@@ -8,6 +8,7 @@ from trading_ig_assistant.app.projections.common import Availability
 from trading_ig_assistant.app.projections.macro import MacroVM
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.trading_market_brief import ArchivedTechnicalNote
+from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.market_sentiment_panel import MarketSentimentPanel
 from trading_ig_assistant.ui.pages.market_watch_panel import MarketWatchController, MarketWatchPanel
@@ -16,17 +17,84 @@ from trading_ig_assistant.ui.shell.page_specs import PAGE_SPEC_BY_KEY
 
 class MacroPage(QtWidgets.QWidget):
     news_refresh_requested = QtCore.pyqtSignal()
+    diagnostics_requested = QtCore.pyqtSignal()
     ai_analysis_requested = QtCore.pyqtSignal(str, int, str)
 
     def set_background_only(self) -> None:
+        if self._daily:
+            return
         self.safety.hide()
         self.news_refresh_button.hide()
-        for index in range(min(4, self.tabs.count())):
-            self.tabs.setTabVisible(index, False)
-        if self.market_watch_panel is not None:
-            self.market_watch_panel.set_background_only()
-        if self.sentiment_panel is not None:
-            self.sentiment_panel.set_background_only()
+        if self.market_watch_panel is None:
+            for index in range(2, self.tabs.count()):
+                self.tabs.setTabVisible(index, False)
+            return
+        self._daily = True
+        self.market_watch_panel.set_background_only()
+        self.source_details = self.market_watch_panel.source_details
+        self.tabs.clear()
+        for _ in range(2):
+            content = QtWidgets.QWidget()
+            row = QtWidgets.QVBoxLayout(content)
+            row.setContentsMargins(0, 0, 0, 0)
+            self.tabs.addTab(content, "")
+        self.tabs.currentChanged.connect(self._switch_feed)
+        self.note_button = QtWidgets.QPushButton()
+        self.note_button.setCheckable(True)
+        self.note_button.toggled.connect(self._switch_note)
+        self.diagnostic_button = QtWidgets.QPushButton()
+        self.diagnostic_button.clicked.connect(self.diagnostics_requested)
+        actions = QtWidgets.QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(self.note_button)
+        actions.addWidget(self.diagnostic_button)
+        self.layout().insertLayout(1, actions)
+        self._switch_feed(0)
+        self.retranslate_ui()
+
+    def set_selected_market(self, market: str) -> None:
+        if self.sentiment_panel is None or self.market_watch_panel is None:
+            return
+        selector = self.sentiment_panel.market_combo
+        index = selector.findData(market)
+        self.market_watch_panel.set_selected_market(market if index >= 0 else "")
+        if index >= 0 and index != selector.currentIndex():
+            selector.setCurrentIndex(index)
+
+    def _switch_feed(self, index: int) -> None:
+        # Keep a single list and a single controller subscription while switching tabs.
+        self.note_button.setChecked(False)
+        self.tabs.widget(index).layout().addWidget(self.market_watch_panel)
+        self.market_watch_panel.set_calendar(index == 1)
+        self.market_watch_panel.show()
+
+    def _switch_note(self, checked: bool) -> None:
+        if checked:
+            self.tabs.currentWidget().layout().addWidget(self.sentiment_panel)
+            self.sentiment_panel.show()
+        else:
+            self.sentiment_panel.hide()
+        self.market_watch_panel.setVisible(not checked)
+        self._set_action_labels()
+
+    def show_assessment(self) -> None:
+        if self._daily:
+            self.note_button.setChecked(True)
+        elif self.sentiment_panel is not None:
+            self.tabs.setCurrentWidget(self.sentiment_panel)
+
+    def _set_action_labels(self) -> None:
+        text = self._language.text
+        fr = self._language.locale == "fr_FR"
+        self.tabs.setTabText(0, "Actualités" if fr else "News")
+        self.tabs.setTabText(1, "Calendrier économique" if fr else "Economic calendar")
+        self.note_button.setText(
+            ("Retour à la liste" if fr else "Back to list")
+            if self.note_button.isChecked() else text("sentiment.tab")
+        )
+        self.diagnostic_button.setText(
+            "Sources et diagnostics" if fr else "Sources and diagnostics"
+        )
 
     def set_archived_technical(self, notes: tuple[ArchivedTechnicalNote, ...]) -> None:
         if self.sentiment_panel is not None:
@@ -35,6 +103,8 @@ class MacroPage(QtWidgets.QWidget):
     def __init__(self, language: LanguageManager) -> None:
         super().__init__()
         self._language = language
+        self._daily = False
+        self.source_details: QtWidgets.QWidget | None = None
         self._snapshot: MacroVM | None = None
         self._ai_key_present = False
         self._ai_busy = False
@@ -241,7 +311,10 @@ class MacroPage(QtWidgets.QWidget):
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 
-    def attach_market_watch(self, controller: MarketWatchController) -> None:
+    def attach_market_watch(
+        self, controller: MarketWatchController, *,
+        initial_snapshot: MarketWatchSnapshot | None = None,
+    ) -> None:
         if self.market_watch_panel is None:
             self.sentiment_panel = MarketSentimentPanel(self._language)
             if self._scanner_snapshot is not None:
@@ -260,8 +333,17 @@ class MacroPage(QtWidgets.QWidget):
                     self.sentiment_panel.set_news_analysis_preview
                 )
                 controller.news_analysis_changed.connect(self.sentiment_panel.set_news_analysis_state)
+                if hasattr(controller, "automatic_news_busy_changed"):
+                    controller.automatic_news_busy_changed.connect(
+                        self.sentiment_panel.set_automatic_news_busy
+                    )
+                    self.sentiment_panel.set_automatic_news_busy(controller.automatic_news_busy)
                 self.sentiment_panel.enable_news_analysis()
-            self.market_watch_panel = MarketWatchPanel(self._language, controller)
+            if initial_snapshot is not None:
+                self.sentiment_panel.set_watch_snapshot(initial_snapshot)
+            self.market_watch_panel = MarketWatchPanel(
+                self._language, controller, initial_snapshot=initial_snapshot,
+            )
             self.sentiment_panel.watch_requested.connect(self._open_market_watch)
             self.tabs.addTab(self.market_watch_panel, self._language.text("watch.tab"))
             self.tabs.addTab(self.sentiment_panel, self._language.text("sentiment.tab"))
@@ -274,7 +356,10 @@ class MacroPage(QtWidgets.QWidget):
             )
 
     def _open_market_watch(self) -> None:
-        if self.market_watch_panel is not None:
+        if self._daily:
+            self.note_button.setChecked(False)
+            self.tabs.setCurrentIndex(0)
+        elif self.market_watch_panel is not None:
             self.tabs.setCurrentWidget(self.market_watch_panel)
 
     def set_scanner_snapshot(self, snapshot: ScannerVM) -> None:
@@ -315,6 +400,12 @@ class MacroPage(QtWidgets.QWidget):
     def retranslate_ui(self) -> None:
         self.title.setText(self._language.text("nav.macro"))
         self.safety.setText(self._language.text("macro.ai_safety"))
+        if self._daily:
+            self.title.setText("Actualités" if self._language.locale == "fr_FR" else "News")
+            self._set_action_labels()
+            self.market_watch_panel.retranslate_ui()
+            self.sentiment_panel.retranslate_ui()
+            return
         for index, key in enumerate(PAGE_SPEC_BY_KEY["macro"].tab_keys):
             self.tabs.setTabText(index, self._language.text(key))
         if self.market_watch_panel is not None:

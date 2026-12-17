@@ -1,0 +1,17 @@
+schema_version: 1
+task_id: "2026-12-17_contrats"
+status: completed
+objective: "Étendre les tickets aux CFD vérifiables et rendre le bureau utilisable pendant les calculs."
+skills: ["aurora-diagnose"]
+scope: ["CFD DÉMO et LIVE", "cotation et change", "veille pétrole", "Sous-graphe", "réactivité Qt", "journal technique"]
+protected: ["pas de soumission IG", "préférences et clés préservées", "seuils inchangés", "aucune migration"]
+decisions:
+  - "Les profils manuel et automatique acceptent le ticket manuel confirmé. Le Scanner utilise les favoris."
+  - "L’exposition reste en devise du compte, le contrat conserve sa devise vérifiée."
+  - "Regrouper les clôtures disponibles en un tour Qt, puis calculer et journaliser en arrière-plan."
+  - "Reprendre le journal depuis le préfixe confirmé après vérification du fichier, du compte et de la dernière séquence."
+  - "Maintenir les choix du menu ouvert jusqu’à la fin de la sélection."
+results: ["2086 tests réussis", "70 contrôles ciblés à 125 %", "Ruff OK", "git diff --check OK"]
+evidence: ["findings.md", "verification.md", "resultats.txt", "reactivite.txt", "reactivite-125.txt", "mesure_navigation.py"]
+limits: ["session en cours inchangée", "recette hors ligne", "pas d’envoi Barrières ou options"]
+next: "Observer après redémarrage en DÉMO les changements de minute et le chargement effectif des fiches IG."

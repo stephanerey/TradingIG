@@ -1,5 +1,77 @@
 # CURRENT_STATE.md — TradingIG
 
+## Diagnostic du Scanner DÉMO · soirée du 17 décembre 2026
+
+- De 16 h 27 à 20 h 45 à Paris, 980 évaluations directionnelles sur les quatre
+  favoris, zéro candidature et zéro tentative IG. Le France 40 atteint 72,06/100
+  pour 75 requis. Les trois autres contrats n’ont pas de coût complet.
+- Classe analytique de l’or corrigée, qualification des unités du contrat et
+  découverte de la paire de change revues. Situation précise les blocages
+  sur le contrat suivi. Seuils et autorisations inchangés.
+- [Rapport et rejeu](codex/tasks/2026-12-17_absence-ordres/verification.md).
+  Vérification hors ligne uniquement. Examiner les codes des prochaines
+  évaluations après relance pour contrôler les données réellement fournies.
+
+## Contrats et réactivité du bureau V2 · 17 décembre 2026
+
+- Le ticket manuel reste disponible en mode Automatique. Les CFD des favoris et
+  de la recherche utilisent leurs propres caractéristiques. Le Scanner peut traiter
+  automatiquement les CFD suivis selon le compte, ses stratégies et ses plafonds.
+  Un compte LIVE déjà autorisé en automatique a donc un périmètre élargi à la reconnexion.
+  Le ticket manuel demande toujours confirmation. Aucun ordre IG pendant la recette.
+- Le change s’appuie sur une paire IG vérifiée. Le pétrole utilise aussi le calendrier
+  des stocks de l’EIA. Pas de modification des seuils ni des préférences enregistrées.
+  Les Barrières restent simulées. Les options n’ont pas de route d’envoi vérifiée.
+- Sous-graphe conserve la ligne survolée ou choisie au clavier pendant les cotations.
+  Le calcul du Scanner et le journal technique utilisent deux traitements en arrière-plan.
+  Les séries restent entières et la base conserve le même schéma.
+- [Diagnostic et limites](codex/tasks/2026-12-17_contrats/findings.md) ·
+  [Vérifications reproductibles](codex/tasks/2026-12-17_contrats/verification.md).
+
+## Espace de travail V2 · 17 décembre 2026
+
+- Étape 2 locale sur la base de l’étape 1. L’entrée de bureau reste `gui --ui v2`.
+  La barre de titre lit la version du projet. Les Favoris, le graphique, les Plans,
+  le Scanner et le ticket partagent une sélection. La consultation du catalogue
+  et celle du carnet sont séparées des commandes manuelles.
+- Les plans admissibles produisent des simulations locales. Les permissions IG,
+  les marchés autorisés et les critères de la stratégie restent ceux du moteur.
+  Une Barrière reste une estimation. Les alertes affichées couvrent la session.
+- [Avant et après](codex/tasks/2026-12-17_workspace/findings.md) ·
+  [Parcours et preuves](codex/tasks/2026-12-17_workspace/verification.md) ·
+  [Périmètre exact](codex/tasks/2026-12-17_workspace/fichiers.md).
+  Recette hors ligne sous Windows avec `python scripts/verify_daily_workspace.py --all`.
+
+## Plans de marché V2 · 17 décembre 2026 (étape 1)
+
+- Depuis **Espace de travail → Analyser mes marchés**, un clic manuel reste disponible
+  hors budget automatique. Les délais Web et synthèse se règlent séparément.
+  **Diagnostics → Requêtes IA** rapproche les phases par identifiant de cycle.
+- Les cinq marchés sont comparés sur un dossier reconstruit après la recherche.
+  Le panneau distingue tendance M5, avis IA, déclencheur et simulation locale.
+  Une nouvelle cotation, le calendrier, le contrat exact, les coûts et le risque
+  restent contrôlés. Le brouillon ne déclenche aucun envoi au courtier.
+- Les réglages de coûts sont facultatifs et vides par défaut. Sans estimation
+  admissible ni couverture du calendrier, la fiche explique le blocage.
+  Le flux d’actualité pétrole seul ne qualifie pas le calendrier.
+- [Résultats et limites de la recette hors ligne](codex/tasks/2026-12-17_plans-v2/findings.md)
+  et [procédure de reproduction](codex/tasks/2026-12-17_plans-v2/verification.md).
+
+## Qualification des propositions DEMO — 2026-12-17
+
+- L’heure de l’inflation Eurostat est déterminée par sa règle de
+  publication et le jour du calendrier officiel. La couverture Fed
+  associe un calendrier partiel à la borne effective de ses mois
+  publiés. Les intitulés informatifs restent consultables.
+- Le Scanner admet une veille neutre DEMO par marché lorsque les
+  sources et le calendrier la justifient. Il vérifie de nouveau le
+  périmètre de la preuve avant le ticket. Un CFD exact peut bénéficier
+  du barème de commission publié sous ses conditions.
+- Le tableau indique le seuil de classement d’une proposition. Le
+  rejeu d’un achat France 40 à 8 h 24 donne 67,65/100 au seuil de 75,
+  une fois l’horaire de l’inflation corrigé.
+  [Constats de la session](codex/tasks/2026-12-17_demo-qualification/findings.md)
+
 ## CFD suivis et journal des requêtes OpenAI — 2026-12-16
 
 - Le Scanner conserve une évaluation par EPIC pour les séries propres
@@ -24,7 +96,8 @@
   plan et restent actives pendant que la fenêtre est en arrière-plan.
 - **Paramètres → Automatisation** configure séparément la vue et son
   actualisation IA. Une analyse OpenAI utilise une recherche commune et
-  une demande structurée, soit deux unités du budget quotidien partagé.
+  une demande structurée, soit deux unités du budget partagé en automatique.
+  Depuis la correction V2, les demandes manuelles sont comptées séparément.
   Les deux requêtes passent hors du thread graphique. Au retour, seules
   les données datées de la session courante peuvent enrichir la vue.
 - Le journal consigne la création et les révisions d’un plan, le contexte

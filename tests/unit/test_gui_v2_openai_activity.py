@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from PyQt5 import QtCore, QtWidgets
 
+from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.services.openai_activity import OpenAIRequestActivity
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.diagnostics_page import DiagnosticsPage
@@ -83,7 +84,8 @@ def test_diagnostics_openai_activity_loads_history_and_updates_payloads_in_place
         )
         newer = replace(
             started,
-            request_id="c",
+            request_id="c", origin=AnalysisOrigin.MANUAL, cycle_id="run_12",
+            delivery="sending", timeout_seconds=60.,
             kind="plans_structured",
             started_at_utc=at + timedelta(seconds=3),
         )
@@ -91,6 +93,17 @@ def test_diagnostics_openai_activity_loads_history_and_updates_payloads_in_place
         assert table.currentRow() == 2
         assert table.item(0, 0).text() == "Plans de marché · analyse structurée"
 
+        table.setCurrentCell(0, 0)
+        assert "Manuel" in page.openai_attempt_detail.text()
+        assert "run_12" in page.openai_attempt_detail.text()
+        assert "Envoi en cours" in page.openai_attempt_detail.text()
+        router.set_openai_activity((replace(
+            newer, delivery="received", status="response", scenario_count=2, validation="VALID",
+            duration_seconds=20., provider_request_id="req_abc",
+        ),))
+        summary = page.openai_attempt_detail.text()
+        assert "20.00 s / 60.00 s" in summary and "req_abc" in summary
+        assert "Scénarios validés · 2" in summary
         language.set_locale("en_US")
         router.retranslate_ui()
         assert page.tabs.tabText(4) == "AI requests"

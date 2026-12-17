@@ -1,0 +1,14 @@
+schema_version: 1
+task_id: "2026-12-17_demo-qualification"
+status: verified
+objective: "Reproduire et corriger le blocage de la qualification des propositions DEMO."
+scope:
+  allowed: ["audit SQLite en lecture seule", "qualification du calendrier", "veille neutre DEMO", "preuve de commission directe", "test hors ligne"]
+  excluded: ["activation du courtier", "modification des réglages locaux", "publication Git"]
+skills: ["codex-tradingig-analysis-scanner"]
+evidence: ["findings.md"]
+verification:
+  status: pass
+  checks: ["1 616 tests unitaires hors écran", "51 cas Qt Windows natifs", "2 intégrations simulées", "régressions de la preuve CFD", "Ruff et SR 4.1"]
+next_action: "Charger la correction à la prochaine relance choisie par l'utilisateur."
+stop_reason: null

@@ -7,7 +7,7 @@ from typing import Any
 
 from trading_ig_assistant.domain.adapter_contracts import InstrumentMappingRegistry
 from trading_ig_assistant.domain.analysis import TECHNICAL_STRATEGY_IDS, StrategyId
-from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
 from trading_ig_assistant.domain.scanner_profiles import (
     ScannerProfileCatalog,
     ScannerProfilePatch,
@@ -74,7 +74,7 @@ def resolve_scanner_profile_from_catalog(
     catalog: ScannerProfileCatalog,
     *,
     strategy_id: StrategyId,
-    canonical_underlying_id: CanonicalUnderlyingId,
+    canonical_underlying_id: CanonicalUnderlyingId | ExactCfdMarket,
     account_id: str | None = None,
     base_profile: ScannerStrategyProfile | None = None,
 ) -> ResolvedScannerStrategyProfile:
@@ -86,14 +86,17 @@ def resolve_scanner_profile_from_catalog(
         raise ValueError("scanner profile strategy key must be a StrategyId")
     if strategy_id is StrategyId.EVENT_DRIVEN:
         raise ValueError("event-driven strategy configuration is not a technical profile patch")
-    if not isinstance(canonical_underlying_id, CanonicalUnderlyingId):
+    if not isinstance(canonical_underlying_id, (CanonicalUnderlyingId, ExactCfdMarket)):
         raise ValueError("scanner profile market key must be a CanonicalUnderlyingId")
     return resolve_scanner_strategy_profile(
         base_profile=base_profile,
         global_patch=catalog.global_patch,
         account_patch=catalog.account_patch_for(account_id),
         strategy_patch=catalog.strategy_patch_for(strategy_id),
-        market_patch=catalog.market_patch_for(canonical_underlying_id),
+        market_patch=(
+            catalog.market_patch_for(canonical_underlying_id)
+            if isinstance(canonical_underlying_id, CanonicalUnderlyingId) else None
+        ),
     )
 
 
@@ -128,7 +131,7 @@ def resolve_scanner_profile_for_instrument(
 def resolve_scanner_profiles_from_catalog(
     catalog: ScannerProfileCatalog,
     *,
-    canonical_underlying_id: CanonicalUnderlyingId,
+    canonical_underlying_id: CanonicalUnderlyingId | ExactCfdMarket,
     account_id: str | None = None,
     strategy_ids: tuple[StrategyId, ...] = TECHNICAL_STRATEGY_IDS,
     base_profile: ScannerStrategyProfile | None = None,

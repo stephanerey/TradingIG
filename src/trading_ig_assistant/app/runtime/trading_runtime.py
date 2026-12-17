@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from threading import RLock
@@ -19,6 +19,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     IGManualDemoAdapter,
     IGManualLiveAdapter,
 )
+from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.account_projection import (
@@ -30,6 +31,12 @@ from trading_ig_assistant.app.projections.catalogue import (
     empty_catalogue_projection,
     mark_stream_rows_stale,
     merge_live_quote,
+)
+from trading_ig_assistant.app.projections.cfd_fx_quote import (
+    EUR_USD_EPIC,
+    FxScale,
+    fx_pair,
+    fx_scale,
 )
 from trading_ig_assistant.app.projections.dashboard import (
     DashboardVM,
@@ -62,7 +69,9 @@ from trading_ig_assistant.app.runtime.ig_session_runtime import (
     ReadOnlyIGSessionRuntime,
 )
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
+from trading_ig_assistant.domain.instruments import MarketDetails
 from trading_ig_assistant.domain.market_data import AccountMetricsUpdate, Quote
+from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.services.ig_connection_service import IGConnectionRequest
 from trading_ig_assistant.services.manual_demo_execution import DemoQuote
 from trading_ig_assistant.services.market_navigation_catalog_service import (
@@ -83,6 +92,51 @@ class RuntimeSubscription:
             return
         self._closed = True
         self._release()
+
+
+@dataclass(frozen=True, repr=False)
+class _ContractPrice:
+    owner: ActiveIGConnection
+    session: IGSession | None
+    account_id: str
+    environment: IGEnvironment
+    currency: str | None
+    expiry: str | None
+    quote: DemoQuote
+
+    def belongs_to(self, connection: ActiveIGConnection) -> bool:
+        return (
+            self.owner is connection and self.environment is connection.environment
+            and self.account_id == connection.current_account_id
+            and self.session is getattr(connection.adapter, "session", None)
+            and (self.session is None or self.session.current_account_id == self.account_id)
+        )
+
+
+@dataclass(repr=False)
+class _FxEvidence:
+    owner: ActiveIGConnection
+    session: IGSession
+    environment: IGEnvironment
+    account_currency: str
+    scale: FxScale
+    quote: DemoQuote | None = None
+
+    def belongs_to(self, connection: ActiveIGConnection) -> bool:
+        return (
+            self.owner is connection and self.session is connection.adapter.session
+            and self.environment is connection.environment
+            and self.session.current_account_id == connection.current_account_id
+            and self.account_currency == _cfd_currency(connection)
+        )
+
+
+def _cfd_currency(connection: ActiveIGConnection) -> str | None:
+    matches = [
+        item for item in connection.accounts
+        if item.account_id == connection.current_account_id and item.account_type == "CFD"
+    ]
+    return matches[0].currency if len(matches) == 1 else None
 
 
 class TradingRuntime:
@@ -112,9 +166,8 @@ class TradingRuntime:
         self._catalogue = self._empty_catalogue()
         self._manual_demo_quote: DemoQuote | None = None
         self._manual_live_quote: tuple[ActiveIGConnection, str, DemoQuote] | None = None
-        self._scanner_cfd_quotes: dict[
-            str, tuple[ActiveIGConnection, str, str | None, DemoQuote]
-        ] = {}
+        self._scanner_cfd_quotes: dict[str, _ContractPrice] = {}
+        self._fx: dict[str, _FxEvidence] = {}
         self._dashboard = self._empty_dashboard()
         self._health: tuple[HealthServiceVM, ...] = ()
         self._macro = self._empty_macro()
@@ -172,6 +225,7 @@ class TradingRuntime:
             self._manual_demo_quote = None
             self._manual_live_quote = None
             self._scanner_cfd_quotes.clear()
+            self._fx.clear()
             self._dashboard = self._empty_dashboard()
             self._health = ()
             self._macro = self._empty_macro()
@@ -275,23 +329,174 @@ class TradingRuntime:
         with self._lock:
             return self._scanner
 
+    def cfd_fx_requests(
+        self, followed: tuple[str, ...], focused: str,
+    ) -> dict[tuple[str, str], str | None]:
+        """Resolve only required direct pairs. An EPIC is a candidate until verified by IG."""
+        with self._lock:
+            connection = self.active_ig_connection
+            if connection is None or not (account := _cfd_currency(connection)):
+                return {}
+            wanted = dict.fromkeys((focused, *followed))
+            denominations = {}
+            for row in self._catalogue.rows:
+                if row.epic not in wanted or row.product_type != ProductType.CASH_OR_DFB:
+                    continue
+                # Resolve the FX feed independently of the contract price unit.
+                # This enables discovery only. Execution still requires verified terms.
+                currency = row.cfd_terms.currency if row.cfd_terms else (
+                    row.fx_lookup_currency if row.exact_identity else None
+                )
+                if currency and currency != account:
+                    denominations[row.epic] = currency
+            if not denominations:
+                return {}
+            known = {frozenset(("EUR", "USD")): EUR_USD_EPIC}
+            for epic, evidence in self._fx.items():
+                if evidence.belongs_to(connection):
+                    known[frozenset((evidence.scale.base, evidence.scale.counter))] = epic
+            for row in self._catalogue.rows:
+                if pair := fx_pair(row.epic):
+                    known.setdefault(frozenset(pair), row.epic)
+            return {
+                (account, native): known.get(frozenset((account, native)))
+                for epic in wanted if (native := denominations.get(epic))
+            }
+
+    def publish_cfd_fx_details(
+        self, generation_id: int, expected: ActiveIGConnection, details: MarketDetails,
+    ) -> bool:
+        """Register the dealer's pair and units. REST prices never become conversion quotes."""
+        with self._lock:
+            if generation_id != self._generation_id or self.active_ig_connection is not expected:
+                return False
+            self._fx.pop(details.epic, None)
+            session = getattr(expected.adapter, "session", None)
+            currency = _cfd_currency(expected)
+            scale = fx_scale(details)
+            if (
+                scale is not None and session is not None and expected.current_account_id
+                and session.current_account_id == expected.current_account_id
+                and currency in (scale.base, scale.counter)
+            ):
+                # Keep one verified stream per pair. A replacement must
+                # receive its own PRICE tick before any amount is converted.
+                for epic, evidence in tuple(self._fx.items()):
+                    if {evidence.scale.base, evidence.scale.counter} == {scale.base, scale.counter}:
+                        del self._fx[epic]
+                self._fx[details.epic] = _FxEvidence(
+                    expected, session, expected.environment, currency, scale,
+                )
+                return True
+            return False
+
+    def publish_cfd_fx_price(
+        self, generation_id: int, expected: ActiveIGConnection, quote: Quote,
+        received_at_utc: datetime,
+    ) -> None:
+        with self._lock:
+            evidence = self._fx.get(quote.epic)
+            if (
+                generation_id != self._generation_id
+                or self.active_ig_connection is not expected or evidence is None
+                or not evidence.belongs_to(expected)
+            ):
+                return
+            price = _manual_price_evidence(quote, received_at_utc, currency=evidence.scale.counter)
+            if (
+                price is None or price.spread_at(received_at_utc) is None
+                or quote.delayed is not False
+                or any(
+                    state is not None
+                    # IG PRICE uses a padded DEAL flag, REST uses TRADEABLE.
+                    and str(state).strip().upper() not in ("", "DEAL", "TRADEABLE", "OPEN")
+                    for state in (quote.market_state, quote.raw.get("DLG_FLAG"))
+                )
+            ):
+                evidence.quote = None
+            elif evidence.quote is None or price.observed_at_utc >= evidence.quote.observed_at_utc:
+                evidence.quote = evidence.scale.normalized(price)
+
+    def cfd_fx_blocker(
+        self, generation_id: int, expected: ActiveIGConnection,
+        account_currency: str, contract_currency: str,
+    ) -> str:
+        """Explain a missing rate without weakening the fresh PRICE requirement."""
+        with self._lock:
+            if generation_id == self._generation_id and self.active_ig_connection is expected:
+                for item in self._fx.values():
+                    if item.belongs_to(expected) and (
+                        {item.scale.base, item.scale.counter}
+                        == {account_currency, contract_currency}
+                    ):
+                        return "CFD_FX_QUOTE_MISSING"
+        return "CFD_FX_PAIR_UNVERIFIED"
+
+    def read_cfd_fx_quote(
+        self, generation_id: int, expected: ActiveIGConnection,
+        account_currency: str, contract_currency: str,
+    ) -> DemoQuote | None:
+        """Return units of contract currency for one unit of account currency."""
+        with self._lock:
+            evidence = next((
+                item for item in self._fx.values() if item.belongs_to(expected)
+                and {item.scale.base, item.scale.counter} == {account_currency, contract_currency}
+            ), None)
+            if (
+                generation_id != self._generation_id or self.active_ig_connection is not expected
+                or self._account_header.ig_stream_status != "live" or evidence is None
+                or not evidence.belongs_to(expected)
+                or account_currency != evidence.account_currency
+                or evidence.quote is None or evidence.quote.spread_at(self._now_provider()) is None
+            ):
+                return None
+            quote = evidence.quote
+            if account_currency == evidence.scale.base:
+                return quote
+            return replace(quote, bid=1 / quote.offer, offer=1 / quote.bid)
+
     def read_scanner_cfd_quote(
         self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,
     ) -> DemoQuote | None:
-        connection = self.active_ig_connection
+        # Scanner contracts are independently verified again by their execution adapter.
+        return self._contract_price(generation_id, expected, epic, currency, manual=False)
+
+    def read_manual_cfd_quote(
+        self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,
+    ) -> DemoQuote | None:
+        """Read a fresh two-sided PRICE for the exact contract shown in the ticket."""
+        return self._contract_price(generation_id, expected, epic, currency, manual=True)
+
+    def _contract_price(
+        self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,
+        *, manual: bool,
+    ) -> DemoQuote | None:
         with self._lock:
-            evidence = self._scanner_cfd_quotes.get(epic)
+            price = self._scanner_cfd_quotes.get(epic)
             if (
-                generation_id != self._generation_id or connection is not expected
-                or self._account_header.ig_stream_status != "live" or evidence is None
+                generation_id != self._generation_id or self.active_ig_connection is not expected
+                or self._account_header.ig_stream_status != "live" or price is None
+                or not price.belongs_to(expected) or not currency
+                or price.currency not in (None, currency)
             ):
                 return None
-            owner, account_id, quote_currency, quote = evidence
-            if owner is expected and expected.current_account_id == account_id and (
-                quote_currency in (None, "", currency)
+            row = next((item for item in self._catalogue.rows if item.epic == epic), None)
+            if (
+                row is None or row.product_type != ProductType.CASH_OR_DFB
+                or price.expiry != row.expiry or row.currency not in (None, currency)
             ):
-                return quote
-            return None
+                return None
+            terms = row.cfd_terms
+            if terms is not None and (
+                terms.epic != epic or terms.currency != currency or terms.expiry != row.expiry
+            ):
+                return None
+            if manual and (
+                not row.exact_identity or terms is None or price.session is None
+                or price.quote.spread_at(self._now_provider()) is None
+            ):
+                return None
+            return price.quote
 
     def publish_account_header(self, snapshot: AccountHeaderVM) -> bool:
         with self._lock:
@@ -396,17 +601,23 @@ class TradingRuntime:
             if connection is not None and connection.current_account_id:
                 evidence = _manual_price_evidence(quote, received_at_utc, currency=None)
                 previous = self._scanner_cfd_quotes.get(quote.epic)
-                if evidence is not None and (
-                    previous is None or previous[1] != connection.current_account_id
-                    or evidence.observed_at_utc >= previous[3].observed_at_utc
+                raw_currency = quote.raw.get("CURRENCY0")
+                if evidence is None or (
+                    raw_currency is not None and not isinstance(raw_currency, str)
                 ):
-                    raw_currency = quote.raw.get("CURRENCY0")
-                    self._scanner_cfd_quotes[quote.epic] = (
-                        connection, connection.current_account_id,
-                        raw_currency if isinstance(raw_currency, str) else None, evidence,
-                    )
-                elif evidence is None and (quote.snapshot or quote.delayed is True):
+                    # Catalogue rows merge partial fields for display. Execution must
+                    # never pair a new bid with an ask retained from an older update.
                     self._scanner_cfd_quotes.pop(quote.epic, None)
+                elif (
+                    previous is None or not previous.belongs_to(connection)
+                    or evidence.observed_at_utc >= previous.quote.observed_at_utc
+                ):
+                    row = next(item for item in snapshot.rows if item.epic == quote.epic)
+                    self._scanner_cfd_quotes[quote.epic] = _ContractPrice(
+                        connection, getattr(connection.adapter, "session", None),
+                        connection.current_account_id, connection.environment,
+                        (raw_currency or "").strip() or None, row.expiry, evidence,
+                    )
             self._catalogue = snapshot
             scanner = build_scanner_projection(
                 generation_id=generation_id,
@@ -562,6 +773,8 @@ class TradingRuntime:
         with self._lock:
             if generation_id != self._generation_id:
                 return False
+            for epic in self._fx.keys() & epics:
+                self._fx[epic].quote = None
             for epic in epics:
                 self._scanner_cfd_quotes.pop(epic, None)
             snapshot = mark_stream_rows_stale(
@@ -598,6 +811,8 @@ class TradingRuntime:
                 self._manual_demo_quote = None
                 self._manual_live_quote = None
                 self._scanner_cfd_quotes.clear()
+                for evidence in self._fx.values():
+                    evidence.quote = None
             header = replace(
                 self._account_header,
                 ig_stream_status=status,
@@ -728,7 +943,10 @@ def _manual_price_evidence(
     )
     if (
         not quote.snapshot and delay_is_acceptable
-        and (currency is None or quote.raw.get("CURRENCY0") in (None, "", currency))
+        and (
+            currency is None or quote.raw.get("CURRENCY0") is None
+            or str(quote.raw.get("CURRENCY0")).strip() in ("", currency)
+        )
         and quote.timestamp_ms is not None and quote.timestamp_ms >= 100_000_000_000
         and quote.bid is not None and quote.offer is not None
         and (observed_at := _timestamp_from_epoch_ms(quote.timestamp_ms)) is not None

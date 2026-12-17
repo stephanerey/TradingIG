@@ -19,7 +19,8 @@ from trading_ig_assistant.domain.analysis import (
     StrategyConsensus,
     StrategySignal,
 )
-from trading_ig_assistant.domain.macro_context import EventRisk, MacroRibbonState
+from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk, MacroRibbonState
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 from trading_ig_assistant.services.product_context_projection_service import (
     ProductContextLevel,
     ProductContextProjection,
@@ -55,6 +56,8 @@ class ScannerWatchEvidence:
     event_risk: EventRisk
     calendar_provenance: tuple[str, ...]
     neutral_coverage: bool = False
+    # A scoped macro analysis may carry direction without a numeric sentiment score.
+    directional_bias: DirectionalBias = DirectionalBias.UNKNOWN
 
 
 class ScannerComponentService:
@@ -320,7 +323,11 @@ class ScannerComponentService:
         watch: ScannerWatchEvidence,
     ) -> ProductContextProjection | None:
         score = watch.news_score
-        if score is None or signal.side is SignalSide.FLAT or context.veto:
+        if signal.side is SignalSide.FLAT or context.veto:
+            return None
+        if score is None and watch.directional_bias not in (
+            DirectionalBias.BULLISH, DirectionalBias.BEARISH,
+        ):
             return None
         if score == 0:
             if (
@@ -334,7 +341,10 @@ class ScannerComponentService:
                 reason_codes=("NEWS_NEUTRAL",),
                 provenance=watch.news_provenance,
             )
-        aligned = (score > 0) == (signal.side is SignalSide.BUY)
+        bullish = (
+            score > 0 if score is not None else watch.directional_bias is DirectionalBias.BULLISH
+        )
+        aligned = bullish == (signal.side is SignalSide.BUY)
         if aligned and context.score is not None:
             return None
         if not aligned:
@@ -351,7 +361,10 @@ class ScannerComponentService:
             reason = "NEWS_CONFIRMS_TECHNICAL"
         return ProductContextProjection(
             level=level,
-            components=(f"veille: {score:+d}/100 ({watch.news_confidence})",),
+            components=(
+                f"veille: {score:+d}/100 ({watch.news_confidence})" if score is not None
+                else f"macro: {watch.directional_bias.value}",
+            ),
             reason_codes=(reason,),
             provenance=watch.news_provenance,
         )
@@ -368,6 +381,9 @@ class ScannerComponentService:
         product_spread: Decimal | None = None,
         fee_per_unit_per_side: Decimal | None = None,
         fee_source: str = "manual_fee_per_unit_per_side",
+        cost_issues: tuple[str, ...] = (),
+        product_point_value: Decimal | None = None,
+        fx_rate: CfdFxRate | None = None,
         execution_price_scale_verified: bool = False,
         component_weights: Mapping[ScoreComponentName, Decimal] | None = None,
         candidate_threshold: Decimal = Decimal("75"),
@@ -398,8 +414,13 @@ class ScannerComponentService:
                 product_spread=product_spread,
                 fee_per_unit_per_side=fee_per_unit_per_side,
                 fee_source=fee_source,
+                product_point_value=product_point_value, fx_rate=fx_rate,
                 price_scale_verified=execution_price_scale_verified,
             )
+            if execution_cost.score is None and cost_issues:
+                execution_cost = replace(
+                    execution_cost, reason_codes=(*execution_cost.reason_codes, *cost_issues),
+                )
             data_quality = self.data_quality(
                 state=signal.data_state,
                 quality=signal.data_quality,
@@ -449,6 +470,8 @@ class ScannerComponentService:
         product_spread: Decimal | None,
         fee_per_unit_per_side: Decimal | None,
         fee_source: str,
+        product_point_value: Decimal | None,
+        fx_rate: CfdFxRate | None,
         price_scale_verified: bool,
     ) -> ScoreComponent:
         if not price_scale_verified:
@@ -461,16 +484,34 @@ class ScannerComponentService:
             raise ValueError("product spread must not be negative")
         if fee_per_unit_per_side is not None and fee_per_unit_per_side < 0:
             raise ValueError("fee per unit per side must not be negative")
+        if product_point_value is not None and (
+            not product_point_value.is_finite() or product_point_value <= 0
+        ):
+            raise ValueError("a product point value must be positive and finite")
+        fees_in_points = (
+            fee_per_unit_per_side * Decimal(2) / (product_point_value or Decimal(1))
+            if fee_per_unit_per_side is not None else None
+        )
         estimated_cost = (
-            product_spread + fee_per_unit_per_side * Decimal("2")
-            if product_spread is not None and fee_per_unit_per_side is not None
+            product_spread + fees_in_points
+            if product_spread is not None and fees_in_points is not None
             else None
         )
         potential_gross_gain = _potential_gross_gain(signal)
+        if (
+            fx_rate is not None and estimated_cost is not None
+            and potential_gross_gain is not None and potential_gross_gain > 0
+        ):
+            # Both point amounts share the same multiplier (size × point value).
+            # Price costs at the adverse side and charge conversion once on the target.
+            potential_gross_gain /= fx_rate.offer
+            estimated_cost = fx_rate.loss(estimated_cost) + potential_gross_gain * fx_rate.fee_rate
         provenance = tuple(
             item
             for item in (
                 "execution_price_scale:verified",
+                f"conversion_fee_rate:{fx_rate.fee_rate}" if fx_rate else None,
+                f"conversion_bid_offer:{fx_rate.bid}/{fx_rate.offer}" if fx_rate else None,
                 f"product_spread:{product_spread}" if product_spread is not None else None,
                 (
                     f"{fee_source}:{fee_per_unit_per_side}"
@@ -478,6 +519,10 @@ class ScannerComponentService:
                     else None
                 ),
                 "round_trip_fee_sides:2" if fee_per_unit_per_side is not None else None,
+                f"product_point_value:{product_point_value}"
+                if product_point_value is not None else None,
+                f"round_trip_fee_points:{fees_in_points}"
+                if fees_in_points is not None and product_point_value is not None else None,
             )
             if item is not None
         )

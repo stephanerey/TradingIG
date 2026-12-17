@@ -530,6 +530,9 @@ def test_scanner_cfd_attestation_survives_restart_and_stop_close(
     assert ticket.cfd_contract == _GENERIC_CONTRACT
     assert ticket.size == Decimal("0.25") and ticket.estimated_loss == Decimal("4.05")
     assert ticket.estimated_target_gain == Decimal("5")
+    assert ticket.estimated_loss_at_stop == Decimal("3.05")
+    assert ticket.estimated_net_target_gain == Decimal("4.95")
+    assert ticket.commission.source == "manual_fee_per_unit_per_side"
     with pytest.raises(ManualDemoNotSentError, match="context_changed"):
         base.submit(ticket, openings_blocked=False)
     with pytest.raises(ManualDemoError, match="invalid_input"):
@@ -551,6 +554,25 @@ def test_scanner_cfd_attestation_survives_restart_and_stop_close(
     )
     with pytest.raises(ManualDemoError, match="costs_unavailable"):
         _scanner_ticket(child, reference)
+    published_fee = restarted.for_scanner_cfd(
+        _GENERIC_CONTRACT.epic, currency="EUR", quote=state.clock.quote, allow_published_fee=True,
+    )
+    if environment is IGEnvironment.DEMO:
+        automatic = _scanner_ticket(published_fee, reference)
+        assert automatic.estimated_loss == Decimal(4) and automatic.estimated_loss_at_stop == 3
+        assert automatic.estimated_net_target_gain == Decimal(5)
+        assert automatic.commission.source == "ig_fr_cash_index_cfd_fee_per_unit_per_side"
+        state.clock.bid, state.clock.offer = Decimal(603), Decimal(604)
+        with pytest.raises(ManualDemoError, match="costs_unavailable"):
+            published_fee.prepare_scanner_open(
+                reference, "BUY", signal_id="scanner:breakout:small-notional",
+                entry_band=(Decimal(600), Decimal(606)), stop_level=Decimal(599),
+                target_level=Decimal(615),
+            )
+        state.clock.bid, state.clock.offer = BID, OFFER
+    else:
+        with pytest.raises(ManualDemoError, match="costs_unavailable"):
+            _scanner_ticket(published_fee, reference)
     zero_fee = restarted.for_scanner_cfd(
         _GENERIC_CONTRACT.epic, currency="EUR", quote=state.clock.quote, fee_per_side=Decimal(0),
     )

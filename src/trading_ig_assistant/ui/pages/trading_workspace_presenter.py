@@ -54,6 +54,7 @@ _WORKFLOW_REASONS = frozenset({
 })
 _MANUAL_ERRORS = frozenset({
     "account", "account_scope", "blocked", "busy", "changed", "context_changed",
+    "fx_unavailable", "fx_changed",
     "dealing_rules_changed", "exposure_unavailable", "invalid_input", "ledger",
     "live_disabled", "live_openings_disarmed", "market", "open_position", "pending",
     "position", "quote", "rejected", "risk", "session_attestation", "spread_changed",
@@ -103,20 +104,53 @@ def render_scanner_readiness(
     now: datetime | None = None,
     sentiments: tuple[MarketSentiment, ...] = (),
     followed_epics: frozenset[str] = frozenset(),
+    candidate_threshold: Decimal | None = None,
 ) -> None:
     rows = project_scanner_readiness(
         scanner, catalogue, header,
         now_utc=now if now is not None else datetime.now(UTC), sentiments=sentiments,
         followed_epics=followed_epics,
     )
-    workspace.set_scanner_readiness(tuple(_scanner_status(row, language) for row in rows))
+
+    def number(value: Decimal) -> str:
+        return format_money(value, decimal_point=_decimal_point(language))
+
+    summaries = {}
+    blocked = set()
+    for row in rows:
+        if row.side is not None and row.blockers and row.ranking_score is None:
+            prefix = "Scanner bloqué" if language.locale == "fr_FR" else "Scanner blocked"
+            details = [language.text(f"monitor.scanner.reason.{code}") for code in row.blockers]
+            summaries[row.reference_epic] = " · ".join((prefix, *details))
+            blocked.add(row.reference_epic)
+            continue
+        if row.side is None or row.ranking_score is None or candidate_threshold is None:
+            continue
+        if row.ranking_score < candidate_threshold:
+            waiting = "À surveiller" if language.locale == "fr_FR" else "Watch"
+            comparison = f"{number(row.ranking_score)} < {number(candidate_threshold)}"
+            text = f"{waiting} · Scanner {comparison}"
+            if row.execution_cost_percent is not None:
+                text += " · " + language.text("workspace.scanner.cost_share").format(
+                    ratio=number(row.execution_cost_percent),
+                )
+            summaries[row.reference_epic] = text
+    workspace.set_scanner_readiness(
+        tuple(_scanner_status(row, language, candidate_threshold=candidate_threshold)
+              for row in rows),
+        references=tuple(row.reference_epic for row in rows), summaries=summaries,
+        blocked=frozenset(blocked),
+    )
 
 
 def _scanner_reason(row: ScannerReadiness, language: LanguageManager) -> str:
     return " · ".join(part.text for part in _scanner_status(row, language))
 
 
-def _scanner_status(row: ScannerReadiness, language: LanguageManager) -> tuple[StatusPart, ...]:
+def _scanner_status(
+    row: ScannerReadiness, language: LanguageManager, *,
+    candidate_threshold: Decimal | None = None,
+) -> tuple[StatusPart, ...]:
     group = (
         "workspace.scanner"
         if row.state in _WORKSPACE_SCANNER_STATES
@@ -133,8 +167,17 @@ def _scanner_status(row: ScannerReadiness, language: LanguageManager) -> tuple[S
                                 "ready"))
     parts.append(StatusPart(reason, _SCANNER_TONES.get(row.state, "blocked")))
     if row.ranking_score is not None:
-        parts.append(StatusPart(language.text("workspace.scanner.ranking").format(
-            score=format_money(row.ranking_score, decimal_point=_decimal_point(language)),
+        score = format_money(row.ranking_score, decimal_point=_decimal_point(language))
+        if candidate_threshold is not None and row.ranking_score < candidate_threshold:
+            threshold = format_money(candidate_threshold, decimal_point=_decimal_point(language))
+            parts.append(StatusPart(language.text("workspace.scanner.ranking_threshold").format(
+                score=score, threshold=threshold,
+            ), "waiting"))
+        else:
+            parts.append(StatusPart(language.text("workspace.scanner.ranking").format(score=score)))
+    if row.execution_cost_percent is not None:
+        parts.append(StatusPart(language.text("workspace.scanner.cost_share").format(
+            ratio=format_money(row.execution_cost_percent, decimal_point=_decimal_point(language)),
         )))
     if row.state == "candidate" and row.reason:
         parts.append(StatusPart(workflow_status(row.reason, language=language)))
@@ -170,10 +213,6 @@ def _scanner_status(row: ScannerReadiness, language: LanguageManager) -> tuple[S
             )))
     parts.extend(StatusPart(language.text(f"monitor.scanner.reason.{blocker}"), "blocked")
                  for blocker in row.blockers)
-    if row.execution_cost_percent is not None:
-        parts.append(StatusPart(language.text("workspace.scanner.cost_share").format(
-            ratio=format_money(row.execution_cost_percent, decimal_point=_decimal_point(language)),
-        )))
     event = row.calendar_event
     if event is not None:
         if row.calendar_hold_until_utc is not None:
@@ -220,7 +259,7 @@ def render_workflow(
     if snapshot.pending and not any(item.idea.state == "reconcile" for item in snapshot.history):
         rows.append(LedgerRow(
             "pending-verification", language.text("workspace.anonymous_submission"), "reconcile",
-            language.text("workspace.state.reconcile"),
+            language.text("workspace.state.reconcile"), source_state="reconcile",
             detail=language.text("manual_demo.error.pending", ig_environment=environment),
         ))
     workspace.set_ledger(tuple(rows), summary=_summary(ledger, language))
@@ -278,9 +317,12 @@ def _opportunity(
         risk=ticket.estimated_loss if ticket else None,
         risk_percent=ticket.risk_percent if ticket else None,
         gain=ticket.estimated_target_gain if ticket else None,
-        currency=(ticket.cfd_contract.currency if ticket.cfd_contract else "EUR") if ticket else "",
+        currency=(
+            ticket.fx_rate.account_currency if ticket.fx_rate else ticket.account_currency
+            or (ticket.cfd_contract.currency if ticket.cfd_contract else "EUR")
+        ) if ticket else "",
         technical=_score(idea.technical, language), news=_score(idea.news, language, signed=True),
-        provenance=provenance, detail=_idea_detail(proposal, language), ai=ai,
+        provenance=provenance, detail=_idea_detail(proposal, language), ai=ai, epic=idea.epic,
     )
 
 
@@ -302,6 +344,7 @@ def _history_row(
     return LedgerRow(
         proposal.reference, idea.label, group, _state(idea.state, language), side=idea.side,
         timestamp=_time(idea.valid_until, language) if group == "missed" else "",
+        observed_utc=idea.valid_until if group == "missed" else None, source_state=idea.state,
         detail="\n".join(filter(None, (reason, _idea_detail(proposal, language), idea.provenance))),
     )
 
@@ -313,7 +356,10 @@ def _account_rows(
     positions = tuple(
         _position(
             row, quote, language, can_manage, now, attested.get(row.deal_reference),
-            scanner_managed=row.deal_id in ledger.scanner_position_ids,
+            broker_verified=(
+                row.deal_id in ledger.scanner_position_ids
+                or row.deal_id in ledger.manual_position_ids
+            ),
         )
         for row in ledger.positions
     )
@@ -328,7 +374,7 @@ def _account_rows(
         closed.append(LedgerRow(
             row.reference, row.name, "closed", language.text("workspace.state.closed"),
             entry=row.entry, pnl=row.realized_pnl, currency=row.currency,
-            timestamp=_time(row.closed_at_utc, language),
+            timestamp=_time(row.closed_at_utc, language), observed_utc=row.closed_at_utc,
             detail=_with_link(
                 detail, proposal_id, language, attested.get(proposal_id) if proposal_id else None,
             ),
@@ -339,7 +385,7 @@ def _account_rows(
 def _position(
     row: DemoPosition, quote: DemoQuote | None, language: LanguageManager,
     can_manage: bool, now: datetime, matched: WorkspaceProposal | None, *,
-    scanner_managed: bool = False,
+    broker_verified: bool = False,
 ) -> LedgerRow:
     qualifies = is_pilot_position(row)
     pnl = None
@@ -359,8 +405,10 @@ def _position(
         detail=_with_link(
             language.text(key), matched.reference if matched else None, language, matched,
         ),
-        can_manage=can_manage and (qualifies or scanner_managed),
+        can_manage=can_manage and (qualifies or broker_verified),
         pnl_estimate=pnl is not None,
+        can_edit_stop=row.stop_level is not None and not row.controlled_risk and not row.trailing,
+        observed_utc=quote.observed_at_utc if pnl is not None and quote else None,
     )
 
 
@@ -378,7 +426,12 @@ def _with_link(
 
 def _working_order(row: DemoWorkingOrder, language: LanguageManager) -> LedgerRow:
     stop = limit = None
-    if is_pilot_working_order(row):
+    if is_pilot_working_order(row) or (
+        row.order_type in {"LIMIT", "STOP"} and not row.dma and not row.guaranteed_stop
+        and row.instrument_type in {
+            "INDICES", "SHARES", "COMMODITIES", "CURRENCIES", "RATES", "SECTORS",
+        }
+    ):
         direction = 1 if row.direction is OrderDirection.BUY else -1
         if row.stop_distance is not None:
             stop = row.level - direction * row.stop_distance
@@ -388,6 +441,8 @@ def _working_order(row: DemoWorkingOrder, language: LanguageManager) -> LedgerRo
         row.deal_id, _market_name(row.epic, language), "pending", row.order_type,
         side=row.direction.value, quantity=row.size, entry=row.level, stop=stop, limit=limit,
         currency=row.currency, timestamp=_time(row.good_till_date_utc, language),
+        observed_utc=row.good_till_date_utc, validity=row.time_in_force,
+        stop_distance=row.stop_distance, limit_distance=row.limit_distance,
     )
 
 

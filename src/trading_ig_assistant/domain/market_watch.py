@@ -17,12 +17,19 @@ if TYPE_CHECKING:
     from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 
 
+EIA_CALENDAR_SOURCE = "eia-wpsr-calendar"
+EIA_CALENDAR_REFERENCE = "https://www.eia.gov/petroleum/supply/weekly/schedule.php"
+EIA_REPORT_TITLE = "Weekly Petroleum Status Report"
+EIA_STANDARD_TAG = "eia-wpsr-standard"
+EIA_EXCEPTION_TAG = "eia-wpsr-alternate"
 EUROSTAT_CALENDAR_REFERENCE = "https://ec.europa.eu/eurostat/web/main/news/release-calendar"
 EUROSTAT_STANDARD_TIME_TAG = "eurostat-standard-release-time"
 EUROSTAT_STANDARD_RELEASE_TIME = time(11)
-# The monthly STS releases and trade bulletin use 11:00 CET/CEST.
+# The monthly STS releases, trade bulletin and HICP use 11:00 CET/CEST.
 # https://ec.europa.eu/eurostat/cache/metadata/EN/sts_esms.htm#ac_10
 # https://ec.europa.eu/eurostat/cache/metadata/en/ext_go_agg_esms.htm
+# HICP Methodological Manual, section 11.5.2:
+# https://ec.europa.eu/eurostat/documents/3859598/18594110/KS-GQ-24-003-EN-N.pdf#page=344
 EUROSTAT_STANDARD_RELEASES = frozenset({
     "industrial production",
     "industrial producer prices, domestic market",
@@ -30,7 +37,10 @@ EUROSTAT_STANDARD_RELEASES = frozenset({
     "services production",
     "retail trade",
     "international trade in goods",
+    "inflation (hicp)",
+    "flash estimate inflation euro area",
 })
+FED_CALENDAR_FUTURE_MONTH_UNPUBLISHED = "calendar_future_month_unpublished"
 
 
 @dataclass(frozen=True)
@@ -212,6 +222,7 @@ class WatchResult:
     credits: int = 0
     status: str = "available"
     detail: str | None = None
+    calendar_covered_until_utc: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.status not in {"available", "partial", "unavailable", "disabled", "quota"}:
@@ -220,6 +231,11 @@ class WatchResult:
             raise ValueError("market watch result exceeds its bounded contract")
         if self.items and self.status not in {"available", "partial"}:
             raise ValueError("unavailable market watch results cannot contain observations")
+        covered_until = self.calendar_covered_until_utc
+        if covered_until is not None and (
+            self.status != "partial" or covered_until.utcoffset() != UTC.utcoffset(covered_until)
+        ):
+            raise ValueError("partial calendar coverage requires an exclusive UTC bound")
 
 
 @dataclass(frozen=True)
@@ -272,3 +288,5 @@ class MarketWatchSnapshot:
     sentiments: tuple[MarketSentiment, ...] = ()
     auto_start_public: bool = False
     auto_start_save_failed: bool = False
+    # Scoring retains recently elapsed events beyond the visible, upcoming-only agenda.
+    calendar_evidence: tuple[WatchItem, ...] = ()

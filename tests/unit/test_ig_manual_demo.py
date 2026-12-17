@@ -23,6 +23,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoScopeError,
     IGManualDemoAdapter,
     IGManualLiveAdapter,
+    cash_cfd_terms_from_market_details,
 )
 from trading_ig_assistant.adapters.ig_rest import (
     IG_DEMO_BASE_URL,
@@ -130,6 +131,33 @@ def _market_body():
             "maxStopOrLimitDistance": {"unit": "PERCENTAGE", "value": 75},
         },
     }
+
+
+def test_read_only_cash_terms_use_native_broker_metadata_before_catalogue_enrichment():
+    body = _market_body()
+    body["instrument"].update(
+        unit="CONTRACTS",
+        type="SHARES",
+        currencies=[{"code": "EUR", "isDefault": False}, {"code": "USD", "isDefault": True}],
+    )
+    terms = cash_cfd_terms_from_market_details(body, expected_epic=PILOT_EPIC)
+    assert terms is not None and (terms.currency, terms.instrument_type) == ("USD", "SHARES")
+    assert cash_cfd_terms_from_market_details(body, expected_epic="IX.D.DIFFERENT.IP") is None
+    body["instrument"]["currencies"][0]["isDefault"] = True
+    assert cash_cfd_terms_from_market_details(body, expected_epic=PILOT_EPIC) is None
+
+
+def test_read_only_cash_terms_accept_prequalified_pilot_unit_only_if_terms_match():
+    body = _market_body()
+    terms = cash_cfd_terms_from_market_details(body, expected_epic=PILOT_EPIC)
+    assert terms is not None and terms.currency == "EUR" and terms.point_value == Decimal(1)
+    assert terms.minimum_size == Decimal("0.5")
+    body["instrument"]["valueOfOnePip"] = "2"
+    assert cash_cfd_terms_from_market_details(body, expected_epic=PILOT_EPIC) is None
+    body["instrument"]["valueOfOnePip"] = "1"
+    generic_epic = "IX.D.ANOTHER.IP"
+    body["instrument"]["epic"] = generic_epic
+    assert cash_cfd_terms_from_market_details(body, expected_epic=generic_epic) is None
 
 
 def _open(adapter, **overrides):

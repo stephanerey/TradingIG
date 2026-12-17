@@ -519,7 +519,7 @@ def test_standalone_ticket_uses_account_settings_and_revokes_armed_callback(
         application.processEvents()
 
 
-def test_legacy_broker_panels_are_hidden_outside_manual_mode_in_the_workspace(application):
+def test_workspace_manual_tools_follow_account_permission_in_both_trading_modes(application):
     runtime = _Runtime()
     selected = [AccountTradingPreferences()]
     controller = ManualDemoController(
@@ -543,6 +543,11 @@ def test_legacy_broker_panels_are_hidden_outside_manual_mode_in_the_workspace(ap
         selected[0] = AccountTradingPreferences(
             mode=TradingMode.AUTOMATIC, approved_strategies=(StrategyId.BREAKOUT.value,),
         )
+        controller.sync_context()
+        assert page.tabs.isTabVisible(market_index)
+        assert page.tabs.isTabVisible(pending_index)
+
+        selected[0] = AccountTradingPreferences()
         controller.sync_context()
         assert not page.tabs.isTabVisible(market_index)
         assert not page.tabs.isTabVisible(pending_index)
@@ -579,7 +584,7 @@ def test_positions_tab_uses_confirmed_broker_readback(integrated_panel):
     assert result.text() == "IG DEMO confirmed the operation. Positions updated."
     assert execution.submissions[0][0].action == DemoAction.OPEN
     assert execution.submissions[0][0].limit_distance == Decimal("25")
-    account_binding_note = "Opening orders in this pilot will use this DEMO account."
+    account_binding_note = "Orders will use this DEMO account."
     assert account_binding_note in seen[0][1]
     assert "Take-profit limit distance 25 points" in seen[0][1]
     assert "Indicative gross gain at the limit 12.50 EUR" in seen[0][1]

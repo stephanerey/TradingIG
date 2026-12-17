@@ -16,6 +16,7 @@ from trading_ig_assistant.domain.analysis import (
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
 from trading_ig_assistant.domain.market_data import ChartCandleSeries
 from trading_ig_assistant.domain.products import ProductDirection, ProductType, TradableProduct
+from trading_ig_assistant.services.cfd_fx import CfdFxRate
 from trading_ig_assistant.services.product_context_projection_service import (
     ProductContextProjection,
     build_context_score_component,
@@ -52,6 +53,9 @@ class MarketScannerInput:
     resolved_strategy_profiles: tuple[ResolvedScannerStrategyProfile, ...] = ()
     watch_evidence: ScannerWatchEvidence | None = None
     fee_source: str = "manual_fee_per_unit_per_side"
+    product_point_value: Decimal | None = None
+    fx_rate: CfdFxRate | None = None
+    cost_issues: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.candle_series.selected_product_epic != self.product.epic:
@@ -143,6 +147,8 @@ class MarketScannerService:
                     product_spread=item.product_spread,
                     fee_per_unit_per_side=item.fee_per_unit_per_side,
                     fee_source=item.fee_source,
+                    cost_issues=item.cost_issues,
+                    product_point_value=item.product_point_value, fx_rate=item.fx_rate,
                     execution_price_scale_verified=item.execution_price_scale_verified,
                     component_weights=component_weights,
                     candidate_threshold=candidate_threshold,

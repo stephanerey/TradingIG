@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -9,12 +10,66 @@ from enum import StrEnum
 
 from trading_ig_assistant.domain.analysis import TECHNICAL_STRATEGY_IDS
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 
 _STRATEGIES = frozenset(strategy.value for strategy in TECHNICAL_STRATEGY_IDS)
 _ACCOUNT_KEY = re.compile(r"(?:demo|live):ig-account:[0-9a-f]{16}")
 _MONEY = re.compile(r"[0-9]+(?:[.,][0-9]{1,2})?")
 _MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
 _SPIN_BOX_LIMIT = 2_147_483_647
+MARKET_PLANS_CYCLE_TIMEOUT_SECONDS = 180
+MARKET_PLANS_WEB_REQUEST_COST = 2
+
+
+def valid_plan_timeouts(web: object, synthesis: object) -> bool:
+    return (
+        type(web) is int and web > 0 and type(synthesis) is int and synthesis > 0
+        and web + synthesis <= MARKET_PLANS_CYCLE_TIMEOUT_SECONDS
+    )
+
+
+@dataclass(frozen=True)
+class PlanCostEstimate:
+    """Explicit assumptions, in points per side and product currency per contract."""
+
+    slippage_points_per_side: Decimal
+    financing_per_unit: Decimal
+
+    def __post_init__(self) -> None:
+        for value in (self.slippage_points_per_side, self.financing_per_unit):
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError("plan estimates must be finite nonnegative amounts")
+
+    @classmethod
+    def parse(cls, slippage: object, financing: object) -> PlanCostEstimate:
+        values = (slippage, financing)
+        if not all(
+            isinstance(value, str) and re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?", value.strip())
+            for value in values
+        ):
+            raise ValueError("supply both market plan estimates")
+        return cls(*(Decimal(str(value).strip().replace(",", ".")) for value in values))
+
+
+def _plan_estimates(data: object) -> tuple[tuple[CanonicalUnderlyingId, PlanCostEstimate], ...]:
+    if not isinstance(data, dict):
+        return ()
+    estimates = []
+    for market in CanonicalUnderlyingId:
+        if market.value not in data:
+            continue
+        values = data[market.value]
+        try:
+            if not isinstance(values, dict):
+                raise ValueError("plan cost settings must be an object")
+            estimate = PlanCostEstimate.parse(
+                values.get("slippage_points_per_side"), values.get("financing_per_unit"),
+            )
+        except ValueError:
+            logging.getLogger(__name__).warning("Invalid plan estimates for %s", market.value)
+            continue
+        estimates.append((market, estimate))
+    return tuple(estimates)
 
 
 class TradingMode(StrEnum):
@@ -100,6 +155,9 @@ class TradingPreferences:
     market_plans_enabled: bool = True
     market_plans_automatic: bool = False
     market_plans_model: str = "gpt-6.3-astra"
+    market_plans_web_timeout_seconds: int = 110
+    market_plans_synthesis_timeout_seconds: int = 60
+    plan_estimates: tuple[tuple[CanonicalUnderlyingId, PlanCostEstimate], ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.ai_daily_limit) is not int or not 0 <= self.ai_daily_limit <= _SPIN_BOX_LIMIT:
@@ -108,6 +166,15 @@ class TradingPreferences:
             self.market_plans_model
         ):
             raise ValueError("market plans require an OpenAI model name")
+        if not valid_plan_timeouts(
+            self.market_plans_web_timeout_seconds, self.market_plans_synthesis_timeout_seconds,
+        ):
+            raise ValueError("market plan timeouts must fit the cycle deadline")
+        if len(dict(self.plan_estimates)) != len(self.plan_estimates) or any(
+            not isinstance(market, CanonicalUnderlyingId) or not isinstance(costs, PlanCostEstimate)
+            for market, costs in self.plan_estimates
+        ):
+            raise ValueError("invalid or duplicate market estimate")
         for enabled in (
             self.public_watch, self.tavily_enabled, self.x_enabled,
             self.market_plans_enabled, self.market_plans_automatic,
@@ -146,6 +213,15 @@ class TradingPreferences:
             "market_plans_enabled": self.market_plans_enabled,
             "market_plans_automatic": self.market_plans_automatic,
             "market_plans_model": self.market_plans_model,
+            "market_plans_web_timeout_seconds": self.market_plans_web_timeout_seconds,
+            "market_plans_synthesis_timeout_seconds": self.market_plans_synthesis_timeout_seconds,
+            "plan_estimates": {
+                market.value: {
+                    "slippage_points_per_side": format(estimate.slippage_points_per_side, "f"),
+                    "financing_per_unit": format(estimate.financing_per_unit, "f"),
+                }
+                for market, estimate in self.plan_estimates
+            },
         }
 
     @classmethod
@@ -155,6 +231,17 @@ class TradingPreferences:
         accounts = data.get("accounts")
         daily_limit = data.get("ai_daily_limit")
         model = data.get("market_plans_model")
+        web = data.get("market_plans_web_timeout_seconds", cls.market_plans_web_timeout_seconds)
+        synthesis = data.get(
+            "market_plans_synthesis_timeout_seconds", cls.market_plans_synthesis_timeout_seconds,
+        )
+        if not valid_plan_timeouts(web, synthesis):
+            logging.getLogger(__name__).warning(
+                "Invalid market plan timeouts in settings, applying the default timeouts"
+            )
+            web, synthesis = (
+                cls.market_plans_web_timeout_seconds, cls.market_plans_synthesis_timeout_seconds,
+            )
         return cls(
             accounts=tuple(
                 sorted(
@@ -168,6 +255,9 @@ class TradingPreferences:
             x_enabled=data.get("x_enabled") is True,
             market_plans_enabled=data.get("market_plans_enabled") is not False,
             market_plans_automatic=data.get("market_plans_automatic") is True,
+            market_plans_web_timeout_seconds=web,
+            market_plans_synthesis_timeout_seconds=synthesis,
+            plan_estimates=_plan_estimates(data.get("plan_estimates")),
             market_plans_model=(
                 model if isinstance(model, str) and _MODEL.fullmatch(model)
                 else cls.market_plans_model

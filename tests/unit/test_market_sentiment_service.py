@@ -374,12 +374,22 @@ def test_documented_eurostat_release_guards_the_minutes_surrounding_the_announce
     ):
         assert report(release_at, unqualified).event_risk is EventRisk.UNKNOWN
 
-    untimed = replace(
-        publication, item_id="unknown-hour", title="Job vacancy", tags=(),
-        scheduled_date=release_at.date(), scheduled_at_utc=None,
+    informational = tuple(
+        replace(
+            publication, item_id=f"agenda-{i}", title=title, tags=(),
+            scheduled_date=release_at.date(), scheduled_at_utc=None,
+        ) for i, title in enumerate(("Job vacancy", "Labour cost index"))
     )
-    uncertain = _score(FRANCE, publication, untimed, at=morning, calendar_covered=True)
+    upcoming = _score(FRANCE, publication, *informational, at=morning, calendar_covered=True)
+    assert (upcoming.event_risk, upcoming.timing) == (EventRisk.MEDIUM, "upcoming")
+    assert upcoming.next_event is publication
+    clear = _score(FRANCE, *informational, at=morning, calendar_covered=True)
+    assert (clear.event_risk, clear.timing, clear.next_event) == (EventRisk.LOW, "clear", None)
+
+    untimed_hicp = replace(informational[0], title="Inflation (HICP)")
+    uncertain = _score(FRANCE, publication, untimed_hicp, at=morning, calendar_covered=True)
     assert (uncertain.event_risk, uncertain.timing) == (EventRisk.UNKNOWN, "date_only")
+    assert uncertain.next_event is untimed_hicp
 
 
 def _fr_gdp(change: str, *, quarter: int = 3, observed: datetime = NOW) -> WatchItem:
@@ -409,7 +419,7 @@ def test_france_gdp_has_separate_bounded_background_points(change, expected):
     assert intraday.background.reason_code == "fr_gdp_background"
     assert intraday.background.item is item
     assert day.background == intraday.background
-    assert intraday.policy_version == "sentiment-watch-v7"
+    assert intraday.policy_version == "sentiment-watch-v8"
     assert intraday.bias is DirectionalBias.UNKNOWN
     assert intraday.score is None
     assert intraday.evidence == ()

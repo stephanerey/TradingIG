@@ -18,6 +18,10 @@ from trading_ig_assistant.domain.market_sentiment import (
     SentimentHorizon,
 )
 from trading_ig_assistant.domain.market_watch import (
+    EIA_CALENDAR_REFERENCE,
+    EIA_EXCEPTION_TAG,
+    EIA_REPORT_TITLE,
+    EIA_STANDARD_TAG,
     EUROSTAT_CALENDAR_REFERENCE,
     EUROSTAT_STANDARD_RELEASE_TIME,
     EUROSTAT_STANDARD_RELEASES,
@@ -118,6 +122,7 @@ _RULES = (
 )
 _FED_DECISIONS = {"fomc meeting", "fomc press conference", "fomc rate decision"}
 _OTHER_CALENDARS = {"www.bea.gov", "www.bls.gov", "ec.europa.eu"}
+_EUROSTAT_INFORMATIONAL_RELEASES = {"job vacancy", "labour cost index"}
 
 
 @dataclass(frozen=True)
@@ -388,7 +393,13 @@ def _calendar_timing(
         source = _official_reference(item)
         if source is None:
             continue
-        major = _has_documented_eurostat_time(item) or (
+        eia_release = (
+            item.source_url == EIA_CALENDAR_REFERENCE and item.title == EIA_REPORT_TITLE
+            and item.category is ContextCategory.ENERGY and item.scheduled_at_utc is not None
+            and item.markets == (CanonicalUnderlyingId.US_CRUDE,)
+            and item.tags in ((EIA_STANDARD_TAG,), (EIA_EXCEPTION_TAG,))
+        )
+        major = eia_release or _has_documented_eurostat_time(item) or (
             source.hostname == _FED_HOST
             and source.path.startswith("/newsevents/")
             and "fomc" in item.tags
@@ -396,6 +407,11 @@ def _calendar_timing(
             and normalize_headline(item.title) in _FED_DECISIONS
         )
         if not major and source.hostname not in _OTHER_CALENDARS:
+            continue
+        if (
+            item.source_url == EUROSTAT_CALENDAR_REFERENCE
+            and normalize_headline(item.title) in _EUROSTAT_INFORMATIONAL_RELEASES
+        ):
             continue
         if item.scheduled_at_utc is not None:
             exact.append((item.scheduled_at_utc, major, item))

@@ -1,0 +1,11 @@
+schema_version: 1
+task_id: "2026-12-17_absence-ordres"
+status: completed_offline
+objective: "Identifier les obstacles avant envoi en DÉMO, corriger la chaîne de qualification et montrer le motif par favori."
+skills: ["aurora-diagnose"]
+protected: ["aucun appel IG ou IA pendant les vérifications", "session en cours intacte", "aucun seuil changé", "clés et préférences conservées"]
+evidence: ["verification.md", "session.json"]
+window: ["2026-12-17T15:27:12Z", "2026-12-17T19:45:00Z"]
+plan: ["lecture seule du journal", "qualification des données du contrat", "motif d'exclusion du Scanner", "rejeu et essais Qt isolés"]
+results: ["980 évaluations directionnelles sur quatre favoris", "aucun candidat ni envoi", "102 candidatures sur 57 minutes avec coûts simulés Nasdaq", "2116 tests passés", "267 contrôles ciblés après mise à jour du diagnostic", "Ruff et git diff --check OK"]
+limitations: ["fiches IG et change de la session non archivés", "validation en ligne après relance non effectuée"]

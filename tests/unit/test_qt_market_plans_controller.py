@@ -140,6 +140,9 @@ def _recorded(journal, event_type):
 
 
 def _flush(controller) -> None:
+    # A previous archive write may predate the reply. The fixture has stopped the timer,
+    # so wait for that write before driving the tick which takes the new pending batch.
+    _wait(lambda: controller._archive is None)
     controller._tick()
     _wait(lambda: controller._archive is None)
 
@@ -164,6 +167,8 @@ def test_automatic_account_and_analysis_have_no_broker_mutations(workspace, monk
 
     def analyzer(dossier, **kwargs):
         calls.append(dossier)
+        kwargs["on_dispatch"]("plans_web")
+        kwargs["on_dispatch"]("plans_structured")
         assert unblock.wait(3)
         return _analysis(dossier, **kwargs)
 
@@ -225,7 +230,8 @@ def test_stale_research_is_archived_without_replacing_current_technical_plans(wo
         assert "Information récente" in controller.status
 
 
-def test_provider_failure_and_daily_budget_leave_technical_fiches_usable(workspace):
+@pytest.mark.parametrize("limit", [0, 1, 2, 10])
+def test_provider_failure_allows_immediate_manual_retry_with_technical_fiches(workspace, limit):
     new, now, journal, _unblock = workspace
     requests = []
 
@@ -233,19 +239,36 @@ def test_provider_failure_and_daily_budget_leave_technical_fiches_usable(workspa
         requests.append(dossier)
         raise OpenAIContextProviderError("fixture", reason_code="FIXTURE_FAILED")
 
-    controller = new(analyzer, allowance=2)
+    controller = new(analyzer, allowance=limit)
+    due = controller._next_automatic
     controller.analyze_now()
     _wait(lambda: "FIXTURE_FAILED" in controller.status)
     assert controller.analysis is None and controller.plans[_FRANCE]
     assert "WATCH_CALM" != controller.snapshots[_FRANCE].context_reason
 
-    now[0] += timedelta(minutes=6)
-    controller.ingest_quote(_quote(now[0]))
     controller.analyze_now()
-    _wait(lambda: "budget quotidien" in controller.status)
+    _wait(lambda: controller.can_analyze)
+    _flush(controller)
     assert controller.analysis is None and controller.plans[_FRANCE]
-    assert len(requests) == 1
-    assert len(_recorded(journal, "market_watch_openai_reservation")) == 2
+    assert len(requests) == 2 and controller._next_automatic == due
+    assert not _recorded(journal, "market_watch_openai_reservation")
+    assert [e.payload["origin"] for e in _recorded(journal, "market_plan_cycle")] == [
+        "manual", "manual",
+    ]
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_automatic_cap_does_not_prevent_click(workspace, limit):
+    new, _, journal, _ = workspace
+    controller = new(_analysis, allowance=limit, automatic=True)
+    controller._tick()
+    assert controller._research is None
+    controller.analyze_now()
+    controller.analyze_now()
+    _wait(lambda: controller.analysis is not None)
+    _flush(controller)
+    assert len(_recorded(journal, "market_plan_cycle")) == 1
+    assert not _recorded(journal, "market_watch_openai_reservation")
 
 
 def test_ai_hypothesis_waits_for_a_quote_after_the_response_timestamp(workspace):
@@ -341,3 +364,41 @@ def test_obsolete_provider_failure_does_not_replace_material_update_status(works
 
     assert "Information récente" in controller.status
     assert controller.analysis is None and controller.plans[_FRANCE]
+
+
+@pytest.mark.parametrize("limit,age", [(2, 30), (3, 30), (2, 400)])
+def test_automatic_watch_usage_does_not_consume_or_delay_manual_click(workspace, limit, age):
+    from trading_ig_assistant.services.market_news_automation import AutomaticMarketNewsBudget
+
+    new, now, journal, _ = workspace
+    budget = AutomaticMarketNewsBudget(journal)
+    budget.reserve_analysis("watch", max_requests_per_day=limit, now_utc=now[0]-timedelta(
+        seconds=age), request_count=2 if limit == 2 else 1)
+    original = budget.status(max_requests_per_day=limit, now_utc=now[0])
+    controller = new(_analysis, allowance=limit, automatic=True)
+    due = controller._next_automatic
+    controller.analyze_now()
+    _wait(lambda: controller.analysis is not None)
+    assert controller.can_analyze and controller._next_automatic == due
+    assert controller._last_request is None
+    assert budget.status(max_requests_per_day=limit, now_utc=now[0]) == original
+
+
+def test_manual_click_before_bars_does_not_change_origin(workspace):
+    new, _, journal, _ = workspace
+    calls = []
+
+    def analyze(dossier, **kwargs):
+        calls.append(kwargs["origin"])
+        return _analysis(dossier, **kwargs)
+
+    controller = new(analyze, allowance=0, automatic=True)
+    controller.set_session(_header(generation=2))
+    controller.analyze_now()
+    controller.analyze_now()
+    controller._tick()
+    _wait(lambda: bool(controller.snapshots))
+    controller._tick()
+    _wait(lambda: controller.analysis is not None)
+    assert calls == ["manual"]
+    assert not _recorded(journal, "market_watch_openai_reservation")

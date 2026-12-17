@@ -1,0 +1,81 @@
+{
+  "scope": "Simulation déclarée, sans validation financière",
+  "frozen": "2026-12-31",
+  "protocol_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "currency": "EUR",
+  "summary": {
+    "technical": {
+      "decisions": 4,
+      "missing": 0,
+      "trades": 2,
+      "gross_bid_ask": "7.02",
+      "commission": "2.00",
+      "slippage": "1.00",
+      "financing": "-1.00",
+      "analysis": "0.00",
+      "net": "5.02",
+      "max_drawdown_session_close": "4.00"
+    },
+    "calendar": {
+      "decisions": 4,
+      "missing": 0,
+      "trades": 2,
+      "gross_bid_ask": "7.02",
+      "commission": "2.00",
+      "slippage": "1.00",
+      "financing": "-1.00",
+      "analysis": "0.00",
+      "net": "5.02",
+      "max_drawdown_session_close": "4.00"
+    },
+    "assisted": {
+      "decisions": 4,
+      "missing": 2,
+      "trades": 1,
+      "gross_bid_ask": "-3.00",
+      "commission": "1.00",
+      "slippage": "0.50",
+      "financing": "-0.50",
+      "analysis": "0.01",
+      "net": "-4.01",
+      "max_drawdown_session_close": "4.01"
+    }
+  },
+  "differences": {
+    "calendar_minus_technical": {
+      "net": "0.00",
+      "median_session": "0.00",
+      "positive": 0,
+      "negative": 0,
+      "equal": 2
+    },
+    "assisted_minus_technical": {
+      "net": "-9.03",
+      "median_session": "-4.52",
+      "positive": 0,
+      "negative": 2,
+      "equal": 0
+    },
+    "assisted_minus_calendar": {
+      "net": "-9.03",
+      "median_session": "-4.52",
+      "positive": 0,
+      "negative": 2,
+      "equal": 0
+    }
+  },
+  "sessions": {
+    "2027-01-04": {
+      "dataset_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "technical": "9.02",
+      "calendar": "9.02",
+      "assisted": "-0.01"
+    },
+    "2027-01-05": {
+      "dataset_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "technical": "-4.00",
+      "calendar": "-4.00",
+      "assisted": "-4.01"
+    }
+  }
+}

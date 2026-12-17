@@ -159,7 +159,8 @@ def test_amount_cap_counts_attested_gross_notional_and_accepts_exact_limit():
     assert check_opening_exposure(policy, **exposure).reason == "exposure_unavailable"
 
 
-def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path):
+@pytest.mark.parametrize("currency", ("EUR", "USD"))
+def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path, currency):
     application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     path = tmp_path / "config.json"
     config = AppConfig()
@@ -175,7 +176,8 @@ def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path
     assert panel is not None and not panel.mode.isEnabled()
     assert "DEMO ou LIVE" in panel._account.text()
     assert "commun à DEMO et LIVE" in panel._data_group.title()
-    page.set_trading_account(IGEnvironment.DEMO, ACCOUNT, "EUR")
+    page.set_trading_account(IGEnvironment.DEMO, ACCOUNT, currency)
+    assert f"({currency})" in panel._amount_label.text()
     assert panel._account.text().startswith("IG DEMO")
     panel.mode.setCurrentIndex(panel.mode.findData(TradingMode.AUTOMATIC.value))
     panel.limit_kind.setCurrentIndex(panel.limit_kind.findData(ExposureLimitKind.AMOUNT.value))
@@ -192,6 +194,7 @@ def test_settings_edit_and_save_the_active_account_and_data_permissions(tmp_path
     assert observed.ai_daily_limit == 2
     page.set_trading_account(IGEnvironment.LIVE, ACCOUNT, "EUR")
     assert panel._account.text().startswith("IG LIVE")
+    assert "(EUR)" in panel._amount_label.text()
     assert panel.mode.currentData() == TradingMode.READ_ONLY.value
     assert panel.ai_daily_limit.value() == 2
 
