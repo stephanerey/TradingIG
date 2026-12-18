@@ -260,7 +260,11 @@ def test_trigger_rules_require_the_specified_side_or_new_closed_minute(
 def test_compare_preserves_two_prices_rejections_and_unknown_derivative_gains():
     plan = _plan()
     narrow = _terms(_quote("8230.10", "8230.50"))
-    wide = _terms(_quote("8230.10", "8232.60", epic="FIXTURE.OTHER"))
+    wide = _terms(_quote("8230.10", "8232.60"))
+    other = _terms(_quote("8230.10", "8232.60", epic="FIXTURE.OTHER"))
+    mismatch = assess_contract(plan, other, as_of_utc=_NOW)
+    assert mismatch.status is ContractAssessmentStatus.INCOMPATIBLE
+    assert mismatch.reasons == ("EXACT_STRUCTURE_REQUIRED",) and mismatch.economics is None
     barrier = replace(
         _terms(_quote("10", "11", epic="FIXTURE.BARRIER")), product_type=ProductType.BARRIER,
         direction=ProductDirection.CALL, knock_out=_D(8220),

@@ -39,6 +39,11 @@ class MarketPlanRow:
     scenario_key: tuple = ()
     direction: str = ""
     condition: str = ""
+    summary: str = ""
+    ai_detail: str = ""
+    contract_details: tuple[tuple[str, str], ...] = ()
+    contract_drafts: tuple[tuple[str, str], ...] = ()
+    contract_states: tuple[tuple[str, tuple[str, str, str]], ...] = ()
 
 
 class _CompactLabel(QtWidgets.QLabel):
@@ -84,7 +89,7 @@ class MarketPlansPanel(QtWidgets.QWidget):
         self.setObjectName("marketPlansPanel")
         self._rows: tuple[MarketPlanRow, ...] = ()
         self._plotted: object = None
-        self._detailed_market: str | None = None
+        self._detailed_market: tuple[str, str] | None = None
         self._language: LanguageManager | None = None
         self._market = self._epic = ""
         self._layout = QtWidgets.QVBoxLayout(self)
@@ -330,7 +335,8 @@ class MarketPlansPanel(QtWidgets.QWidget):
             # No fallback to a different plan, even within the same underlying.
             primary = next((
                 alert for alert in self.alerts_page.active
-                if row and alert.market == row.market and alert.reference_epic == row.reference_epic
+                if row and (not self._epic or self._epic == row.reference_epic)
+                and alert.market == row.market and alert.reference_epic == row.reference_epic
                 and alert.scenario_key == row.scenario_key
             ), None)
             self.alert.setText(self.alerts_page.describe(primary) if primary else "")
@@ -369,11 +375,25 @@ class MarketPlansPanel(QtWidgets.QWidget):
             opinion = "AI view" if self.english else "Avis IA"
             event = "Next event" if self.english else "Prochaine annonce"
             condition = row.condition or row.motivation
+            selected = self._epic or row.reference_epic
+            card = dict(row.contract_details).get(selected)
+            if not card:
+                card = (("Contract data unavailable" if self.english else
+                         "Fiche du contrat indisponible") + " · " + selected)
+            def paragraph(value: str) -> str:
+                return "<p>" + escape(value).replace("\n", "<br>") + "</p>" if value else ""
+
+            policy = ("Simulation only · no IG order" if self.english else
+                      "Simulation uniquement · aucun envoi à IG")
+            reference = (f'<b>{escape(row.name)} · {escape(row.reference_epic)}</b>'
+                         + paragraph(row.summary or condition)
+                         + f'{review} · {escape(row.review)}<br>{event} · {escape(row.upcoming)}')
+            details = paragraph(card)
+            first = (details + reference if selected != row.reference_epic else reference + details)
             detail = (
-                f'<b>{escape(row.name)} · {escape(row.decision)}</b><br>'
-                f'{escape(condition)}<br>{review} · {escape(row.review)}'
-                f'<p>M5 · {escape(row.bias)} &nbsp; {opinion} · {escape(row.opinion)}<br>'
-                f'{event} · {escape(row.upcoming)}</p>{context}{detail}'
+                f'<b>{policy}</b><br>{first}'
+                f'<p>{opinion} · {escape(row.opinion)}</p>{paragraph(row.ai_detail)}'
+                f'{context}{detail}'
             )
         links = tuple(
             f'<a href="{escape(url, quote=True)}">{escape(title)}</a>'
@@ -384,11 +404,11 @@ class MarketPlansPanel(QtWidgets.QWidget):
             detail += "<p>Sources · " + "<br>".join(links) + "</p>"
         if self.detail.property("planHtml") != detail:
             scrollbar = self.detail.verticalScrollBar()
-            position = scrollbar.value() if self._detailed_market == row.market else 0
+            position = scrollbar.value() if self._detailed_market == (row.market, self._epic) else 0
             self.detail.setProperty("planHtml", detail)
             self.detail.setHtml(detail)
             scrollbar.setValue(position)
-        self._detailed_market = row.market
+        self._detailed_market = (row.market, self._epic)
         if self.integrated:
             return
         chart_key = (row.market, row.chart_label, row.prices, row.annotations)

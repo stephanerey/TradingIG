@@ -27,6 +27,7 @@ class ScannerSignalVM:
     provenance: tuple[str, ...]
     generated_at_utc: datetime
     valid_until_utc: datetime
+    cost_provenance: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -369,6 +369,9 @@ class MainWindowV2(QtWidgets.QMainWindow):
         controller.chart_update_received.connect(self.router.apply_chart_update)
         controller.quote_received.connect(self._on_market_quote)
         if self._market_plans is not None:
+            minutes = getattr(self._scanner_session_controller, "contract_minutes", None)
+            if minutes is not None:
+                minutes.connect(self._market_plans.ingest_contract_minutes)
             controller.quote_received.connect(self._market_plans.ingest_quote)
             controller.reference_price.connect(self._market_plans.ingest_quote)
             controller.reference_coverage.connect(self._market_plans.set_reference_coverage)
@@ -815,6 +818,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         if isinstance(snapshot, ScannerVM):
             self.router.set_scanner_snapshot(snapshot)
+            if self._market_plans is not None:
+                self._market_plans.set_scanner(snapshot)
             if self._trading_binding is not None:
                 self._trading_binding.update_evidence()
 
@@ -1134,7 +1139,11 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         credential_store=ig_store,
         profile_test_busy=lambda: ig_profiles_controller.busy,
     )
-    catalogue_controller = CatalogueSearchController(runtime)
+    candle_store = SQLiteStore(default_paper_database_path())
+    candle_store.initialize()
+    catalogue_controller = CatalogueSearchController(
+        runtime, evidence_journal=JournalEventRepository(candle_store),
+    )
     catalogue_controller.load_cached_inventory(config.environment)
     priority_epics = tuple(
         dict.fromkeys(
@@ -1144,16 +1153,19 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             )
         )
     )
+    technical_writer = TechnicalJournalWriter(
+        TechnicalResearchRecorder(candle_store, store_initialized=True),
+        price_journal=JournalEventRepository(candle_store),
+    )
     market_stream_controller = CatalogueMarketStreamController(
         runtime,
+        demo_price_recorder=technical_writer.record_price,
         priority_epics=priority_epics,
         chart_epics=initial_ig_reference_epics(),
         plan_price_epics=initial_ig_reference_epics(),
         manual_demo_enabled=True,
         manual_live_enabled=True,
     )
-    candle_store = SQLiteStore(default_paper_database_path())
-    candle_store.initialize()
     ai_activity = OpenAIActivityJournal(JournalEventRepository(candle_store))
 
     def plans_analyzer(
@@ -1183,10 +1195,22 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             on_activity=market_plans.openai_activity_received.emit,
         )
 
+    def read_plan_fx(generation: int, scope: str):
+        from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
+
+        connection = runtime.active_ig_connection
+        if (
+            connection is None or connection.environment is not IGEnvironment.DEMO
+            or not connection.current_account_id
+            or opaque_ig_account_ref(connection.current_account_id) != scope
+        ):
+            return None
+        return runtime.read_cfd_fx_quote(generation, connection, "EUR", "USD")
+
     market_plans = MarketPlansController(
         config, MarketCandleRepository(candle_store), JournalEventRepository(candle_store),
         key_reader=lambda: enabled_api_key("openai"), analyzer=plans_analyzer,
-        activity_journal=ai_activity,
+        activity_journal=ai_activity, eur_usd_reader=read_plan_fx,
     )
     trading_controller = TradingWorkspaceController(
         runtime, JournalEventRepository(candle_store),
@@ -1203,9 +1227,6 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         ),
     )
     scan_queue = ScanQueue()
-    technical_writer = TechnicalJournalWriter(
-        TechnicalResearchRecorder(candle_store, store_initialized=True),
-    )
     scanner_session_controller = ScannerSessionController(
         runtime,
         IGProductMarketBindingRegistry(config.product_market_bindings),

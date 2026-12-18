@@ -885,6 +885,7 @@ class ManualDemoExecution:
             asset_class=_PUBLISHED_FEE_CLASSES.get(contract.instrument_type, AssetClass.OTHER),
             expiry=contract.expiry, exact_followed_contract=published,
             size=size, point_value=contract.point_value, prices=prices, fx_rate=fx,
+            contract=self._verified_contract,
         )
         if fee is None and (
             contract.epic != PILOT_EPIC or published or size != PILOT_SIZE

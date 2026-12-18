@@ -365,3 +365,60 @@ def test_large_citation_urls_are_kept_locally_when_packet_would_exceed_wire_limi
         research=WebResearchResult("test", "fixture", "Facts", urls),
     )
     assert tuple(item.url for item in result.sources) == tuple(url for url, _ in urls)
+
+@pytest.mark.parametrize(("elapsed", "deadline", "code"), [
+    (61, 180, "TIMEOUT"), (32, 30, "AI_PLAN_EXPIRED"),
+])
+def test_valid_late_commentary_is_preserved_once_without_priority(
+    clocked_cycle, elapsed, deadline, code,
+):
+    clock, activity = clocked_cycle
+    receipts = []
+    calls = []
+
+    def transport(_url, _headers, body, timeout, _limit):
+        calls.append(timeout)
+        clock[0] += elapsed
+        return _response([_message(json.dumps(_plans(france=_scenario())))])
+
+    with pytest.raises(OpenAIContextProviderError) as error:
+        analyze_market_plans(
+            _dossier(), api_key=SecretValue("fixture"), model="fixture",
+            allow_web_search=False, monotonic=lambda: clock[0], deadline=deadline,
+            on_late=receipts.append,
+            transport=activity.track(
+                kind="plans_structured", model="fixture", markets=("FRANCE_40",),
+                transport=transport,
+            ),
+        )
+    assert failure_detail(error.value) == code
+    assert calls == [min(60, deadline)]
+    assert len(receipts) == 1 and receipts[0].priority_market is None
+    assert receipts[0].plans[0].narrative == "Achat écarté à ce prix"
+    assert activity.recent()[0].validation == code
+
+
+def test_output_limit_is_preserved_for_structured_replies(clocked_cycle):
+    _, activity = clocked_cycle
+    receipts = []
+
+    def transport(*_args):
+        return OpenAIHttpResponse(
+            json.dumps({
+                "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+            }).encode(),
+            OPENAI_RESPONSES_URL, "application/json",
+        )
+
+    with pytest.raises(OpenAIContextProviderError) as error:
+        analyze_market_plans(
+            _dossier(), api_key=SecretValue("fixture"), model="fixture",
+            allow_web_search=False, on_late=receipts.append,
+            transport=activity.track(
+                kind="plans_structured", model="fixture", markets=("FRANCE_40",),
+                transport=transport,
+            ),
+        )
+    assert failure_detail(error.value) == "OUTPUT_LIMIT"
+    assert not receipts
+    assert activity.recent()[0].validation == "OUTPUT_LIMIT"

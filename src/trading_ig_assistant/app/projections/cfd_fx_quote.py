@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.instruments import MarketDetails
 from trading_ig_assistant.services.manual_demo_execution import DemoQuote
 
@@ -37,6 +38,7 @@ class FxScale:
     observed_exponent: int
     base: str
     counter: str
+    demo_decimal_eur_usd: bool = field(default=False, kw_only=True)
 
     def normalized(self, quote: DemoQuote) -> DemoQuote | None:
         # A feed returning display points instead of the attested REST units
@@ -44,6 +46,7 @@ class FxScale:
         if any(
             not value.is_finite() or value <= 0
             or abs(value.adjusted() - self.observed_exponent) > 1
+            or self.demo_decimal_eur_usd and not _decimal_eur_usd_price(value)
             for value in (quote.bid, quote.offer)
         ) or quote.offer < quote.bid:
             return None
@@ -63,7 +66,37 @@ def _matches_pip(value: object, base: str, counter: str, pip: Decimal) -> bool:
     return unit in (None, counter) and match[3] in (None, base)
 
 
-def fx_scale(details: MarketDetails) -> FxScale | None:
+def _decimal_eur_usd_price(value: Decimal) -> bool:
+    return value.adjusted() in (-1, 0) and value == value.quantize(Decimal("0.00001"))
+
+
+def _demo_decimal_eur_usd(instrument: dict, snapshot: dict) -> bool:
+    # IG DEMO can report the pip multiplier together with unscaled EUR/USD levels.
+    # Require explicit USD/EUR units and independent evidence of the pip value.
+    currencies = instrument.get("currencies")
+    if (
+        type(snapshot.get("decimalPlacesFactor")) is not int
+        or snapshot["decimalPlacesFactor"] != 5
+        or instrument.get("unit") != "CONTRACTS"
+        or not isinstance(currencies, list) or len(currencies) != 1
+        or not isinstance(currencies[0], dict) or currencies[0].get("code") != "USD"
+        or not re.fullmatch(
+            r"0\.00010*\s*USD\s*(?:per|par|/)\s*EUR",
+            str(instrument.get("onePipMeans")).strip(), re.I | re.ASCII,
+        )
+    ):
+        return False
+    try:
+        size = Decimal(str(instrument["contractSize"]))
+        pip_value = Decimal(str(instrument["valueOfOnePip"]))
+    except (InvalidOperation, KeyError):
+        return False
+    return size.is_finite() and pip_value.is_finite() and size == 100000 and pip_value == 10
+
+
+def fx_scale(
+    details: MarketDetails, *, environment: IGEnvironment | None = None,
+) -> FxScale | None:
     """Attest the pair and PRICE scale from one exact, undelayed IG market response."""
     pair = fx_pair(details.epic)
     body = details.raw
@@ -91,16 +124,20 @@ def fx_scale(details: MarketDetails) -> FxScale | None:
         ask = Decimal(str(snapshot["offer"]))
     except (InvalidOperation, KeyError):
         return None
-    # IG can quote the pair in currency units or in pip points. Reject a snapshot
-    # with levels on the other scale, even when both sides agree with each other.
-    unit_exponent = 2 if counter == "JPY" else -2 if base == "JPY" else 0
     if (
         not all(value.is_finite() for value in (factor, bid, ask))
         or factor not in (1, 1 / pip) or not 0 < bid <= ask
-        or any(
-            abs(value.adjusted() - factor.adjusted() - unit_exponent) > 1 for value in (bid, ask)
-        )
     ):
+        return None
+    if (
+        environment is IGEnvironment.DEMO and details.epic == EUR_USD_EPIC and factor == 1 / pip
+        and all(_decimal_eur_usd_price(value) for value in (bid, ask))
+        and _demo_decimal_eur_usd(instrument, snapshot)
+    ):
+        # PRICE must independently confirm the decimal quote convention.
+        return FxScale(Decimal(1), bid.adjusted(), base, counter, demo_decimal_eur_usd=True)
+    unit_exponent = 2 if counter == "JPY" else -2 if base == "JPY" else 0
+    if any(abs(v.adjusted() - factor.adjusted() - unit_exponent) > 1 for v in (bid, ask)):
         return None
     return FxScale(factor, bid.adjusted(), base, counter)
 
@@ -111,7 +148,13 @@ class EurUsdScale(FxScale):
     counter: str = "USD"
 
 
-def eur_usd_scale(details: MarketDetails) -> EurUsdScale | None:
+def eur_usd_scale(
+    details: MarketDetails, *, environment: IGEnvironment | None = None,
+) -> EurUsdScale | None:
     """Keep the original single-EPIC API exact for callers that request EUR/USD."""
-    scale = fx_scale(details) if details.epic == EUR_USD_EPIC else None
-    return EurUsdScale(scale.factor, scale.observed_exponent) if scale is not None else None
+    scale = fx_scale(details, environment=environment) if details.epic == EUR_USD_EPIC else None
+    if scale is None:
+        return None
+    return EurUsdScale(
+        scale.factor, scale.observed_exponent, demo_decimal_eur_usd=scale.demo_decimal_eur_usd,
+    )

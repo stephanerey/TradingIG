@@ -1,0 +1,1264 @@
+{
+  "from_utc": "2026-12-07T23:00:00",
+  "until_exclusive_utc": "2026-12-17T23:00:00",
+  "recorded_m1_by_epic": {
+    "CC.D.CL.UEF.IP": {
+      "no_trade": 4841
+    },
+    "CS.D.CFEGOLD.CEF.IP": {
+      "no_trade": 4947
+    },
+    "EN.D.CL.FWE3.IP": {
+      "no_trade": 1309
+    },
+    "IX.D.CAC.IMF.IP": {
+      "no_trade": 7182,
+      "watch": 396
+    },
+    "IX.D.DAX.IFMM.IP": {
+      "no_trade": 4717
+    },
+    "IX.D.NASDAQ.IEN.IP": {
+      "no_trade": 1406
+    },
+    "IX.D.NASDAQ.IFD.IP": {
+      "no_trade": 5194
+    }
+  },
+  "no_paired_m1": [
+    "EN.D.CL.FWE3.IP",
+    "IX.D.NASDAQ.IEN.IP"
+  ],
+  "normalized_risk_only": [
+    {
+      "epic": "CC.D.CL.UEF.IP",
+      "coverage": {
+        "matched": 9251,
+        "late": 4,
+        "ask": 9251,
+        "bid": 9251,
+        "usable": 9247,
+        "runs": 33
+      },
+      "resolutions": {
+        "M1": {
+          "available": {
+            "ready": 8621,
+            "directions": 9343,
+            "median_atr14": "6.061535737608482006390150111",
+            "episodes": 1639,
+            "overlapping_closes": 5944,
+            "not_entered": 1611,
+            "non_entries": {
+              "level_touched_before_entry": 829,
+              "outside_at_open": 169,
+              "no_confirmation": 579,
+              "missing_before_entry": 14,
+              "late_confirmation": 20
+            },
+            "entered": 28,
+            "censored": 0,
+            "closed": 28,
+            "exits": {
+              "stop": 21,
+              "duration": 3,
+              "limit": 3,
+              "limit_open": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 8,
+            "days_with_censoring": 0,
+            "realized_net_units": "-20.81909524282498801987321238",
+            "mean_per_closed": "-0.7435391158151781435669004421",
+            "max_drawdown_units": "20.81909524282498801987321238",
+            "mean_per_complete_day": "-2.602386905353123502484151548",
+            "daily_closed_pnl": {
+              "2026-12-08": "0",
+              "2026-12-09": "-1.000000000000000000000000000",
+              "2026-12-10": "-1.570345890602382220040361377",
+              "2026-12-11": "0.4782423001654445237316804454",
+              "2026-12-14": "-3.954017527667387314387103123",
+              "2026-12-15": "-3.772974124720663009177428329",
+              "2026-12-16": "-5.000000000000000000000000000",
+              "2026-12-17": "-6.000000000000000000000000000"
+            }
+          },
+          "matched": {
+            "ready": 312,
+            "directions": 329,
+            "median_atr14": "6.74917442167932116372853389",
+            "episodes": 267,
+            "overlapping_closes": 0,
+            "not_entered": 264,
+            "non_entries": {
+              "level_touched_before_entry": 149,
+              "missing_before_entry": 3,
+              "no_confirmation": 87,
+              "outside_at_open": 22,
+              "late_confirmation": 3
+            },
+            "entered": 3,
+            "censored": 0,
+            "closed": 3,
+            "exits": {
+              "stop": 3
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-3.000000000000000000000000000",
+            "mean_per_closed": "-1.000000000000000000000000000",
+            "max_drawdown_units": "3.000000000000000000000000000",
+            "mean_per_complete_day": "-0.4285714285714285714285714286",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "0",
+              "2026-12-11": "0",
+              "2026-12-14": "0",
+              "2026-12-15": "-2.000000000000000000000000000",
+              "2026-12-16": "-0.9999999999999999999999999999",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M5": {
+          "available": {
+            "ready": 1394,
+            "directions": 1548,
+            "median_atr14": "14.49242417487385078150136442",
+            "episodes": 1028,
+            "overlapping_closes": 226,
+            "not_entered": 932,
+            "non_entries": {
+              "level_touched_before_entry": 100,
+              "missing_before_entry": 9,
+              "no_confirmation": 589,
+              "outside_at_open": 189,
+              "late_confirmation": 45
+            },
+            "entered": 96,
+            "censored": 2,
+            "closed": 94,
+            "exits": {
+              "duration": 56,
+              "stop": 31,
+              "limit": 7
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-28.16750507981034634767922483",
+            "mean_per_closed": "-0.2996543093596845356136087748",
+            "max_drawdown_units": "28.16750507981034634767922483",
+            "mean_per_complete_day": "-3.576744440876089269822224252",
+            "daily_closed_pnl": {
+              "2026-12-09": "-1.200138865502524708779394567",
+              "2026-12-11": "-5.327515015859511068713042382",
+              "2026-12-14": "-4.810291675397103476855754650",
+              "2026-12-16": "-5.760808437543246730133639536",
+              "2026-12-17": "-0.7849682100780603646292901199"
+            }
+          },
+          "matched": {
+            "ready": 312,
+            "directions": 361,
+            "median_atr14": "15.68639247991085875443745528",
+            "episodes": 273,
+            "overlapping_closes": 13,
+            "not_entered": 252,
+            "non_entries": {
+              "no_confirmation": 149,
+              "missing_before_entry": 3,
+              "outside_at_open": 53,
+              "level_touched_before_entry": 37,
+              "late_confirmation": 10
+            },
+            "entered": 21,
+            "censored": 2,
+            "closed": 19,
+            "exits": {
+              "duration": 10,
+              "stop": 9
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-7.628708102558507688498896908",
+            "mean_per_closed": "-0.4015109527662372467630998373",
+            "max_drawdown_units": "8.779555642771375367951889993",
+            "mean_per_complete_day": "-1.025338280582443299694326386",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.395913148897727011735235504",
+              "2026-12-14": "-0.9999999999999999999999999999",
+              "2026-12-16": "-2.339769393235555029022679566",
+              "2026-12-17": "-0.3910088607789344577137168595"
+            }
+          }
+        },
+        "M15": {
+          "available": {
+            "ready": 312,
+            "directions": 339,
+            "median_atr14": "26.06455963121894364838509137",
+            "episodes": 251,
+            "overlapping_closes": 32,
+            "not_entered": 211,
+            "non_entries": {
+              "no_confirmation": 146,
+              "missing_before_entry": 3,
+              "outside_at_open": 46,
+              "level_touched_before_entry": 6,
+              "late_confirmation": 10
+            },
+            "entered": 40,
+            "censored": 2,
+            "closed": 38,
+            "exits": {
+              "duration": 33,
+              "stop": 5
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-6.605499775451214708807726151",
+            "mean_per_closed": "-0.1738289414592424923370454250",
+            "max_drawdown_units": "8.887058043794848140308840134",
+            "mean_per_complete_day": "-0.8179285946314640867028173682",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.714315429400658349186352446",
+              "2026-12-14": "-2.679059639189038757290718247",
+              "2026-12-16": "-0.6875496856721111809330900822",
+              "2026-12-17": "0.9912817811044878538960739341"
+            }
+          },
+          "matched": {
+            "ready": 312,
+            "directions": 339,
+            "median_atr14": "26.06455963121894364838509137",
+            "episodes": 251,
+            "overlapping_closes": 32,
+            "not_entered": 211,
+            "non_entries": {
+              "no_confirmation": 146,
+              "missing_before_entry": 3,
+              "outside_at_open": 46,
+              "level_touched_before_entry": 6,
+              "late_confirmation": 10
+            },
+            "entered": 40,
+            "censored": 2,
+            "closed": 38,
+            "exits": {
+              "duration": 33,
+              "stop": 5
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-6.605499775451214708807726151",
+            "mean_per_closed": "-0.1738289414592424923370454250",
+            "max_drawdown_units": "8.887058043794848140308840134",
+            "mean_per_complete_day": "-0.8179285946314640867028173682",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.714315429400658349186352446",
+              "2026-12-14": "-2.679059639189038757290718247",
+              "2026-12-16": "-0.6875496856721111809330900822",
+              "2026-12-17": "0.9912817811044878538960739341"
+            }
+          }
+        }
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "coverage": {
+        "matched": 9312,
+        "late": 4,
+        "ask": 9312,
+        "bid": 9312,
+        "usable": 9308,
+        "runs": 25
+      },
+      "resolutions": {
+        "M1": {
+          "available": {
+            "ready": 8803,
+            "directions": 9613,
+            "median_atr14": "2.11461710480843836720132546",
+            "episodes": 1680,
+            "overlapping_closes": 6110,
+            "not_entered": 1647,
+            "non_entries": {
+              "level_touched_before_entry": 841,
+              "late_confirmation": 31,
+              "outside_at_open": 191,
+              "no_confirmation": 568,
+              "missing_before_entry": 16
+            },
+            "entered": 33,
+            "censored": 1,
+            "closed": 32,
+            "exits": {
+              "limit": 7,
+              "stop": 23,
+              "duration": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 8,
+            "days_with_censoring": 1,
+            "realized_net_units": "-16.19011444797510178182684339",
+            "mean_per_closed": "-0.5059410764992219306820888559",
+            "max_drawdown_units": "17.14794780919508013224161170",
+            "mean_per_complete_day": "-1.415945720078908317404426440",
+            "daily_closed_pnl": {
+              "2026-12-08": "0",
+              "2026-12-09": "-0.1172653926651797415633024374",
+              "2026-12-10": "-1.924901246114841908021929250",
+              "2026-12-11": "-1.433453598526012099525642650",
+              "2026-12-14": "-2.000000000000000000000000000",
+              "2026-12-15": "-4.148190176508012072669466237",
+              "2026-12-16": "-0.2878096267383124000506445042"
+            }
+          },
+          "matched": {
+            "ready": 317,
+            "directions": 354,
+            "median_atr14": "2.01373871273457777836113348",
+            "episodes": 282,
+            "overlapping_closes": 0,
+            "not_entered": 278,
+            "non_entries": {
+              "level_touched_before_entry": 178,
+              "missing_before_entry": 3,
+              "no_confirmation": 70,
+              "outside_at_open": 22,
+              "late_confirmation": 5
+            },
+            "entered": 4,
+            "censored": 0,
+            "closed": 4,
+            "exits": {
+              "limit": 2,
+              "stop": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "0.141583561613075514253664138",
+            "mean_per_closed": "0.0353958904032688785634160345",
+            "max_drawdown_units": "1.113405299139383824939538185",
+            "mean_per_complete_day": "0.02022622308758221632195201973",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "0.2549888607524593391932023231",
+              "2026-12-11": "0",
+              "2026-12-14": "-0.1134052991393838249395381850",
+              "2026-12-15": "0",
+              "2026-12-16": "0",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M5": {
+          "available": {
+            "ready": 1427,
+            "directions": 1630,
+            "median_atr14": "5.095912973963993968727441741",
+            "episodes": 1054,
+            "overlapping_closes": 243,
+            "not_entered": 954,
+            "non_entries": {
+              "level_touched_before_entry": 84,
+              "no_confirmation": 631,
+              "outside_at_open": 177,
+              "missing_before_entry": 11,
+              "late_confirmation": 51
+            },
+            "entered": 100,
+            "censored": 2,
+            "closed": 98,
+            "exits": {
+              "stop": 26,
+              "limit": 7,
+              "duration": 65
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-9.449464415509317658912512205",
+            "mean_per_closed": "-0.09642310628070732305012767556",
+            "max_drawdown_units": "13.77307639549147718731618345",
+            "mean_per_complete_day": "-0.0480792891207475169080222002",
+            "daily_closed_pnl": {
+              "2026-12-09": "-2.374260069773822651620588882",
+              "2026-12-10": "2.294583128435499472627524370",
+              "2026-12-11": "-0.2215741346684456780928095810",
+              "2026-12-14": "-1.240227116016606968775384601",
+              "2026-12-15": "1.301081746419638241321147693"
+            }
+          },
+          "matched": {
+            "ready": 317,
+            "directions": 361,
+            "median_atr14": "4.832016381281422041960110691",
+            "episodes": 277,
+            "overlapping_closes": 13,
+            "not_entered": 259,
+            "non_entries": {
+              "late_confirmation": 15,
+              "missing_before_entry": 3,
+              "no_confirmation": 163,
+              "outside_at_open": 41,
+              "level_touched_before_entry": 37
+            },
+            "entered": 18,
+            "censored": 0,
+            "closed": 18,
+            "exits": {
+              "duration": 12,
+              "stop": 3,
+              "limit": 3
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "1.649426114026158078058444639",
+            "mean_per_closed": "0.09163478411256433766991359106",
+            "max_drawdown_units": "2.083223589294954384699369533",
+            "mean_per_complete_day": "0.235632302003736868294063520",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "1.115751431773889255047375169",
+              "2026-12-11": "-1.433313451366816657327373197",
+              "2026-12-14": "1.031591341492042160863737943",
+              "2026-12-15": "2.276137593111258872096607389",
+              "2026-12-16": "-1.313571108475352063313669506",
+              "2026-12-17": "-0.02716969250886348930823315784"
+            }
+          }
+        },
+        "M15": {
+          "available": {
+            "ready": 317,
+            "directions": 357,
+            "median_atr14": "8.874715112168017486579073136",
+            "episodes": 246,
+            "overlapping_closes": 41,
+            "not_entered": 201,
+            "non_entries": {
+              "missing_before_entry": 2,
+              "outside_at_open": 51,
+              "no_confirmation": 134,
+              "level_touched_before_entry": 7,
+              "late_confirmation": 7
+            },
+            "entered": 45,
+            "censored": 1,
+            "closed": 44,
+            "exits": {
+              "duration": 42,
+              "stop": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-4.605480653428319376088283250",
+            "mean_per_closed": "-0.1046700148506436221838246193",
+            "max_drawdown_units": "6.208601841159533943758264248",
+            "mean_per_complete_day": "-0.934329614888203742680255478",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.536436979506943296357238983",
+              "2026-12-14": "-1.427639405494450839125238406",
+              "2026-12-15": "1.041795262190945970345711656",
+              "2026-12-16": "-2.957170617887430119781501978",
+              "2026-12-17": "-0.7265259486313441711632651575"
+            }
+          },
+          "matched": {
+            "ready": 317,
+            "directions": 357,
+            "median_atr14": "8.874715112168017486579073136",
+            "episodes": 246,
+            "overlapping_closes": 41,
+            "not_entered": 201,
+            "non_entries": {
+              "missing_before_entry": 2,
+              "outside_at_open": 51,
+              "no_confirmation": 134,
+              "level_touched_before_entry": 7,
+              "late_confirmation": 7
+            },
+            "entered": 45,
+            "censored": 1,
+            "closed": 44,
+            "exits": {
+              "duration": 42,
+              "stop": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-4.605480653428319376088283250",
+            "mean_per_closed": "-0.1046700148506436221838246193",
+            "max_drawdown_units": "6.208601841159533943758264248",
+            "mean_per_complete_day": "-0.934329614888203742680255478",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.536436979506943296357238983",
+              "2026-12-14": "-1.427639405494450839125238406",
+              "2026-12-15": "1.041795262190945970345711656",
+              "2026-12-16": "-2.957170617887430119781501978",
+              "2026-12-17": "-0.7265259486313441711632651575"
+            }
+          }
+        }
+      }
+    },
+    {
+      "epic": "IX.D.CAC.IMF.IP",
+      "coverage": {
+        "matched": 9365,
+        "late": 4,
+        "ask": 9365,
+        "bid": 9365,
+        "usable": 9361,
+        "runs": 204
+      },
+      "resolutions": {
+        "M1": {
+          "available": {
+            "ready": 7345,
+            "directions": 7815,
+            "median_atr14": "2.656902234896591359386123536",
+            "episodes": 1426,
+            "overlapping_closes": 5051,
+            "not_entered": 1415,
+            "non_entries": {
+              "level_touched_before_entry": 729,
+              "missing_before_entry": 25,
+              "outside_at_open": 123,
+              "no_confirmation": 519,
+              "next_day": 1,
+              "non_positive_net_or_risk": 4,
+              "late_confirmation": 14
+            },
+            "entered": 11,
+            "censored": 0,
+            "closed": 11,
+            "exits": {
+              "stop": 6,
+              "stop_open": 1,
+              "limit": 4
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 8,
+            "days_with_censoring": 0,
+            "realized_net_units": "-5.252249095790938907445792053",
+            "mean_per_closed": "-0.4774771905264489915859810957",
+            "max_drawdown_units": "5.252249095790938907445792053",
+            "mean_per_complete_day": "-0.6565311369738673634307240065",
+            "daily_closed_pnl": {
+              "2026-12-08": "0",
+              "2026-12-09": "-2.000000000000000000000000000",
+              "2026-12-10": "0.2729839525870234357364338647",
+              "2026-12-11": "-1.000000000000000000000000000",
+              "2026-12-14": "0",
+              "2026-12-15": "0.3051417019427048154666131319",
+              "2026-12-16": "0.1696252496793328413511609506",
+              "2026-12-17": "-3.000000000000000000000000000"
+            }
+          },
+          "matched": {
+            "ready": 148,
+            "directions": 156,
+            "median_atr14": "2.818494050236781201174389068",
+            "episodes": 127,
+            "overlapping_closes": 0,
+            "not_entered": 125,
+            "non_entries": {
+              "level_touched_before_entry": 73,
+              "outside_at_open": 9,
+              "no_confirmation": 41,
+              "late_confirmation": 2
+            },
+            "entered": 2,
+            "censored": 0,
+            "closed": 2,
+            "exits": {
+              "limit": 1,
+              "stop": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-0.3207055731471416252171172891",
+            "mean_per_closed": "-0.1603527865735708126085586446",
+            "max_drawdown_units": "1.000000000000000000000000000",
+            "mean_per_complete_day": "-0.0458150818781630893167310413",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "0.6792944268528583747828827109",
+              "2026-12-11": "0",
+              "2026-12-14": "0",
+              "2026-12-15": "-1.000000000000000000000000000",
+              "2026-12-16": "0",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M5": {
+          "available": {
+            "ready": 980,
+            "directions": 1053,
+            "median_atr14": "7.18665115854436890218175095",
+            "episodes": 731,
+            "overlapping_closes": 155,
+            "not_entered": 663,
+            "non_entries": {
+              "no_confirmation": 438,
+              "level_touched_before_entry": 46,
+              "outside_at_open": 129,
+              "missing_before_entry": 14,
+              "late_confirmation": 36
+            },
+            "entered": 68,
+            "censored": 2,
+            "closed": 66,
+            "exits": {
+              "duration": 39,
+              "stop": 22,
+              "limit": 5
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-17.86009487887425908543078656",
+            "mean_per_closed": "-0.2706074981647615012944058570",
+            "max_drawdown_units": "18.85237104847612581132939672",
+            "mean_per_complete_day": "-2.589211084385149402148314736",
+            "daily_closed_pnl": {
+              "2026-12-09": "-0.7654799924207986070209016173",
+              "2026-12-11": "-7.048866772690698406967731227",
+              "2026-12-14": "-1.024614171432468684709753216",
+              "2026-12-15": "-1.534209770594719929079118573",
+              "2026-12-17": "-2.572884714787061382964069049"
+            }
+          },
+          "matched": {
+            "ready": 148,
+            "directions": 155,
+            "median_atr14": "7.312212359615710581667723465",
+            "episodes": 124,
+            "overlapping_closes": 6,
+            "not_entered": 115,
+            "non_entries": {
+              "no_confirmation": 76,
+              "missing_before_entry": 2,
+              "outside_at_open": 20,
+              "level_touched_before_entry": 11,
+              "late_confirmation": 6
+            },
+            "entered": 9,
+            "censored": 0,
+            "closed": 9,
+            "exits": {
+              "duration": 6,
+              "stop": 3
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-5.090800655237681939726830587",
+            "mean_per_closed": "-0.5656445172486313266363145097",
+            "max_drawdown_units": "5.090800655237681939726830587",
+            "mean_per_complete_day": "-0.7272572364625259913895472267",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "-0.6941886458049941798172283926",
+              "2026-12-11": "-1.536489724251552175109090836",
+              "2026-12-14": "-1.000000000000000000000000000",
+              "2026-12-15": "-0.6221384854015578741696633357",
+              "2026-12-16": "-1.237983799779577710630848022",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M15": {
+          "available": {
+            "ready": 148,
+            "directions": 174,
+            "median_atr14": "13.95734991538691215766121719",
+            "episodes": 115,
+            "overlapping_closes": 23,
+            "not_entered": 88,
+            "non_entries": {
+              "no_confirmation": 61,
+              "missing_before_entry": 2,
+              "late_confirmation": 4,
+              "outside_at_open": 20,
+              "level_touched_before_entry": 1
+            },
+            "entered": 27,
+            "censored": 2,
+            "closed": 25,
+            "exits": {
+              "duration": 22,
+              "stop": 3
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-6.761231466984889089425068162",
+            "mean_per_closed": "-0.2704492586793955635770027265",
+            "max_drawdown_units": "6.761231466984889089425068162",
+            "mean_per_complete_day": "-0.821836960033332549051717428",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.788963948785527716612949909",
+              "2026-12-15": "-0.7068656864572724616254316898",
+              "2026-12-16": "-1.613355164923862567020205541",
+              "2026-12-17": "0"
+            }
+          },
+          "matched": {
+            "ready": 148,
+            "directions": 174,
+            "median_atr14": "13.95734991538691215766121719",
+            "episodes": 115,
+            "overlapping_closes": 23,
+            "not_entered": 88,
+            "non_entries": {
+              "no_confirmation": 61,
+              "missing_before_entry": 2,
+              "late_confirmation": 4,
+              "outside_at_open": 20,
+              "level_touched_before_entry": 1
+            },
+            "entered": 27,
+            "censored": 2,
+            "closed": 25,
+            "exits": {
+              "duration": 22,
+              "stop": 3
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-6.761231466984889089425068162",
+            "mean_per_closed": "-0.2704492586793955635770027265",
+            "max_drawdown_units": "6.761231466984889089425068162",
+            "mean_per_complete_day": "-0.821836960033332549051717428",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "-1.788963948785527716612949909",
+              "2026-12-15": "-0.7068656864572724616254316898",
+              "2026-12-16": "-1.613355164923862567020205541",
+              "2026-12-17": "0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "epic": "IX.D.DAX.IFMM.IP",
+      "coverage": {
+        "matched": 9566,
+        "invalid": 2,
+        "late": 4,
+        "ask": 9566,
+        "bid": 9566,
+        "usable": 9560,
+        "runs": 60
+      },
+      "resolutions": {
+        "M1": {
+          "available": {
+            "ready": 8722,
+            "directions": 9216,
+            "median_atr14": "8.39172950056037721486931638",
+            "episodes": 1675,
+            "overlapping_closes": 5952,
+            "not_entered": 1658,
+            "non_entries": {
+              "level_touched_before_entry": 895,
+              "missing_before_entry": 19,
+              "no_confirmation": 572,
+              "outside_at_open": 148,
+              "non_positive_net_or_risk": 2,
+              "late_confirmation": 21,
+              "next_day": 1
+            },
+            "entered": 17,
+            "censored": 1,
+            "closed": 16,
+            "exits": {
+              "stop": 9,
+              "limit": 6,
+              "duration": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 8,
+            "days_with_censoring": 1,
+            "realized_net_units": "-2.943335372203087007035882111",
+            "mean_per_closed": "-0.1839584607626929379397426319",
+            "max_drawdown_units": "5.000000000000000000000000000",
+            "mean_per_complete_day": "-0.615041113786564821200092805",
+            "daily_closed_pnl": {
+              "2026-12-08": "0",
+              "2026-12-09": "-0.9999999999999999999999999999",
+              "2026-12-10": "0",
+              "2026-12-14": "-0.6529629819042386917020346964",
+              "2026-12-15": "-4.000000000000000000000000000",
+              "2026-12-16": "1.224492430701983526898114672",
+              "2026-12-17": "0.1231827546963014164032703891"
+            }
+          },
+          "matched": {
+            "ready": 227,
+            "directions": 241,
+            "median_atr14": "9.922667862956882313552097707",
+            "episodes": 201,
+            "overlapping_closes": 0,
+            "not_entered": 199,
+            "non_entries": {
+              "outside_at_open": 11,
+              "missing_before_entry": 1,
+              "no_confirmation": 56,
+              "level_touched_before_entry": 128,
+              "late_confirmation": 3
+            },
+            "entered": 2,
+            "censored": 0,
+            "closed": 2,
+            "exits": {
+              "stop": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-2.000000000000000000000000000",
+            "mean_per_closed": "-1.000000000000000000000000000",
+            "max_drawdown_units": "2.000000000000000000000000000",
+            "mean_per_complete_day": "-0.2857142857142857142857142857",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "-1.000000000000000000000000000",
+              "2026-12-11": "0",
+              "2026-12-14": "-1.000000000000000000000000000",
+              "2026-12-15": "0",
+              "2026-12-16": "0",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M5": {
+          "available": {
+            "ready": 1307,
+            "directions": 1427,
+            "median_atr14": "22.36064550085027477796199401",
+            "episodes": 981,
+            "overlapping_closes": 187,
+            "not_entered": 897,
+            "non_entries": {
+              "no_confirmation": 594,
+              "level_touched_before_entry": 93,
+              "missing_before_entry": 16,
+              "outside_at_open": 158,
+              "late_confirmation": 36
+            },
+            "entered": 84,
+            "censored": 4,
+            "closed": 80,
+            "exits": {
+              "duration": 54,
+              "stop": 22,
+              "limit": 2,
+              "stop_open": 2
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 3,
+            "realized_net_units": "-17.04760490982279846401473601",
+            "mean_per_closed": "-0.2130950613727849808001842001",
+            "max_drawdown_units": "19.07690056262216460642444973",
+            "mean_per_complete_day": "-3.714461591701516728763830572",
+            "daily_closed_pnl": {
+              "2026-12-10": "-6.186047643062442438323283836",
+              "2026-12-11": "0.4576640260876052166496942393",
+              "2026-12-14": "-5.129462749831229693381732696",
+              "2026-12-17": "-4.000000000000000000000000000"
+            }
+          },
+          "matched": {
+            "ready": 227,
+            "directions": 247,
+            "median_atr14": "25.0390112057777385535934714",
+            "episodes": 196,
+            "overlapping_closes": 10,
+            "not_entered": 178,
+            "non_entries": {
+              "no_confirmation": 123,
+              "missing_before_entry": 2,
+              "late_confirmation": 10,
+              "level_touched_before_entry": 25,
+              "outside_at_open": 18
+            },
+            "entered": 18,
+            "censored": 2,
+            "closed": 16,
+            "exits": {
+              "stop": 8,
+              "duration": 8
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 2,
+            "realized_net_units": "-7.171087036083058295036305020",
+            "mean_per_closed": "-0.4481929397551911434397690638",
+            "max_drawdown_units": "7.449757197029649172779887053",
+            "mean_per_complete_day": "-0.5971490960798209396841111738",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-11": "0.1264564857023499403907749702",
+              "2026-12-14": "-2.065558353149174098412953625",
+              "2026-12-15": "-1.046643612952280540398377214",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M15": {
+          "available": {
+            "ready": 227,
+            "directions": 247,
+            "median_atr14": "42.94624938734742256985278454",
+            "episodes": 181,
+            "overlapping_closes": 26,
+            "not_entered": 151,
+            "non_entries": {
+              "outside_at_open": 31,
+              "missing_before_entry": 2,
+              "no_confirmation": 102,
+              "late_confirmation": 11,
+              "level_touched_before_entry": 5
+            },
+            "entered": 30,
+            "censored": 1,
+            "closed": 29,
+            "exits": {
+              "duration": 25,
+              "stop": 3,
+              "limit": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-2.981805935327542803853430692",
+            "mean_per_closed": "-0.1028208943216394070294286446",
+            "max_drawdown_units": "5.349979929059612709402347938",
+            "mean_per_complete_day": "-0.08528537778239112447723247433",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "-0.1025896946657124381167323340",
+              "2026-12-11": "-1.944736187327723601015796133",
+              "2026-12-15": "0.9407044726954157875298354893",
+              "2026-12-16": "0.5949091426036735047392981320",
+              "2026-12-17": "0"
+            }
+          },
+          "matched": {
+            "ready": 227,
+            "directions": 247,
+            "median_atr14": "42.94624938734742256985278454",
+            "episodes": 181,
+            "overlapping_closes": 26,
+            "not_entered": 151,
+            "non_entries": {
+              "outside_at_open": 31,
+              "missing_before_entry": 2,
+              "no_confirmation": 102,
+              "late_confirmation": 11,
+              "level_touched_before_entry": 5
+            },
+            "entered": 30,
+            "censored": 1,
+            "closed": 29,
+            "exits": {
+              "duration": 25,
+              "stop": 3,
+              "limit": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-2.981805935327542803853430692",
+            "mean_per_closed": "-0.1028208943216394070294286446",
+            "max_drawdown_units": "5.349979929059612709402347938",
+            "mean_per_complete_day": "-0.08528537778239112447723247433",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "-0.1025896946657124381167323340",
+              "2026-12-11": "-1.944736187327723601015796133",
+              "2026-12-15": "0.9407044726954157875298354893",
+              "2026-12-16": "0.5949091426036735047392981320",
+              "2026-12-17": "0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "epic": "IX.D.NASDAQ.IFD.IP",
+      "coverage": {
+        "matched": 9731,
+        "invalid": 1,
+        "late": 4,
+        "ask": 9731,
+        "bid": 9731,
+        "usable": 9726,
+        "runs": 26
+      },
+      "resolutions": {
+        "M1": {
+          "available": {
+            "ready": 9258,
+            "directions": 10074,
+            "median_atr14": "15.04120187730530709545496944",
+            "episodes": 1776,
+            "overlapping_closes": 6395,
+            "not_entered": 1753,
+            "non_entries": {
+              "level_touched_before_entry": 913,
+              "missing_before_entry": 9,
+              "no_confirmation": 604,
+              "outside_at_open": 208,
+              "late_confirmation": 16,
+              "conflict": 1,
+              "next_day": 2
+            },
+            "entered": 23,
+            "censored": 0,
+            "closed": 23,
+            "exits": {
+              "duration": 3,
+              "limit": 8,
+              "stop": 12
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 8,
+            "days_with_censoring": 0,
+            "realized_net_units": "2.051369975131458480579179271",
+            "mean_per_closed": "0.08918999891875906437300779439",
+            "max_drawdown_units": "4.449581674633696520609123717",
+            "mean_per_complete_day": "0.2564212468914323100723974089",
+            "daily_closed_pnl": {
+              "2026-12-08": "0",
+              "2026-12-09": "1.745721898909878214040592671",
+              "2026-12-10": "1.655265807698841064526888256",
+              "2026-12-11": "-0.449581674633696520609123717",
+              "2026-12-14": "-4.000000000000000000000000000",
+              "2026-12-15": "2.783479094197187051645483985",
+              "2026-12-16": "0.041562967385859478743603487",
+              "2026-12-17": "0.274921881573389192231734589"
+            }
+          },
+          "matched": {
+            "ready": 384,
+            "directions": 424,
+            "median_atr14": "14.38692735699815442485785956",
+            "episodes": 342,
+            "overlapping_closes": 1,
+            "not_entered": 337,
+            "non_entries": {
+              "level_touched_before_entry": 212,
+              "no_confirmation": 96,
+              "outside_at_open": 26,
+              "late_confirmation": 3
+            },
+            "entered": 5,
+            "censored": 0,
+            "closed": 5,
+            "exits": {
+              "stop": 4,
+              "limit": 1
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-1.958437032614140521256396513",
+            "mean_per_closed": "-0.3916874065228281042512793026",
+            "max_drawdown_units": "4.000000000000000000000000000",
+            "mean_per_complete_day": "-0.279776718944877217322342359",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "-1.000000000000000000000000000",
+              "2026-12-11": "0",
+              "2026-12-14": "-1.000000000000000000000000000",
+              "2026-12-15": "-1.000000000000000000000000000",
+              "2026-12-16": "1.041562967385859478743603487",
+              "2026-12-17": "0"
+            }
+          }
+        },
+        "M5": {
+          "available": {
+            "ready": 1558,
+            "directions": 1686,
+            "median_atr14": "36.01326830184407072437887776",
+            "episodes": 1104,
+            "overlapping_closes": 273,
+            "not_entered": 991,
+            "non_entries": {
+              "no_confirmation": 639,
+              "level_touched_before_entry": 93,
+              "outside_at_open": 200,
+              "missing_before_entry": 7,
+              "late_confirmation": 52
+            },
+            "entered": 113,
+            "censored": 2,
+            "closed": 111,
+            "exits": {
+              "duration": 76,
+              "stop": 31,
+              "limit": 4
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-12.36609309613965342454713663",
+            "mean_per_closed": "-0.1114062441093662470679922219",
+            "max_drawdown_units": "14.86385751302370458197323125",
+            "mean_per_complete_day": "-1.972443579591240101266549648",
+            "daily_closed_pnl": {
+              "2026-12-09": "-3.049957196928424020617271770",
+              "2026-12-10": "0.4006626425936281201962896210",
+              "2026-12-11": "-0.140918144669668404322760666",
+              "2026-12-14": "-3.647827029598358767445142336",
+              "2026-12-15": "-3.457679482385634459611713477",
+              "2026-12-16": "-1.938942266558983075798699261"
+            }
+          },
+          "matched": {
+            "ready": 384,
+            "directions": 420,
+            "median_atr14": "33.79837474157939815328452126",
+            "episodes": 319,
+            "overlapping_closes": 22,
+            "not_entered": 289,
+            "non_entries": {
+              "outside_at_open": 52,
+              "missing_before_entry": 1,
+              "level_touched_before_entry": 37,
+              "no_confirmation": 191,
+              "late_confirmation": 8
+            },
+            "entered": 30,
+            "censored": 0,
+            "closed": 30,
+            "exits": {
+              "duration": 20,
+              "limit": 1,
+              "stop": 9
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 0,
+            "realized_net_units": "-4.737450910394932405105700943",
+            "mean_per_closed": "-0.1579150303464977468368566981",
+            "max_drawdown_units": "7.152731320036464278945481320",
+            "mean_per_complete_day": "-0.6767787014849903435865287061",
+            "daily_closed_pnl": {
+              "2026-12-09": "0",
+              "2026-12-10": "1.628523847878536803964316424",
+              "2026-12-11": "-0.984321602326144932427891619",
+              "2026-12-14": "0.1382568060564465952690107051",
+              "2026-12-15": "-1.537547103415213400052137804",
+              "2026-12-16": "-3.451739318574173170274692711",
+              "2026-12-17": "-0.5306235400143843015843059377"
+            }
+          }
+        },
+        "M15": {
+          "available": {
+            "ready": 384,
+            "directions": 422,
+            "median_atr14": "67.87189484525045485408934375",
+            "episodes": 299,
+            "overlapping_closes": 51,
+            "not_entered": 237,
+            "non_entries": {
+              "missing_before_entry": 1,
+              "outside_at_open": 55,
+              "late_confirmation": 18,
+              "level_touched_before_entry": 10,
+              "no_confirmation": 153
+            },
+            "entered": 62,
+            "censored": 1,
+            "closed": 61,
+            "exits": {
+              "duration": 54,
+              "stop": 7
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-9.471926496797921180631899726",
+            "mean_per_closed": "-0.1552774835540642816497032742",
+            "max_drawdown_units": "9.471926496797921180631899726",
+            "mean_per_complete_day": "-1.578654416132986863438649954",
+            "daily_closed_pnl": {
+              "2026-12-10": "-0.8187021273767043546103179342",
+              "2026-12-11": "-1.266967318918856868900938291",
+              "2026-12-14": "-0.4392733672554884604589104681",
+              "2026-12-15": "-3.701810232376445982041779882",
+              "2026-12-16": "-2.759364096179180837827345834",
+              "2026-12-17": "-0.4858093546912446767926073170"
+            }
+          },
+          "matched": {
+            "ready": 384,
+            "directions": 422,
+            "median_atr14": "67.87189484525045485408934375",
+            "episodes": 299,
+            "overlapping_closes": 51,
+            "not_entered": 237,
+            "non_entries": {
+              "missing_before_entry": 1,
+              "outside_at_open": 55,
+              "late_confirmation": 18,
+              "level_touched_before_entry": 10,
+              "no_confirmation": 153
+            },
+            "entered": 62,
+            "censored": 1,
+            "closed": 61,
+            "exits": {
+              "duration": 54,
+              "stop": 7
+            },
+            "ambiguous": 0,
+            "days_with_ready_bar": 7,
+            "days_with_censoring": 1,
+            "realized_net_units": "-9.471926496797921180631899726",
+            "mean_per_closed": "-0.1552774835540642816497032742",
+            "max_drawdown_units": "9.471926496797921180631899726",
+            "mean_per_complete_day": "-1.578654416132986863438649954",
+            "daily_closed_pnl": {
+              "2026-12-10": "-0.8187021273767043546103179342",
+              "2026-12-11": "-1.266967318918856868900938291",
+              "2026-12-14": "-0.4392733672554884604589104681",
+              "2026-12-15": "-3.701810232376445982041779882",
+              "2026-12-16": "-2.759364096179180837827345834",
+              "2026-12-17": "-0.4858093546912446767926073170"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

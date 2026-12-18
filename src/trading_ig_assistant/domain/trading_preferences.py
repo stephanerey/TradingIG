@@ -21,6 +21,14 @@ MARKET_PLANS_CYCLE_TIMEOUT_SECONDS = 180
 MARKET_PLANS_WEB_REQUEST_COST = 2
 
 
+def valid_plan_hours(hours: object) -> bool:
+    return (
+        isinstance(hours, tuple)
+        and all(type(hour) is int and 0 <= hour < 24 for hour in hours)
+        and tuple(sorted(set(hours))) == hours
+    )
+
+
 def valid_plan_timeouts(web: object, synthesis: object) -> bool:
     return (
         type(web) is int and web > 0 and type(synthesis) is int and synthesis > 0
@@ -158,10 +166,13 @@ class TradingPreferences:
     market_plans_web_timeout_seconds: int = 110
     market_plans_synthesis_timeout_seconds: int = 60
     plan_estimates: tuple[tuple[CanonicalUnderlyingId, PlanCostEstimate], ...] = ()
+    market_plans_priority_hours_utc: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.ai_daily_limit) is not int or not 0 <= self.ai_daily_limit <= _SPIN_BOX_LIMIT:
             raise ValueError("OpenAI daily limit must be a nonnegative integer")
+        if not valid_plan_hours(self.market_plans_priority_hours_utc):
+            raise ValueError("use distinct increasing whole hours in UTC")
         if not isinstance(self.market_plans_model, str) or not _MODEL.fullmatch(
             self.market_plans_model
         ):
@@ -189,6 +200,16 @@ class TradingPreferences:
         if len({key for key, _value in self.accounts}) != len(self.accounts):
             raise ValueError("duplicate account in trading preferences")
 
+    @property
+    def plan_priority(self) -> tuple[int, ...] | None:
+        """None disables priority. No fixed slots still protects one daily comparison."""
+        if (
+            self.market_plans_enabled and self.market_plans_automatic
+            and self.ai_daily_limit >= MARKET_PLANS_WEB_REQUEST_COST
+        ):
+            return self.market_plans_priority_hours_utc
+        return None
+
     def account(self, environment: str, account_id: str | None) -> AccountTradingPreferences:
         key = _account_key(environment, account_id)
         return dict(self.accounts).get(key, AccountTradingPreferences())
@@ -212,6 +233,7 @@ class TradingPreferences:
             "ai_daily_limit": self.ai_daily_limit,
             "market_plans_enabled": self.market_plans_enabled,
             "market_plans_automatic": self.market_plans_automatic,
+            "market_plans_priority_hours_utc": list(self.market_plans_priority_hours_utc),
             "market_plans_model": self.market_plans_model,
             "market_plans_web_timeout_seconds": self.market_plans_web_timeout_seconds,
             "market_plans_synthesis_timeout_seconds": self.market_plans_synthesis_timeout_seconds,
@@ -231,6 +253,11 @@ class TradingPreferences:
         accounts = data.get("accounts")
         daily_limit = data.get("ai_daily_limit")
         model = data.get("market_plans_model")
+        raw_hours = data.get("market_plans_priority_hours_utc", [])
+        hours = tuple(raw_hours) if isinstance(raw_hours, list) else None
+        if not valid_plan_hours(hours):
+            logging.getLogger(__name__).warning("Invalid hours, using an unscheduled cycle")
+            hours = ()
         web = data.get("market_plans_web_timeout_seconds", cls.market_plans_web_timeout_seconds)
         synthesis = data.get(
             "market_plans_synthesis_timeout_seconds", cls.market_plans_synthesis_timeout_seconds,
@@ -255,6 +282,7 @@ class TradingPreferences:
             x_enabled=data.get("x_enabled") is True,
             market_plans_enabled=data.get("market_plans_enabled") is not False,
             market_plans_automatic=data.get("market_plans_automatic") is True,
+            market_plans_priority_hours_utc=hours,
             market_plans_web_timeout_seconds=web,
             market_plans_synthesis_timeout_seconds=synthesis,
             plan_estimates=_plan_estimates(data.get("plan_estimates")),

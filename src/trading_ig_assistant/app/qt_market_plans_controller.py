@@ -22,6 +22,12 @@ from trading_ig_assistant.adapters.openai_market_plans import (
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
+from trading_ig_assistant.app.projections.market_plan_history import (
+    RELATED_FIELDS,
+    REPORT_LIFETIME,
+    MarketResearchReport,
+    historic_reports,
+)
 from trading_ig_assistant.app.projections.market_plan_inputs import (
     dossier_market,
     exact_stream_quote,
@@ -32,7 +38,11 @@ from trading_ig_assistant.app.projections.market_plan_inputs import (
     watch_health,
     watch_inputs,
 )
-from trading_ig_assistant.app.projections.market_plan_recommendation import research_hypotheses
+from trading_ig_assistant.app.projections.market_plan_recommendation import (
+    ResearchBinding,
+    contract_key,
+    research_hypotheses,
+)
 from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
 from trading_ig_assistant.domain.journal import JournalEvent
@@ -43,6 +53,7 @@ from trading_ig_assistant.domain.market_data import (
     Quote,
     opaque_ig_account_ref,
 )
+from trading_ig_assistant.domain.market_navigation import resolve_ig_display_reference
 from trading_ig_assistant.domain.market_plans import (
     MarketPlan,
     MarketPlanDecision,
@@ -57,22 +68,30 @@ from trading_ig_assistant.persistence.repositories import (
     MarketCandleRepository,
     MarketCandleScope,
 )
+from trading_ig_assistant.services.manual_demo_execution import DemoQuote
 from trading_ig_assistant.services.market_news_automation import (
     AutomaticMarketNewsBudget,
     AutoNewsReservation,
 )
+from trading_ig_assistant.services.market_news_relevance import independent_reference
 from trading_ig_assistant.services.market_plan_journal import (
     MarketPlanJournal,
     analysis_event,
     cycle_event,
     outcome_event,
     plan_event,
+    simulation_event,
 )
 from trading_ig_assistant.services.market_plan_service import (
     build_market_plans,
     build_market_snapshot,
     discard_opposed_plans,
     update_market_plan,
+)
+from trading_ig_assistant.services.market_plan_simulation import (
+    PlanSimulation,
+    simulate_plan,
+    simulation_portfolio,
 )
 from trading_ig_assistant.services.market_plan_sources import select_market_sources
 from trading_ig_assistant.services.openai_activity import (
@@ -82,7 +101,7 @@ from trading_ig_assistant.services.openai_activity import (
 )
 from trading_ig_assistant.services.openai_web_research import WebResearchResult
 
-_REFRESH = timedelta(minutes=15)
+_REFRESH = REPORT_LIFETIME
 _RETRY = timedelta(minutes=5)
 _MAX_ANALYSIS_LATENCY = timedelta(seconds=MARKET_PLANS_CYCLE_TIMEOUT_SECONDS)
 _M1_LOAD = 1_500
@@ -114,17 +133,26 @@ class _ArchiveWorker(QtCore.QThread):
         self.budget = parent._budget
         self.limit = parent._preferences.ai_daily_limit
         self.budget_now = parent._now()
+        self.cost = 1 if parent._cached else MARKET_PLANS_WEB_REQUEST_COST
+        self.reports = None, None
+        self.variants = {
+            epic: ref.market for epic in parent.followed
+            if (ref := resolve_ig_display_reference(epic, parent.config.product_market_bindings))
+            and ref.reference_epic != epic and epic not in parent.contract_snapshots
+        }
+        self.previous_variants: dict[str, tuple[MarketPlan, ...]] = {}
         self.allowance = None
         self.minutes: dict[CanonicalUnderlyingId, tuple[Candle, ...]] = {}
         self.outcomes: dict[CanonicalUnderlyingId, tuple[tuple[datetime, str], ...]] = {}
         self.previous: tuple[MarketPlan, ...] = ()
+        self.receipts: dict[CanonicalUnderlyingId, tuple[JournalEvent, ...]] = {}
         self.write_failed = self.read_failed = False
 
     def run(self) -> None:
         try:
             self.allowance = self.budget.status(
                 max_requests_per_day=self.limit, now_utc=self.budget_now,
-                request_count=MARKET_PLANS_WEB_REQUEST_COST,
+                request_count=self.cost,
             )
         except Exception:
             self.allowance = None
@@ -140,6 +168,14 @@ class _ArchiveWorker(QtCore.QThread):
         if self.session is None or not self.read_minutes:
             return
         _, environment, account = self.session
+        if self.recover:
+            try:
+                self.reports = historic_reports(
+                    self.journal.recent_analyses(_journal_scope(self.session)), self.budget_now,
+                )
+            except Exception:
+                # A missing commentary must not interrupt technical data collection.
+                self.reports = None, None
         try:
             if self.recover:
                 self.previous = self.journal.recover(
@@ -147,10 +183,18 @@ class _ArchiveWorker(QtCore.QThread):
                     tuple(market for market, _epic in self.references),
                     origins=("technical",),
                 )
+            for epic, market in self.variants.items():
+                self.previous_variants[epic] = self.journal.recover(
+                    _journal_scope(self.session) + ":variant:" + epic, (market,),
+                    origins=("technical",),
+                )
             for market, epic in self.references:
                 self.minutes[market] = self.candle_repo.load_latest(
                     MarketCandleScope(environment, account, epic, ChartPriceBasis.BID),
                     limit=_M1_LOAD,
+                )
+                self.receipts[market] = self.journal.recent_simulations(
+                    _journal_scope(self.session), market,
                 )
                 self.outcomes[market] = self.journal.recent_outcomes(
                     _journal_scope(self.session), market,
@@ -211,15 +255,24 @@ class _ResearchWorker(QtCore.QThread):
         self.analysis: MarketPlansAnalysis | None = None
         self.received: datetime | None = None
         self.status = "Analyse suspendue"
+        self.late = False
+        self.failure_code = ""
 
     def _allowed(self) -> bool:
+        now = self.now()
         return (
             not self.cancelled.is_set() and self.clock() < self.deadline
-            and timedelta() <= self.now() - self.started_at < _MAX_ANALYSIS_LATENCY
+            and (not self.cached or timedelta() <= now - self.cached[0] < _REFRESH)
+            and (self.origin is AnalysisOrigin.MANUAL or now.date() == self.started_at.date())
+            and timedelta() <= now - self.started_at < _MAX_ANALYSIS_LATENCY
         )
 
     def _capture(self, result: WebResearchResult) -> None:
-        self.research = self.now(), result
+        self.research = self.started_at, result
+
+    def _capture_late(self, report: MarketPlansAnalysis) -> None:
+        self.analysis, self.received = report, self.now()
+        self.late = True
 
     def _dispatched(self, phase: str) -> None:
         self.sent += 1
@@ -259,7 +312,7 @@ class _ResearchWorker(QtCore.QThread):
                 )).encode()).hexdigest()
                 self.lease = self.budget.claim_analysis(
                     fingerprint, max_requests_per_day=self.limit, now_utc=self.now(),
-                    request_count=MARKET_PLANS_WEB_REQUEST_COST,
+                    request_count=1 if self.cached else MARKET_PLANS_WEB_REQUEST_COST,
                 )
                 if self.lease.status is not AutoNewsReservation.RESERVED:
                     self.status = "Automatique différé · " + _budget_reason(self.lease.reason)
@@ -273,12 +326,13 @@ class _ResearchWorker(QtCore.QThread):
                 web_timeout_seconds=self.web_timeout,
                 structured_timeout_seconds=self.synthesis_timeout,
                 research=self.cached[1] if self.cached else None,
-                on_research=self._capture, on_dispatch=self._dispatched,
+                on_research=self._capture, on_dispatch=self._dispatched, on_late=self._capture_late,
                 refresh_dossier=self._refresh,
             )
             self.received = self.now()
         except Exception as exc:
-            self.status = f"{self.phase} · {failure_detail(exc)}"
+            self.failure_code = failure_detail(exc)
+            self.status = f"{self.phase} · {self.failure_code}"
         finally:
             if self.lease is not None:
                 try:
@@ -291,6 +345,14 @@ class _ResearchWorker(QtCore.QThread):
                     self.status = "Journal du budget automatique indisponible"
 
 
+def _fact_limits(related: dict) -> tuple[str, ...]:
+    return tuple(code for code in RELATED_FIELDS if related.get(code) is None)
+
+
+def _scope_key(snapshots: tuple[MarketSnapshot, ...]) -> tuple:
+    return tuple(sorted((s.market.value, s.reference_epic, s.price_basis.value) for s in snapshots))
+
+
 def _budget_reason(reason: str) -> str:
     return {
         "disabled": "plafond nul",
@@ -298,6 +360,7 @@ def _budget_reason(reason: str) -> str:
         "daily_limit": "plafond quotidien atteint",
         "cooldown": "intervalle de cinq minutes",
         "duplicate": "recherche déjà réservée",
+        "scheduled": "prochain créneau réservé aux Plans",
         "ready": "cycle programmé",
     }.get(reason, reason)
 
@@ -324,15 +387,25 @@ class MarketPlansController(QtCore.QObject):
         analyzer: Callable[..., MarketPlansAnalysis] = analyze_market_plans,
         clock: Callable[[], float] = monotonic,
         activity_journal: OpenAIActivityJournal | None = None,
+        eur_usd_reader: Callable[[int, str], DemoQuote | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.config, self._candle_repo = config, candle_repo
-        self._journal, self._budget = MarketPlanJournal(journal), AutomaticMarketNewsBudget(journal)
+        self._journal, self._budget_repository = MarketPlanJournal(journal), journal
+        self._budget = AutomaticMarketNewsBudget(
+            journal, priority_hours_utc=config.trading_preferences.plan_priority,
+        )
         self._key_reader, self._now, self._analyzer = key_reader, now, analyzer
         self._clock = clock
         self._cached: tuple[datetime, WebResearchResult] | None = None
+        self._cache_scope: tuple = ()
+        self._automatic_pause: datetime | None = None
+        self._automatic_failure = ""
+        self.last_report: MarketResearchReport | None = None
+        self.late_report: MarketResearchReport | None = None
         self._allowance = None
         self._activity_journal = activity_journal
+        self._eur_usd_reader = eur_usd_reader
         self._activity_loaded = activity_journal is None
         self.openai_activity: tuple[OpenAIRequestActivity, ...] = ()
         self.openai_activity_received.connect(
@@ -350,6 +423,11 @@ class MarketPlansController(QtCore.QObject):
         self.references = reference_order(config, ())
         self.catalogue: tuple[ProductRowVM, ...] = ()
         self.quotes: dict[str, MarketQuote] = {}
+        self.simulations: dict[str, PlanSimulation] = {}
+        self.receipts: dict[CanonicalUnderlyingId, tuple[JournalEvent, ...]] = {}
+        self.contract_snapshots: dict[str, MarketSnapshot] = {}
+        self.contract_plans: dict[str, tuple[MarketPlan, ...]] = {}
+        self.scanner_rows: dict = {}
         self._watch: MarketWatchSnapshot | None = None
         self._materials: frozenset[str] = frozenset()
         self._revision = 0
@@ -372,6 +450,7 @@ class MarketPlansController(QtCore.QObject):
         self.snapshots: dict[CanonicalUnderlyingId, MarketSnapshot] = {}
         self.plans: dict[CanonicalUnderlyingId, tuple[MarketPlan, ...]] = {}
         self.assisted: dict[CanonicalUnderlyingId, tuple[MarketPlan, ...]] = {}
+        self._bindings: dict[str, ResearchBinding] = {}
         self.outcomes: dict[CanonicalUnderlyingId, tuple[tuple[datetime, str], ...]] = {}
         self.analysis: MarketPlansAnalysis | None = None
         self.last_success: datetime | None = None
@@ -381,6 +460,18 @@ class MarketPlansController(QtCore.QObject):
         self._timer = QtCore.QTimer(self, interval=1000)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+    @property
+    def as_of_utc(self) -> datetime:
+        return self._now()
+
+    @property
+    def fact_limits(self) -> tuple[str, ...]:
+        # No approved feed carries a numeric rate or a dollar index. EUR/USD is
+        # only available from the simultaneous IG quote, never a proxy for DXY.
+        if self.last_report is not None:
+            return self.last_report.fact_limits
+        return _fact_limits(self._related(self._now()))
 
     @property
     def enabled(self) -> bool:
@@ -398,10 +489,19 @@ class MarketPlansController(QtCore.QObject):
 
     @property
     def next_automatic(self) -> datetime | None:
-        if (not self._preferences.market_plans_automatic
-                or self._preferences.ai_daily_limit < MARKET_PLANS_WEB_REQUEST_COST):
+        if (
+            not self.enabled or self._session is None
+            or not self._preferences.market_plans_automatic
+            or self._preferences.ai_daily_limit < MARKET_PLANS_WEB_REQUEST_COST
+        ):
             return None
         due = self._next_automatic
+        if self.analysis and self.last_report:
+            # A manual comparison can cover a pending automatic review. Never bill
+            # twice for the same current report, or move the saved schedule.
+            due = max(due or self._now(), self.last_report.expires_at_utc)
+        if self._automatic_pause:
+            due = max(due or self._now(), self._automatic_pause)
         if self._allowance and self._allowance.next_utc:
             due = max(due or self._now(), self._allowance.next_utc)
         return due
@@ -420,8 +520,17 @@ class MarketPlansController(QtCore.QObject):
                 if limit < MARKET_PLANS_WEB_REQUEST_COST else _budget_reason(budget.reason)
                 if budget and budget.reason != "ready" else self._research_reason
             )
+        if auto and self._automatic_pause and self._now() < self._automatic_pause:
+            reason = f"{self._automatic_failure} · reprise au prochain créneau ou fait matériel"
+        elif (
+            auto and self._session and self.next_automatic
+            and self.next_automatic <= self._now() and not self._has_inputs(self._now())
+        ):
+            reason = "Attente de cotations récentes ou d’un événement matériel"
+        due = self.next_automatic
         return " · ".join(filter(None, (
             self.status, mode, f"Quota auto restant {remaining}/{limit}", reason,
+            f"Échéance {due:%d/%m %H:%M UTC}" if due and due > self._now() else "",
             "Clic manuel potentiellement facturé hors quota auto",
         )))
 
@@ -459,17 +568,22 @@ class MarketPlansController(QtCore.QObject):
         self._preferences = preferences
         if (
             previous.market_plans_enabled, previous.ai_daily_limit, previous.public_watch,
+            previous.tavily_enabled, previous.x_enabled,
             previous.market_plans_model, previous.market_plans_automatic,
             previous.market_plans_web_timeout_seconds,
-            previous.market_plans_synthesis_timeout_seconds,
+            previous.market_plans_synthesis_timeout_seconds, previous.plan_priority,
         ) != (
             preferences.market_plans_enabled,
             preferences.ai_daily_limit,
             preferences.public_watch,
+            preferences.tavily_enabled, preferences.x_enabled,
             preferences.market_plans_model, preferences.market_plans_automatic,
             preferences.market_plans_web_timeout_seconds,
-            preferences.market_plans_synthesis_timeout_seconds,
+            preferences.market_plans_synthesis_timeout_seconds, preferences.plan_priority,
         ):
+            self._budget = AutomaticMarketNewsBudget(
+                self._budget_repository, priority_hours_utc=preferences.plan_priority,
+            )
             self._revision += 1
             self._cancel_research()
             self.status = "Réglages mis à jour"
@@ -503,6 +617,12 @@ class MarketPlansController(QtCore.QObject):
         if session == self._session:
             return
         self._session = session
+        self.last_report = self.late_report = None
+        self.simulations.clear()
+        self.receipts.clear()
+        self.scanner_rows.clear()
+        self.contract_snapshots.clear()
+        self.contract_plans.clear()
         self._revision += 1
         self._cancel_research()
         self.quotes.clear()
@@ -532,6 +652,9 @@ class MarketPlansController(QtCore.QObject):
     def set_followed(self, epics: tuple[str, ...]) -> None:
         self._dirty |= self.followed != epics
         self.followed = epics
+        for epic in (self.contract_snapshots.keys() | self.contract_plans.keys()) - set(epics):
+            self.contract_snapshots.pop(epic, None)
+            self.contract_plans.pop(epic, None)
         references = reference_order(self.config, epics)
         if references != self.references:
             self.references = references
@@ -547,6 +670,9 @@ class MarketPlansController(QtCore.QObject):
                 status = statuses.get(previous.reference_epic)
                 if status and status != previous.market_status:
                     self._refresh_market(market, self._now(), status=status)
+            for epic, previous in tuple(self.contract_snapshots.items()):
+                if statuses.get(epic) and statuses[epic] != previous.market_status:
+                    self._refresh_contract(epic, self._now(), status=statuses[epic])
             self._dirty = True
 
     def set_watch(self, value: object) -> None:
@@ -556,6 +682,8 @@ class MarketPlansController(QtCore.QObject):
         materials = material_news_ids(value, self._now())
         if materials - self._materials:
             self._revision += 1
+            self._automatic_pause = None
+            self._retire_report("invalidated")
             self._cached = None
             self.refusals.clear()
             if self._research:
@@ -599,11 +727,56 @@ class MarketPlansController(QtCore.QObject):
             self.quote_refusals.pop(value.epic, None)
         if not self._stream_live:
             return
+        if value.epic in self.contract_snapshots:
+            self._refresh_contract(value.epic, now, status=value.market_state)
         for market, epic in self.references:
             if epic == value.epic and market in self.snapshots:
                 self._refresh_market(market, now, status=value.market_state)
                 if quote and not quote.delayed:
                     self._observe_impulse(market, quote, now)
+
+    def set_scanner(self, scanner) -> None:
+        if self._session and scanner.generation_id == self._session[0]:
+            self.scanner_rows = {
+                row.reference_epic: row for row in (*scanner.rows, *scanner.execution_rows)
+            }
+            self._dirty = True
+
+    def ingest_contract_minutes(self, generation: int, epic: str, minutes: tuple[Candle, ...]):
+        """A variant uses its own closed BID series. Its plans never feed reference alerts."""
+        if (
+            not self.enabled or not self._session or self._session[0] != generation
+            or epic not in self.followed
+        ):
+            return
+        ref = resolve_ig_display_reference(epic, self.config.product_market_bindings)
+        if ref is None or ref.reference_epic == epic:
+            return
+        at = self._now()
+        sentiment, coverage, events = watch_inputs(self._watch, ref.market, at)
+        row = next((r for r in self.catalogue if r.epic == epic), None)
+        self.contract_snapshots[epic] = build_market_snapshot(
+            market=ref.market, reference_epic=epic, as_of_utc=at,
+            m1_candles=minutes[-_M1_LOAD:],
+            quote=self.quotes.get(epic) if self._stream_live else None,
+            sources=tuple(item.item_id for item in events[:8]),
+            sentiment=sentiment, news_coverage_current=coverage,
+            market_status=row.status if row and row.status_provenance else None,
+        )
+        self._refresh_contract(epic, at, rebuild=True)
+
+    def _refresh_contract(
+        self, epic: str, now: datetime, *, status: str | None = None, rebuild: bool = False,
+    ) -> None:
+        snapshot = self._refresh_snapshot(self.contract_snapshots[epic], now, status)
+        previous = self.contract_plans.get(epic, ())
+        plans = build_market_plans(snapshot, previous) if rebuild else discard_opposed_plans(
+            tuple(update_market_plan(plan, snapshot) for plan in previous), snapshot,
+        )
+        self.contract_snapshots[epic] = snapshot
+        self.contract_plans[epic] = plans
+        self._record(plans, previous, snapshot, variant=True)
+        self._dirty = True
 
     def _observe_impulse(
         self, market: CanonicalUnderlyingId, quote: MarketQuote, now: datetime,
@@ -626,26 +799,36 @@ class MarketPlansController(QtCore.QObject):
             self._prioritize_research(now, f"mouvement inhabituel sur {market.value}")
 
     def _prioritize_research(self, now: datetime, reason: str) -> None:
+        # A price observation can retire or activate a plan locally. It cannot
+        # shorten the research interval while the current comparison is valid.
+        if self._research is not None and not self._research.cancelled.is_set():
+            return
+        if self.analysis is not None and self.last_success and now < self.last_success + _REFRESH:
+            return
         can_retry_at = self._last_request + _RETRY if self._last_request is not None else now
         next_attempt = max(now, can_retry_at)
         if self._next_automatic is None or next_attempt <= self._next_automatic:
             self._next_automatic = next_attempt
             self._research_reason = reason
 
+    def _demo_eur_usd(self) -> DemoQuote | None:
+        if (
+            self._eur_usd_reader and self._stream_live and self._currency == "EUR"
+            and self._session and self._session[1] == "demo"
+        ):
+            return self._eur_usd_reader(self._session[0], self._session[2])
+        return None
+
     def terms(self) -> dict:
         return terms_by_market(
             self.config, self.catalogue, self.quotes if self._stream_live else {}, self._currency,
             environment=IGEnvironment(self._session[1]) if self._session else None,
             followed=self.followed, account_type=self._account_type,
+            eur_usd=self._demo_eur_usd(), as_of_utc=self._now(),
         )
 
     def simulation(self, plan: MarketPlan, contracts: tuple):
-        from trading_ig_assistant.services.market_plan_simulation import (
-            simulate_plan,
-            simulation_portfolio,
-        )
-
-        snapshot = self.snapshots[plan.market]
+        snapshot = self.contract_snapshots.get(plan.reference_epic) or self.snapshots[plan.market]
         return simulate_plan(
             plan, snapshot, tuple(c for c in contracts if c.epic in self.followed),
             portfolio=simulation_portfolio(self._equity, self._currency),
@@ -675,22 +858,53 @@ class MarketPlansController(QtCore.QObject):
             return False
         return True
 
+    def _retire_report(self, status: str) -> None:
+        if self.last_report and self.last_report.status == "ready":
+            self.last_report = self.last_report.retired(status)
+
+    def _remove_stale_priority(self, market: CanonicalUnderlyingId, at: datetime) -> None:
+        if not self.analysis or self.analysis.priority_market != market.value:
+            return
+        plans = self.assisted.get(market, ())
+        if any(plan.entry_until_utc > at and plan.decision is not MarketPlanDecision.DISCARDED
+               for plan in plans):
+            return
+        if plans or any(reason in {
+            "PLAN_EXPIRED", "ZONE_MISSING", "ZONE_DIRECTION_CHANGED", "STRUCTURE_REVISED",
+            "CONTRACT_CHANGED", "MOVE_CONSUMED", "STRUCTURE_INVALIDATED",
+            "EVENT_REASSESSMENT_REQUIRED", "OPPOSING_HYPOTHESIS_CONFIRMED",
+        } for reason in self.refusals.get(market, ())):
+            self.analysis = replace(self.analysis, priority_market=None)
+            if self.last_report:
+                self.last_report = replace(self.last_report, analysis=self.analysis)
+
     def _cancel_research(self) -> None:
+        self._retire_report("invalidated")
+        self._automatic_pause = None
         self._cached = None
         self._pending_origin = None
         if self._research is not None:
             self._research.cancelled.set()
         self.analysis = None
         self.assisted.clear()
+        self._bindings.clear()
         self.refusals.clear()
+
+    def _has_inputs(self, now: datetime) -> bool:
+        return bool(self._materials) or (
+            self._stream_live and any(
+                (quote := self.quotes.get(epic)) and quote.is_fresh_at(now)
+                for _market, epic in self.references
+            )
+        )
 
     def _tick(self) -> None:
         now = self._now()
-        if self._watch and material_news_ids(self._watch, now) != self._materials:
-            self.set_watch(self._watch)
+        if self._automatic_pause and now >= self._automatic_pause:
+            self._automatic_pause = None
+        self._sync_material_context(now)
         if self._cached and not timedelta() <= now - self._cached[0] < _REFRESH:
             self._cached = None
-            self.status = "Recherche expirée · Relance disponible"
             self._dirty = True
         if self._archive is None and (
             self._pending or not self._activity_loaded
@@ -713,23 +927,15 @@ class MarketPlansController(QtCore.QObject):
             return
         for market in self.snapshots:
             self._refresh_market(market, now)
+        for epic in self.contract_snapshots:
+            self._refresh_contract(epic, now)
         if self.analysis and self.last_success and now - self.last_success >= _REFRESH:
-            # At 15 minutes the local entry is closed. Retain the dated thesis for
-            # consultation, without carrying forward its alert or a stale priority.
-            deadline = max(
-                (p.expires_at_utc for plans in self.assisted.values() for p in plans),
-                default=self.last_success + _REFRESH,
-            )
-            if self.analysis.priority_market is not None:
-                self.analysis = replace(self.analysis, priority_market=None)
-            if now >= deadline:
-                self.analysis = None
-                self.refusals.clear()
-                self._end_assisted("PLAN_EXPIRED")
-                if self.status.startswith("Analyse OpenAI validée"):
-                    self.status = "Analyse expirée · Relance disponible"
-            elif self.status.startswith("Analyse OpenAI validée"):
-                self.status = "Fenêtre d’entrée expirée · thèse conservée pour consultation"
+            self._retire_report("expired")
+            self.analysis = None
+            self.refusals.clear()
+            self._end_assisted("PLAN_EXPIRED")
+            if self.status.startswith("Analyse OpenAI validée"):
+                self.status = "Analyse expirée · historique consultable"
             self._dirty = True
         if (
             self.snapshots
@@ -740,10 +946,7 @@ class MarketPlansController(QtCore.QObject):
                     self.can_analyze
                     and self._preferences.market_plans_automatic
                     and self.next_automatic is not None and now >= self.next_automatic
-                    and (
-                        self._materials
-                        or any(quote.is_fresh_at(now) for quote in self.quotes.values())
-                    )
+                    and self._has_inputs(now)
                 )
             )
         ):
@@ -752,6 +955,12 @@ class MarketPlansController(QtCore.QObject):
 
     def _publish(self) -> None:
         if self._dirty:
+            current_ids = {
+                p.plan_id for states in (self.assisted, self.plans, self.contract_plans)
+                for plans in states.values() for p in plans
+            }
+            for key in self.simulations.keys() - current_ids:
+                del self.simulations[key]
             active = sorted(
                 (p for states in (self.assisted, self.plans)
                  for plans in states.values() for p in plans
@@ -817,7 +1026,19 @@ class MarketPlansController(QtCore.QObject):
                 self.journal_status = "Séries locales indisponibles · nouvelle lecture programmée"
             else:
                 self._recover = False
+            previous, late = worker.reports
+            self.last_report = self.last_report or previous
+            self.late_report = self.late_report or late
             self.outcomes.update(worker.outcomes)
+            for market, archived in worker.receipts.items():
+                current = self.receipts.get(market, ())
+                unique = {e.event_id: e for e in (*current, *archived)}
+                self.receipts[market] = tuple(sorted(
+                    unique.values(), key=lambda e: e.timestamp_utc, reverse=True,
+                )[:8])
+            for epic, previous_plans in worker.previous_variants.items():
+                if epic in self.followed and previous_plans:
+                    self.contract_plans.setdefault(epic, previous_plans)
             self._accept_minutes(worker.minutes, worker.previous)
         worker.deleteLater()
         self._dirty = True
@@ -866,8 +1087,13 @@ class MarketPlansController(QtCore.QObject):
         status: str | None = None,
         rebuild: bool = False,
     ) -> None:
-        previous_snapshot = self.snapshots[market]
-        sentiment, coverage, _events = watch_inputs(self._watch, market, at)
+        snapshot = self._refresh_snapshot(self.snapshots[market], at, status)
+        self._apply_reference(market, at, snapshot, rebuild)
+
+    def _refresh_snapshot(
+        self, previous_snapshot: MarketSnapshot, at: datetime, status: str | None,
+    ) -> MarketSnapshot:
+        sentiment, coverage, _events = watch_inputs(self._watch, previous_snapshot.market, at)
         context = "WATCH_UNAVAILABLE"
         if (sentiment is not None
                 and timedelta() <= at - sentiment.as_of_utc < timedelta(seconds=30)):
@@ -911,6 +1137,11 @@ class MarketPlansController(QtCore.QObject):
             hold_until_utc=sentiment.hold_until_utc if sentiment else None,
             last_hold_end_utc=sentiment.last_hold_end_utc if sentiment else None,
         )
+        return snapshot
+
+    def _apply_reference(
+        self, market: CanonicalUnderlyingId, at: datetime, snapshot: MarketSnapshot, rebuild: bool,
+    ) -> None:
         technical = self._update_plans(market, self.plans, snapshot)
         if rebuild:
             built = build_market_plans(snapshot, technical)
@@ -928,6 +1159,7 @@ class MarketPlansController(QtCore.QObject):
             self._record(retired, technical, snapshot)
             self.plans[market] = built
         self._update_plans(market, self.assisted, snapshot)
+        self._remove_stale_priority(market, at)
         self.snapshots[market] = snapshot
         self._dirty = True
 
@@ -939,22 +1171,46 @@ class MarketPlansController(QtCore.QObject):
     ) -> tuple[MarketPlan, ...]:
         previous = states.get(market, ())
         updated = discard_opposed_plans(
-            tuple(update_market_plan(plan, snapshot) for plan in previous), snapshot,
+            tuple(self._evaluate(plan, snapshot) for plan in previous), snapshot,
         )
         self._record(updated, previous, snapshot)
         states[market] = updated
         return updated
+
+    def _evaluate(self, plan: MarketPlan, snapshot: MarketSnapshot) -> MarketPlan:
+        evaluated = update_market_plan(plan, snapshot)
+        if plan.origin != "ai" or evaluated.decision is MarketPlanDecision.DISCARDED:
+            return evaluated
+        binding = self._bindings.get(plan.plan_id)
+        if not binding or not binding.still_matches(self.plans.get(plan.market, ())):
+            reason = "STRUCTURE_REVISED"
+        elif binding.contract and not any(
+            contract_key(term) == binding.contract for term in self.terms().get(plan.market, ())
+        ):
+            reason = "CONTRACT_CHANGED"
+        else:
+            return evaluated
+        return replace(
+            evaluated, decision=MarketPlanDecision.DISCARDED, reason=reason,
+            review_when=("NEW_STRUCTURE",), revision=plan.revision + 1,
+            economics=None, next_review_at_utc=None,
+        )
 
     def _record(
         self,
         plans: tuple[MarketPlan, ...],
         previous: tuple[MarketPlan, ...],
         snapshot: MarketSnapshot,
+        *, variant: bool = False,
     ) -> None:
         scope = _journal_scope(self._session)
+        if variant:
+            scope += ":variant:" + snapshot.reference_epic
         prior = {item.plan_id: item for item in previous}
         for plan in plans:
             before = prior.get(plan.plan_id)
+            if plan.snapshot_id == snapshot.snapshot_id:
+                self._price_activation(plan, before, snapshot)
             if plan.snapshot_id != snapshot.snapshot_id or (
                 before is not None
                 and (
@@ -968,6 +1224,8 @@ class MarketPlansController(QtCore.QObject):
             self._pending.append(plan_event(scope, plan, snapshot))
             if before is not None and plan.decision is MarketPlanDecision.DISCARDED:
                 self._pending.append(outcome_event(scope, plan, snapshot, outcome=plan.reason))
+            if variant:
+                continue
             if plan.decision is MarketPlanDecision.ACTIVE and plan.plan_id not in self._alerted:
                 self._alerted.add(plan.plan_id)
                 side = "Achat" if plan.side is SignalSide.BUY else "Vente"
@@ -979,6 +1237,27 @@ class MarketPlansController(QtCore.QObject):
                     self._prioritize_research(
                         snapshot.as_of_utc, f"déclenchement sur {plan.market.value}",
                     )
+
+    def _price_activation(
+        self, plan: MarketPlan, before: MarketPlan | None, snapshot: MarketSnapshot,
+    ) -> None:
+        active = plan.decision is MarketPlanDecision.ACTIVE
+        # The price still moves inside an episode. Only its first assessment enters the journal.
+        contracts = self.terms().get(plan.market, ()) if active else ()
+        result = simulate_plan(
+            plan, snapshot, contracts, as_of_utc=snapshot.as_of_utc,
+            portfolio=simulation_portfolio(self._equity, self._currency) if active else None,
+        )
+        self.simulations[plan.plan_id] = result
+        if not active or not self._session or (
+            before is not None and before.activation_count == plan.activation_count
+        ):
+            return
+        event = simulation_event(_journal_scope(self._session), plan, snapshot, result)
+        recent = self.receipts.get(plan.market, ())
+        if all(e.event_id != event.event_id for e in recent):
+            self.receipts[plan.market] = (event, *recent[:7])
+            self._pending.append(event)
 
     def _end_assisted(self, reason: str) -> None:
         for market, plans in self.assisted.items():
@@ -1001,6 +1280,7 @@ class MarketPlansController(QtCore.QObject):
                 )
                 self._record(ended, plans, current)
         self.assisted.clear()
+        self._bindings.clear()
 
     def _linked_quote(self, epic: str, now: datetime) -> dict | None:
         item = self.quotes.get(epic)
@@ -1010,6 +1290,12 @@ class MarketPlansController(QtCore.QObject):
             "epic": epic, "bid": str(item.bid), "ask": str(item.ask),
             "observed": item.observed_at_utc.isoformat(),
             "received": item.received_at_utc.isoformat(),
+        }
+
+    def _related(self, now: datetime) -> dict:
+        return {
+            "rates": None, "dollar_index": None,
+            "eur_usd": self._linked_quote("CS.D.EURUSD.CEF.IP", now),
         }
 
     def _dossier(self, now: datetime, reason: str) -> tuple[dict, tuple[MarketSnapshot, ...]]:
@@ -1037,16 +1323,15 @@ class MarketPlansController(QtCore.QObject):
             "as_of_utc": now.isoformat(), "analysis_trigger": reason,
             "markets": sorted(rows, key=lambda row: row["market"]),
             "sources": [sources[key] for key in sorted(sources)],
-            "related": {
-                "rates": None, "dollar_index": None,
-                "eur_usd": self._linked_quote("CS.D.EURUSD.CEF.IP", now),
-            },
+            "related": self._related(now),
         }
+        dossier["missing_related"] = list(_fact_limits(dossier["related"]))
         return dossier, snapshots
 
     @QtCore.pyqtSlot(object)
     def _refresh_dossier(self, worker: _ResearchWorker) -> None:
         try:
+            self._sync_material_context(self._now())
             if (
                 worker is not self._research or worker.cancelled.is_set() or self._closing
                 or worker.session != self._session or self._revision != worker.revision
@@ -1059,6 +1344,8 @@ class MarketPlansController(QtCore.QObject):
             worker.dossier, worker.snapshots = self._dossier(
                 now, str(worker.dossier["analysis_trigger"]),
             )
+            if worker.cached:
+                worker.dossier["reused_research_at_utc"] = worker.cached[0].isoformat()
             worker.refreshed = True
             label = "Manuel" if worker.origin is AnalysisOrigin.MANUAL else "Automatique"
             self.status = f"{label} · synthèse des cinq marchés en cours"
@@ -1069,16 +1356,27 @@ class MarketPlansController(QtCore.QObject):
         finally:
             worker.rebuilt.set()
 
+    def _sync_material_context(self, now: datetime) -> None:
+        if self._watch and material_news_ids(self._watch, now) != self._materials:
+            self.set_watch(self._watch)
+
     def _start_research(self, now: datetime, origin: AnalysisOrigin) -> None:
+        self._sync_material_context(now)
         manual = origin is AnalysisOrigin.MANUAL
         reason = "analyse demandée" if manual else self._research_reason
         self._pending_origin = None
         dossier, snapshots = self._dossier(now, reason)
-        if self._cached and not timedelta() <= now - self._cached[0] < _REFRESH:
+        if self._cached and (
+            not timedelta() <= now - self._cached[0] < _REFRESH
+            or self._cache_scope != _scope_key(snapshots)
+            or self._cached[1].model != self._preferences.market_plans_model
+        ):
             self._cached = None
+        if self._cached:
+            dossier["reused_research_at_utc"] = self._cached[0].isoformat()
         worker = _ResearchWorker(
             dossier=dossier,
-            origin=origin, clock=self._clock, cached=self._cached if manual else None,
+            origin=origin, clock=self._clock, cached=self._cached,
             candle_repo=self._candle_repo,
             web_timeout=self._preferences.market_plans_web_timeout_seconds,
             synthesis_timeout=self._preferences.market_plans_synthesis_timeout_seconds,
@@ -1109,49 +1407,70 @@ class MarketPlansController(QtCore.QObject):
         if worker is None:
             return
         now = self._now()
+        self._sync_material_context(now)
         elapsed = self._clock() - worker.started
         current = (
             not self._closing and self.enabled and worker.session == self._session
             and not worker.cancelled.is_set() and worker.revision == self._revision
         )
         applicable = (
-            current and 0 <= elapsed < _MAX_ANALYSIS_LATENCY.total_seconds()
+            current and not worker.late and 0 <= elapsed < _MAX_ANALYSIS_LATENCY.total_seconds()
+            and (not worker.cached or timedelta() <= now - worker.cached[0] < _REFRESH)
             and timedelta(0) <= now - worker.started_at < _MAX_ANALYSIS_LATENCY
         )
         retained = 0
-        if worker.allowance is not None and worker.limit == self._preferences.ai_daily_limit:
+        if worker.allowance is not None and worker.budget is self._budget:
             # An archive read started during the lease can finish after the unused
             # synthesis unit has been returned. Never overwrite the settled balance.
             self._budget_serial += 1
             self._allowance = worker.allowance
+        elif worker.lease and worker.budget is not self._budget:
+            # Settings changed while a phase was in flight. Any balance read
+            # during the old lease may predate restitution of its unused phase.
+            self._budget_serial += 1
+            self._allowance = None
+            self._next_read = now
+        if current and worker.research:
+            at, research = worker.research
+            if (
+                timedelta() <= now - at < _REFRESH and research.model == worker.model
+                and research.sources
+                and all(independent_reference(title, url) for url, title in research.sources)
+            ):
+                self._cached = at, research
+                self._cache_scope = _scope_key(worker.snapshots)
         if worker.analysis is not None and worker.received is not None:
+            limits = _fact_limits(worker.dossier["related"])
+            report = MarketResearchReport(worker.analysis, worker.received, "ready", limits)
             self._pending.append(
                 analysis_event(
                     _journal_scope(worker.session),
                     worker.analysis,
                     worker.snapshots,
                     received_at_utc=worker.received,
-                    status="ready" if applicable else "late",
+                    status="ready" if applicable else "late", fact_limits=limits,
                 )
             )
             if applicable:
                 self._end_assisted("ANALYSIS_REVISED")
                 self.analysis = worker.analysis
                 self.last_success = worker.received
-                self._cached = None
+                self.last_report = report
+                self.refusals = {}
                 if worker.origin is AnalysisOrigin.AUTOMATIC and self._research_reason == "cycle":
                     self._next_automatic = worker.received + _REFRESH
                 for market in self.snapshots:
                     self._refresh_market(market, now)
                 dated = dict(self.snapshots)
-                self.refusals = {}
                 self.assisted = research_hypotheses(
                     worker.analysis,
                     worker.dossier,
                     dated,
-                    now, refusals=self.refusals,
+                    now, refusals=self.refusals, current_plans=self.plans,
+                    current_terms=self.terms(), bindings=self._bindings,
                 )
                 for market, plans in self.assisted.items():
+                    self._remove_stale_priority(market, now)
                     self._record(plans, (), dated[market])
                     retained += sum(p.decision is not MarketPlanDecision.DISCARDED for p in plans)
                 count = (
@@ -1163,27 +1482,44 @@ class MarketPlansController(QtCore.QObject):
                     self.status += " · voir les motifs dans chaque fiche"
                 if worker.research and not worker.research[1].sources:
                     self.status += " · aucune citation Web, couverture incertaine"
-            elif worker.session == self._session and worker.revision == self._revision:
-                self.status = "Réponse tardive archivée · réexamen nécessaire"
+            elif worker.session == self._session and not self._closing:
+                self.late_report = report.retired("late")
+                if worker.revision == self._revision:
+                    self.status = "Cycle expiré · Réponse tardive archivée · réexamen nécessaire"
+                    if worker.failure_code:
+                        self.status += " · " + worker.failure_code
         elif current:
             if not applicable:
                 self.status = "Cycle expiré · Relance disponible"
+                if worker.failure_code:
+                    self.status += " · " + worker.failure_code
             elif worker.lease and worker.lease.status is not AutoNewsReservation.RESERVED:
                 self.status = worker.status
             else:
-                self._cached = worker.research if (
-                    worker.research and timedelta() <= now - worker.research[0] < _REFRESH
-                ) else None
                 suffix = "Couverture Web dégradée · Relance disponible"
                 if self._cached:
                     suffix = f"Reprise disponible · recherche du {self._cached[0]:%d/%m %H:%M UTC}"
                 self.status = f"{worker.status} · {suffix}"
+        if (
+            current and worker.origin is AnalysisOrigin.AUTOMATIC and worker.sent
+            and now.date() == worker.started_at.date()
+            and (not applicable or not worker.analysis)
+        ):
+            # A billed failure cannot cause a retry loop on each new price. Only a
+            # new scheduled cycle, UTC day or material observation can start another.
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            hours = self._preferences.plan_priority or ()
+            self._automatic_pause = next(
+                (midnight + timedelta(hours=h) for h in hours if h > now.hour),
+                midnight + timedelta(days=1),
+            )
+            self._automatic_failure = worker.failure_code or "Cycle expiré"
         cycle = cycle_event(
             cycle_id=worker.cycle_id, origin=worker.origin.value, started_at_utc=worker.started_at,
             ended_at_utc=now, duration_seconds=round(elapsed, 3), phase=worker.phase,
             status=("cancelled" if not current else "expired" if not applicable else
                     "validated" if worker.analysis else "failed"),
-            sent=worker.sent, model=worker.model,
+            sent=worker.sent, model=worker.model, failure_code=worker.failure_code,
             markets=tuple(s.market.value for s in worker.snapshots),
             retained=retained, cached_at=worker.cached[0] if worker.cached else None,
             refusals=tuple(

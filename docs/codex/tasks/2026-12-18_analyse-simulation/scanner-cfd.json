@@ -1,0 +1,298 @@
+{
+  "source": "tests/unit/test_cfd_catalogue_evidence.py synthetic local GET-only replay",
+  "results": [
+    {
+      "audit": {
+        "account_detail": "no_default",
+        "account_field": "instrument.currencies[].isDefault",
+        "account_issue": "CFD_CURRENCY_UNVERIFIED",
+        "assisted_policy": "NO_COMPARISON",
+        "comparison": null,
+        "cost_issues": [
+          "CFD_CURRENCY_UNVERIFIED",
+          "CFD_FX_RATE_ONLY"
+        ],
+        "deterministic": {
+          "as_of_utc": "2026-12-08T10:00:00Z",
+          "bias": "unknown",
+          "calendar_covered": true,
+          "confidence": "unknown",
+          "contradictory": false,
+          "evaluated_at_utc": null,
+          "expires_at_utc": null,
+          "score": null
+        },
+        "exact_series": true,
+        "fee_per_unit_per_side": null,
+        "fee_source": null,
+        "followed": true,
+        "fx_lookup_currency": "USD",
+        "fx_rate": {
+          "account_currency": "EUR",
+          "bid": "1.034",
+          "contract_currency": "USD",
+          "fee_rate": "0.008",
+          "offer": "1.035"
+        },
+        "market": "US_TECH_100",
+        "missing_neutral_sources": [],
+        "native_detail": "no_default",
+        "native_field": "instrument.currencies[].isDefault",
+        "native_issue": "CFD_CURRENCY_UNVERIFIED",
+        "point_value": null,
+        "reference_epic": "IX.D.NASDAQ.IFD.IP",
+        "series_epic": "IX.D.NASDAQ.IEN.IP",
+        "simultaneous_spread": "0.1",
+        "verified_expiry": null,
+        "verified_scaling_factor": null,
+        "verified_type": null,
+        "verified_unit": null
+      },
+      "signal": "buy",
+      "candles": 30,
+      "raw_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "effective_context": [
+        "NEWS_NEUTRAL"
+      ],
+      "recommendation": "no_trade",
+      "rank": null,
+      "scanner_reasons": [
+        "BREAKOUT_CONFIRMED",
+        "TECHNICAL_SINGLE_ACTIONABLE_SIGNAL",
+        "NEWS_NEUTRAL",
+        "REWARD_RISK_RATIO:1.7273",
+        "MARKET_RISK_NORMAL",
+        "EXECUTION_COST_INPUT_MISSING",
+        "CFD_CURRENCY_UNVERIFIED",
+        "CFD_FX_RATE_ONLY",
+        "DATA_QUALITY_RATIO:1",
+        "MISSING_EXECUTION_COST"
+      ]
+    },
+    {
+      "audit": {
+        "account_detail": "not_offered",
+        "account_field": "instrument.currencies[].code",
+        "account_issue": "CFD_CURRENCY_UNVERIFIED",
+        "assisted_policy": "NEUTRAL_WITHHELD",
+        "comparison": {
+          "as_of_utc": "2026-12-08T09:59:58Z",
+          "bias": "bearish",
+          "calendar_covered": null,
+          "confidence": "low",
+          "contradictory": false,
+          "evaluated_at_utc": "2026-12-08T09:59:59Z",
+          "expires_at_utc": "2026-12-08T10:05:00Z",
+          "score": -20
+        },
+        "cost_issues": [
+          "CFD_COMMISSION_CURRENCIES"
+        ],
+        "deterministic": {
+          "as_of_utc": "2026-12-08T10:00:00Z",
+          "bias": "unknown",
+          "calendar_covered": true,
+          "confidence": "unknown",
+          "contradictory": false,
+          "evaluated_at_utc": null,
+          "expires_at_utc": null,
+          "score": null
+        },
+        "exact_series": true,
+        "fee_per_unit_per_side": null,
+        "fee_source": null,
+        "followed": true,
+        "fx_lookup_currency": null,
+        "fx_rate": {
+          "account_currency": "EUR",
+          "bid": "1.034",
+          "contract_currency": "USD",
+          "fee_rate": "0.008",
+          "offer": "1.035"
+        },
+        "market": "SPOT_GOLD",
+        "missing_neutral_sources": [],
+        "native_detail": null,
+        "native_field": null,
+        "native_issue": null,
+        "point_value": "1",
+        "reference_epic": "CS.D.CFEGOLD.CEF.IP",
+        "series_epic": "CS.D.CFEGOLD.CEF.IP",
+        "simultaneous_spread": "0.1",
+        "verified_expiry": "-",
+        "verified_scaling_factor": "1",
+        "verified_type": "CURRENCIES",
+        "verified_unit": "CONTRACTS"
+      },
+      "signal": "buy",
+      "candles": 30,
+      "raw_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "effective_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "recommendation": "no_trade",
+      "rank": null,
+      "scanner_reasons": [
+        "BREAKOUT_CONFIRMED",
+        "TECHNICAL_SINGLE_ACTIONABLE_SIGNAL",
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE",
+        "REWARD_RISK_RATIO:1.7273",
+        "MARKET_RISK_NORMAL",
+        "EXECUTION_COST_INPUT_MISSING",
+        "CFD_COMMISSION_CURRENCIES",
+        "DATA_QUALITY_RATIO:1",
+        "MISSING_CONTEXT",
+        "MISSING_EXECUTION_COST"
+      ]
+    },
+    {
+      "audit": {
+        "account_detail": null,
+        "account_field": null,
+        "account_issue": null,
+        "assisted_policy": "NO_COMPARISON",
+        "comparison": null,
+        "cost_issues": [
+          "CFD_COMMISSION_DATED"
+        ],
+        "deterministic": {
+          "as_of_utc": "2026-12-08T10:00:00Z",
+          "bias": "unknown",
+          "calendar_covered": true,
+          "confidence": "unknown",
+          "contradictory": false,
+          "evaluated_at_utc": null,
+          "expires_at_utc": null,
+          "score": null
+        },
+        "exact_series": true,
+        "fee_per_unit_per_side": null,
+        "fee_source": null,
+        "followed": true,
+        "fx_lookup_currency": null,
+        "fx_rate": null,
+        "market": "US_CRUDE",
+        "missing_neutral_sources": [],
+        "native_detail": null,
+        "native_field": null,
+        "native_issue": null,
+        "point_value": "1",
+        "reference_epic": "CC.D.CL.UEF.IP",
+        "series_epic": "EN.D.CL.FWE3.IP",
+        "simultaneous_spread": "0.1",
+        "verified_expiry": "JAN-27",
+        "verified_scaling_factor": "100",
+        "verified_type": "COMMODITIES",
+        "verified_unit": "CONTRACTS"
+      },
+      "signal": "buy",
+      "candles": 30,
+      "raw_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "effective_context": [
+        "NEWS_NEUTRAL"
+      ],
+      "recommendation": "no_trade",
+      "rank": null,
+      "scanner_reasons": [
+        "BREAKOUT_CONFIRMED",
+        "TECHNICAL_SINGLE_ACTIONABLE_SIGNAL",
+        "NEWS_NEUTRAL",
+        "REWARD_RISK_RATIO:1.7273",
+        "MARKET_RISK_NORMAL",
+        "EXECUTION_COST_INPUT_MISSING",
+        "CFD_COMMISSION_DATED",
+        "DATA_QUALITY_RATIO:1",
+        "MISSING_EXECUTION_COST"
+      ]
+    },
+    {
+      "audit": {
+        "account_detail": null,
+        "account_field": null,
+        "account_issue": null,
+        "assisted_policy": "NO_COMPARISON",
+        "comparison": null,
+        "cost_issues": [
+          "CFD_REFERENCE_NOT_FOLLOWED",
+          "CFD_COMMISSION_UNVERIFIED"
+        ],
+        "deterministic": {
+          "as_of_utc": "2026-12-08T10:00:00Z",
+          "bias": "unknown",
+          "calendar_covered": true,
+          "confidence": "unknown",
+          "contradictory": false,
+          "evaluated_at_utc": null,
+          "expires_at_utc": null,
+          "score": null
+        },
+        "exact_series": true,
+        "fee_per_unit_per_side": null,
+        "fee_source": null,
+        "followed": false,
+        "fx_lookup_currency": null,
+        "fx_rate": null,
+        "market": "GERMANY_40",
+        "missing_neutral_sources": [
+          "ecb-press-rss"
+        ],
+        "native_detail": null,
+        "native_field": null,
+        "native_issue": null,
+        "point_value": "1",
+        "reference_epic": "IX.D.DAX.IFMM.IP",
+        "series_epic": "IX.D.DAX.IFMM.IP",
+        "simultaneous_spread": null,
+        "verified_expiry": "-",
+        "verified_scaling_factor": "1",
+        "verified_type": "INDICES",
+        "verified_unit": "CONTRACTS"
+      },
+      "signal": "buy",
+      "candles": 30,
+      "raw_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "effective_context": [
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE"
+      ],
+      "recommendation": "no_trade",
+      "rank": null,
+      "scanner_reasons": [
+        "BREAKOUT_CONFIRMED",
+        "TECHNICAL_SINGLE_ACTIONABLE_SIGNAL",
+        "PRODUCT_MARKET_BIAS_UNKNOWN",
+        "PRODUCT_EVENT_RISK_UNKNOWN",
+        "PRODUCT_AI_INACTIVE",
+        "REWARD_RISK_RATIO:1.7273",
+        "MARKET_RISK_NORMAL",
+        "EXECUTION_COST_INPUT_MISSING",
+        "CFD_REFERENCE_NOT_FOLLOWED",
+        "CFD_COMMISSION_UNVERIFIED",
+        "DATA_QUALITY_RATIO:1",
+        "MISSING_CONTEXT",
+        "MISSING_EXECUTION_COST"
+      ]
+    }
+  ]
+}

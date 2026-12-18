@@ -29,15 +29,31 @@ from trading_ig_assistant.persistence.repositories import (
 
 if TYPE_CHECKING:
     from trading_ig_assistant.adapters.openai_market_plans import MarketPlansAnalysis
+    from trading_ig_assistant.services.market_plan_simulation import PlanSimulation
 
 _VERSION = 1
 _REVISION = "market_plan_revision"
 _ANALYSIS = "market_plan_analysis"
 _OUTCOME = "market_plan_outcome"
 _CYCLE = "market_plan_cycle"
-_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE})
+_SIMULATION = "market_plan_simulation"
+_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE, _SIMULATION})
 _ANALYSIS_SCOPE = "market-plans:analysis"
 _RECOVERY_LIMIT = 128
+
+
+def _same_episode(first: JournalEvent | None, later: JournalEvent) -> bool:
+    """A later quote after a restart must never overwrite the first episode assessment."""
+    if not first or first.event_type != _SIMULATION or later.event_type != _SIMULATION:
+        return False
+    if not _is_ours(first) or first.account_ref != later.account_ref:
+        return False
+    if first.timestamp_utc >= later.timestamp_utc or first.instrument_id != later.instrument_id:
+        return False
+    keys = ("session", "epic", "plan_id", "side", "origin", "episode")
+    return first.correlation_id == later.correlation_id and all(
+        key in first.payload and first.payload[key] == later.payload.get(key) for key in keys
+    )
 
 
 class MarketPlanJournal:
@@ -50,7 +66,8 @@ class MarketPlanJournal:
         for event in events:
             if not _is_ours(event):
                 raise ValueError("only advisory market-plan events can enter this journal")
-            if by_id.setdefault(event.event_id, event) != event:
+            first = by_id.setdefault(event.event_id, event)
+            if first != event and not _same_episode(first, event):
                 raise ValueError("conflicting market-plan events in the same batch")
         pending = tuple(by_id.values())
         while pending:
@@ -59,8 +76,10 @@ class MarketPlanJournal:
             existing = self._repository.existing_event_ids(tuple(e.event_id for e in pending))
             if existing:
                 for event in pending:
-                    if (event.event_id in existing
-                            and self._repository.event(event.account_ref, event.event_id) != event):
+                    if event.event_id not in existing:
+                        continue
+                    first = self._repository.event(event.account_ref, event.event_id)
+                    if first != event and not _same_episode(first, event):
                         raise ValueError("a stored market-plan event has different evidence")
                 pending = tuple(e for e in pending if e.event_id not in existing)
             if not pending:
@@ -103,6 +122,26 @@ class MarketPlanJournal:
                 recovered.extend(directional or ((flat,) if flat is not None else ()))
         return tuple(recovered)
 
+    def recent_simulations(
+        self, scope: str, market: CanonicalUnderlyingId, *, limit: int = 8,
+    ) -> tuple[JournalEvent, ...]:
+        """Past outcomes are evidence only. Never restore an executable draft."""
+        return tuple(
+            e for e in self._repository.recent_events_for_instrument(
+                account_ref=_local_scope(scope), instrument_id=market.value,
+                event_types=(_SIMULATION,), limit=limit,
+            ) if _is_ours(e)
+        )
+
+    def recent_analyses(self, scope: str) -> tuple[JournalEvent, ...]:
+        """Only consultative reports for this environment and account, never executable plans."""
+        owner = _local_scope(scope)
+        events = self._repository.recent_events_for_instrument(
+            account_ref=owner, instrument_id=_ANALYSIS_SCOPE,
+            event_types=(_ANALYSIS,), limit=20,
+        )
+        return tuple(event for event in events if _valid_analysis(event, owner))
+
     def recent_outcomes(
         self, scope: str, market: CanonicalUnderlyingId, *, limit: int = 4,
     ) -> tuple[tuple[datetime, str], ...]:
@@ -138,24 +177,94 @@ def plan_event(scope: str, plan: MarketPlan, snapshot: MarketSnapshot) -> Journa
     )
 
 
+def simulation_event(
+    scope: str, plan: MarketPlan, snapshot: MarketSnapshot, simulation: PlanSimulation,
+) -> JournalEvent:
+    """One immutable observation per active episode, with no broker account or ticket route."""
+    if (
+        plan.decision is not MarketPlanDecision.ACTIVE or plan.market is not snapshot.market
+        or plan.reference_epic != snapshot.reference_epic
+        or plan.evaluated_at_utc != snapshot.as_of_utc or plan.snapshot_id != snapshot.snapshot_id
+    ):
+        raise ValueError("simulation requires the current activation")
+    account = _local_scope(scope)
+    # A trading day belongs to the creation of the structure, not the process restart.
+    session = _fingerprint(account, plan.created_at_utc.date().isoformat())
+    identity = _fingerprint(
+        session, plan.reference_epic, plan.plan_id, plan.side.value, plan.origin,
+        str(plan.activation_count),
+    )
+    ticket = simulation.ticket
+    draft = None
+    if ticket is not None:
+        intent = ticket.intent
+        if (
+            intent.account.broker_id != "paper" or intent.account.environment != "paper"
+            or intent.product_id != plan.reference_epic or intent.signal_id != plan.plan_id
+            or not simulation.risk or not simulation.risk.approved
+            or not simulation.assessment or not ticket.estimated_gain or ticket.estimated_gain <= 0
+        ):
+            raise ValueError("only a matching approved local draft can be archived")
+        draft = {
+            "quantity": intent.quantity, "direction": intent.direction.value,
+            "entry": ticket.entry_price, "stop": intent.requested_stop,
+            "target": intent.requested_target, "expires_at_utc": intent.expires_at_utc,
+            "exit_basis": "BID" if plan.side is SignalSide.BUY else "ASK",
+            "margin": None, "currency": simulation.assessment.currency,
+            "point_value": ticket.point_value, "spread": ticket.spread_cost,
+            "commission": ticket.fee_estimate, "slippage": ticket.slippage_estimate,
+            "financing": ticket.financing_cost, "gain": ticket.estimated_gain,
+            "loss": ticket.estimated_loss,
+        }
+    terms = simulation.assessment.terms if simulation.assessment else None
+    fx = terms.eur_usd if terms else None
+    payload = {
+        "session": session, "epic": plan.reference_epic, "side": plan.side.value,
+        "eur_usd": {
+            "bid": fx.bid, "ask": fx.ask, "observed_at_utc": fx.observed_at_utc,
+            "received_at_utc": fx.received_at_utc, "source": fx.source,
+        } if fx else None,
+        "plan_id": plan.plan_id, "episode": plan.activation_count, "origin": plan.origin,
+        "activation_at_utc": snapshot.as_of_utc, "snapshot_id": snapshot.snapshot_id,
+        "reason": simulation.reason, "draft": draft, "detail": simulation.detail,
+        "commission_source": (
+            simulation.assessment.terms.commission_source if simulation.assessment else None
+        ),
+        "commission_minimum": (
+            simulation.assessment.terms.fee_minimum_notional if simulation.assessment else None
+        ),
+        "zone_low": plan.zone_low, "zone_high": plan.zone_high, "trigger": plan.trigger,
+        "invalidation": plan.invalidation, "target": plan.target,
+        "entry_until_utc": plan.entry_until_utc,
+        "price_basis": plan.price_basis.value, "market_status": snapshot.market_status,
+        "context": snapshot.context_reason, "event_risk": snapshot.event_risk.value,
+        "bid": snapshot.quote.bid if snapshot.quote else None,
+        "ask": snapshot.quote.ask if snapshot.quote else None,
+        "price_at_utc": snapshot.quote.observed_at_utc if snapshot.quote else None,
+    }
+    event = _event(_SIMULATION, account, identity, plan.market.value, snapshot.as_of_utc, payload)
+    return replace(event, event_id=f"market-plans:v{_VERSION}:{identity}")
+
+
 def cycle_event(
     *, cycle_id: str, origin: str, started_at_utc: datetime, ended_at_utc: datetime,
     duration_seconds: float, phase: str, status: str, sent: int, model: str,
     markets: tuple[str, ...], retained: int, cached_at: datetime | None,
-    refusals: tuple[str, ...] = (),
+    refusals: tuple[str, ...] = (), failure_code: str = "",
 ) -> JournalEvent:
     """A usage entry is independent of the automatic budget and has no account identity."""
     return _event(_CYCLE, _ANALYSIS_SCOPE, cycle_id, _ANALYSIS_SCOPE, ended_at_utc, {
         "origin": origin, "started_at_utc": started_at_utc, "duration_seconds": duration_seconds,
         "phase": phase, "status": status, "sent": sent, "model": model,
         "markets": markets, "retained": retained, "cached_at_utc": cached_at,
-        "refusals": refusals,
+        "refusals": refusals, "failure_code": failure_code,
     })
 
 
 def analysis_event(
     scope: str, result: MarketPlansAnalysis, snapshots: tuple[MarketSnapshot, ...], *,
     received_at_utc: datetime, status: str = "ready",
+    fact_limits: tuple[str, ...] = (),
 ) -> JournalEvent:
     """Archive the validated provider output and context receipts, locally only."""
     require_plan_utc(received_at_utc)
@@ -166,7 +275,7 @@ def analysis_event(
     account_ref = _local_scope(scope)
     identity = _fingerprint(account_ref, result.model, result.prompt_version,
                             *(snapshot.snapshot_id for snapshot in snapshots))
-    payload = {"status": status, "result": asdict(result),
+    payload = {"status": status, "result": asdict(result), "fact_limits": fact_limits,
                "snapshots": tuple(_snapshot_evidence(snapshot) for snapshot in snapshots)}
     return _event(
         _ANALYSIS, account_ref, identity, _ANALYSIS_SCOPE, received_at_utc, payload, status,
@@ -267,6 +376,31 @@ def _is_ours(event: JournalEvent) -> bool:
         and event.payload.get("schema_version") == _VERSION
         and event.pnl_amount is None and event.pnl_currency is None
     )
+
+
+def _valid_analysis(event: JournalEvent, owner: str) -> bool:
+    if (
+        not _is_ours(event) or event.event_type != _ANALYSIS or event.account_ref != owner
+        or event.instrument_id != _ANALYSIS_SCOPE
+    ):
+        return False
+    try:
+        analysis = event.payload["result"]
+        snapshots = event.payload["snapshots"]
+        identity = _fingerprint(
+            owner, analysis["model"], analysis["prompt_version"],
+            *(item["snapshot_id"] for item in snapshots),
+        )
+        expected = _event_id(
+            _ANALYSIS, _ANALYSIS_SCOPE, identity, event.timestamp_utc, event.payload["status"],
+        )
+        return (
+            event.correlation_id == identity and event.event_id == expected
+            and 0 < len(snapshots) <= len(CanonicalUnderlyingId)
+            and all(_timestamp(s["as_of_utc"]) <= event.timestamp_utc for s in snapshots)
+        )
+    except (AttributeError, TypeError, KeyError, ValueError):
+        return False
 
 
 def _order(plan: MarketPlan) -> tuple[datetime, int, datetime]:

@@ -1,4 +1,4 @@
-"""Synthetic catalogue metadata and PRICE levels. No network or broker adapter."""
+"""Public catalogue fields and synthetic PRICE levels. No network or broker adapter."""
 
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -6,6 +6,7 @@ from decimal import Decimal as D
 
 import pytest
 
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.cfd_fx_quote import (
     EUR_USD_EPIC,
     EurUsdScale,
@@ -117,3 +118,52 @@ def test_wrong_yen_pip_or_factor_cannot_move_price_two_decimal_places():
     details.raw["snapshot"]["scalingFactor"] = 100
     details.raw["instrument"]["onePipMeans"] = "0.0001 JPY"
     assert fx_scale(details) is None
+
+
+def _night_eur_usd():
+    """Public v3 fields observed 2026-12-18 at 00:14 UTC, kept at their original types."""
+    return MarketDetails(EUR_USD_EPIC, "EUR/USD ", {
+        "instrument": {
+            "epic": EUR_USD_EPIC, "name": "EUR/USD ", "expiry": "-", "type": "CURRENCIES",
+            "unit": "CONTRACTS", "contractSize": "100000", "lotSize": 10.0,
+            "onePipMeans": "0.0001 USD/EUR", "valueOfOnePip": "10.00",
+            "currencies": [{"code": "USD", "isDefault": False}],
+        },
+        "snapshot": {
+            "bid": 1.07242, "offer": 1.07255, "decimalPlacesFactor": 5, "scalingFactor": 10000,
+            "marketStatus": "TRADEABLE", "delayTime": 0,
+        },
+    })
+
+
+def test_demo_public_eur_usd_pip_multiplier_does_not_scale_currency_quotes_twice():
+    details = _night_eur_usd()
+    assert fx_scale(details) is None
+    assert fx_scale(details, environment=IGEnvironment.LIVE) is None
+    scale = eur_usd_scale(details, environment=IGEnvironment.DEMO)
+    assert scale.factor == 1
+    fresh = DemoQuote(D("1.07244"), D("1.07259"), NOW, NOW)
+    assert scale.normalized(fresh) == fresh
+    for prices in (("10724.4", "10725.9"), ("1.07244", "10725.9"), ("1.072443", "1.07259")):
+        assert scale.normalized(DemoQuote(*map(D, prices), NOW, NOW)) is None
+
+
+@pytest.mark.parametrize("section,change", [
+    ("instrument", {"onePipMeans": "0.0001"}),
+    ("instrument", {"onePipMeans": "0.0001 EUR/USD"}),
+    ("instrument", {"unit": "SHARES"}),
+    ("instrument", {"currencies": [{"code": "EUR"}]}),
+    ("instrument", {"contractSize": "10000"}),
+    ("instrument", {"valueOfOnePip": "1.00"}),
+    ("snapshot", {"scalingFactor": 100}),
+    ("snapshot", {"decimalPlacesFactor": 4}),
+    ("snapshot", {"decimalPlacesFactor": None}),
+    ("snapshot", {"offer": 10725.5}),
+    ("snapshot", {"bid": 1.072421}),
+    ("snapshot", {"delayTime": 1}),
+    ("snapshot", {"marketStatus": "EDITS_ONLY"}),
+])
+def test_unproven_decimal_fx_convention_is_not_used_even_in_demo(section, change):
+    details = _night_eur_usd()
+    details.raw[section].update(change)
+    assert fx_scale(details, environment=IGEnvironment.DEMO) is None

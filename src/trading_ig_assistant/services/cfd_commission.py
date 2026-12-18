@@ -5,11 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    VerifiedCfdContract,
+    demo_commodity_fee_kind,
+)
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.products import AssetClass
 from trading_ig_assistant.services.cfd_fx import CfdFxRate
 
 IG_FR_CFD_FEE_SOURCE_URL = "https://www.ig.com/fr/frais-et-commissions"
+_EXACT_FEE_SOURCES = {
+    "spot_gold": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+    "oil_future": "ig_fr_light_crude_future_cfd_fee_per_unit_per_side",
+}
 _IG_FR_CFD_MINIMUM_NOTIONAL_EUR = Decimal(300)
 _PUBLISHED_FEE_SOURCES = {
     AssetClass.INDICES: "ig_fr_cash_index_cfd_fee_per_unit_per_side",
@@ -25,7 +33,7 @@ class CashCfdFee:
 
     @property
     def minimum_notional(self) -> Decimal | None:
-        if self.source in _PUBLISHED_FEE_SOURCES.values():
+        if self.source in (*_PUBLISHED_FEE_SOURCES.values(), *_EXACT_FEE_SOURCES.values()):
             return _IG_FR_CFD_MINIMUM_NOTIONAL_EUR
         return None
 
@@ -39,16 +47,26 @@ def resolve_cash_cfd_fee(
     asset_class: AssetClass, expiry: str | None, exact_followed_contract: bool,
     size: Decimal | None, point_value: Decimal | None, prices: tuple[Decimal, ...],
     standard_stop: bool = True, fx_rate: CfdFxRate | None = None,
+    contract: VerifiedCfdContract | None = None,
 ) -> CashCfdFee | None:
     """Use published zero commission only where IG France's conditions are attested."""
     if configured is not None:
         if not isinstance(configured, Decimal) or not configured.is_finite() or configured < 0:
             raise ValueError("a configured CFD commission must be finite and nonnegative")
         return CashCfdFee(configured, "manual_fee_per_unit_per_side")
-    source = _PUBLISHED_FEE_SOURCES.get(asset_class)
+    # Cash gold can be labelled CURRENCIES and the euro oil mini is a dated
+    # future. Both use the French spread schedule only for verified DEMO terms.
+    kind = demo_commodity_fee_kind(contract, environment)
+    if contract is not None and (
+        contract.currency != contract_currency or contract.expiry != expiry
+        or contract.point_value != point_value
+        or contract.instrument_type == "CURRENCIES" and kind != "spot_gold"
+    ):
+        return None
+    source = _EXACT_FEE_SOURCES[kind] if kind else _PUBLISHED_FEE_SOURCES.get(asset_class)
     if (
         environment is not IGEnvironment.DEMO or not exact_followed_contract or not standard_stop
-        or account_currency != "EUR" or expiry not in {"-", "DFB"}
+        or account_currency != "EUR" or (expiry not in {"-", "DFB"} and kind != "oil_future")
         or source is None or not prices or not all(_positive(value) for value in (
             size, point_value, *prices,
         ))

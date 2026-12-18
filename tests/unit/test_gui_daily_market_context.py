@@ -120,9 +120,12 @@ def test_daily_alerts_are_tied_to_a_revision_and_never_appear_under_another_mark
         assert not panel.alert.text()
         assert "US Tech 100" in panel.detail.toPlainText()
         panel.select_market(gold.market, "OTHER.EXACT")
-        assert "Or Spot" in panel.alert.text() and "Vente" in panel.alert.text()
+        # A reference alert must not be attributed to a different contract.
+        assert not panel.alert.text()
         assert "OTHER.EXACT" in panel.detail.toPlainText()
         assert "GOLD.REPLAY" in panel.detail.toPlainText()
+        panel.select_market(gold.market, gold.reference_epic)
+        assert "Or Spot" in panel.alert.text() and "Vente" in panel.alert.text()
         for other in ((), (*key[:-1], "ai"), (*key[:3], at, *key[4:])):
             stale = replace(gold, scenario_key=other)
             panel.set_view((stale, nasdaq), priority="", status="", can_analyze=False)

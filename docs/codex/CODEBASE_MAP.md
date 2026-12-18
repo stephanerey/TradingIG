@@ -21,12 +21,15 @@ docs/prd/                              # PRD produit et addendum GUI V2
 ```
 
 ## Modules critiques
-- `app/qt_market_plans_controller.py`, `services/market_plan_service.py` et
-  `ui/pages/market_plans_panel.py` : plans consultatifs multi-horizons,
-  transitions sur cotation de référence et comparaison des contrats.
-  `services/market_plan_journal.py` conserve les observations avant toute
-  qualification de ticket. `adapters/openai_market_plans.py` fournit la
-  recherche sourcée et les scénarios structurés hors du circuit d’ordres.
+- `app/qt_market_plans_controller.py` et `services/market_plan_service.py` suivent
+  les structures par référence et contrat exact. Chaque activation passe par
+  `services/market_plan_simulation.py` puis `services/market_plan_journal.py`.
+  La fiche de `ui/pages/market_plans_panel.py` lit le résultat sans envoyer d’ordre.
+- `adapters/openai_market_plans.py` compare les marchés sous réserve de validité.
+  `services/market_news_automation.py` partage le budget entre titres et Plans.
+- `services/cfd_catalogue_evidence.py` et `services/price_minute_archive.py`
+  isolent les observations DÉMO pour les rejeux hors ligne. Les études de sorties
+  résident dans `services/historical_timeframe_comparison.py`.
 - `ui/pages/trading_workspace.py`, `ui/shell/trading_workspace_binding.py` :
   Tableau de bord opérationnel, carnet et présentation de la preuve par compte.
 - `app/qt_trading_workspace_controller.py`, `services/trading_workflow.py` :

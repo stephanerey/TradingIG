@@ -38,12 +38,57 @@ from trading_ig_assistant.services.scanner_market_input_service import (
 
 
 @dataclass(frozen=True)
+class ScannerNewsReading:
+    score: int | None
+    bias: str
+    confidence: str
+    contradictory: bool
+    as_of_utc: datetime
+    expires_at_utc: datetime | None = None
+    calendar_covered: bool | None = None
+    evaluated_at_utc: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ScannerInputAudit:
+    """Only public readings taken before queueing. No permissions or broker commands."""
+
+    market: str
+    reference_epic: str
+    followed: bool
+    exact_series: bool
+    deterministic: ScannerNewsReading | None
+    comparison: ScannerNewsReading | None
+    assisted_policy: str
+    series_epic: str | None = None
+    missing_neutral_sources: tuple[str, ...] | None = None
+    verified_type: str | None = None
+    verified_expiry: str | None = None
+    verified_unit: str | None = None
+    verified_scaling_factor: Decimal | None = None
+    account_issue: str | None = None
+    account_detail: str | None = None
+    account_field: str | None = None
+    native_issue: str | None = None
+    native_detail: str | None = None
+    native_field: str | None = None
+    fx_lookup_currency: str | None = None
+    fx_rate: CfdFxRate | None = None
+    fee_source: str | None = None
+    fee_per_unit_per_side: Decimal | None = None
+    point_value: Decimal | None = None
+    simultaneous_spread: Decimal | None = None
+    cost_issues: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ScannerRuntimeBatchResult:
     """Scanner batch plus the exact context projection used for each prepared product."""
 
     batch: MarketScannerBatch
     contexts: tuple[tuple[str, ProductContextProjection], ...]
     configured_product_epics: tuple[str, ...]
+    input_audit: tuple[tuple[str, ScannerInputAudit], ...] = ()
 
     def context_for(
         self, product_epic: str, signal_id: str | None = None,

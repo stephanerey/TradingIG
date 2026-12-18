@@ -1,0 +1,37 @@
+TradingIG · contrôle avant publication du 18 décembre 2026
+python -u scripts/verify_daily_workspace.py --all --out .codex_artifacts/verification-publication18
+Extrait du journal de la suite hors ligne · 2 243 réussites, dont 41 intégrations · code de sortie 0
+
+offscreen tests/unit --ignore=tests/unit/test_manual_demo_panel.py --ignore=tests/unit/test_gui_v2_paper_ticket_preparation.py --ignore=tests/unit/test_gui_v2_market_plans.py --ignore=tests/unit/test_gui_v2_optimization.py --ignore=tests/unit/test_simulation_monitoring_panel.py --ignore=tests/unit/test_workspace_order_ticket.py --ignore=tests/unit/test_gui_daily_market_context.py --ignore=tests/unit/test_gui_v2_account_review.py -k not test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+2099 passed, 1 deselected in 74.44s (0:01:14)
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_manual_demo_panel.py
+30 passed in 4.21s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_paper_ticket_preparation.py
+11 passed in 5.48s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_market_plans.py
+1 passed in 1.40s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_optimization.py
+3 passed in 1.00s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_simulation_monitoring_panel.py
+4 passed in 1.60s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_workspace_order_ticket.py
+43 passed in 10.05s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_daily_market_context.py
+2 passed in 0.87s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_account_review.py
+8 passed in 3.02s
+Tentatives réseau Python interceptées · 0
+windows tests/unit/test_gui_v2_foundation.py::test_v2_shell_has_eight_lazy_pages_and_navigation_does_not_change_runtime
+1 passed in 1.14s
+Tentatives réseau Python interceptées · 0
+windows tests/integration
+41 passed in 51.68s
+Tentatives réseau Python interceptées · 0

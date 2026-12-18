@@ -78,6 +78,7 @@ class _AutomaticNewsPreference:
     markets: tuple[CanonicalUnderlyingId, ...]
     max_requests_per_day: int
     language: str
+    priority_hours_utc: tuple[int, ...] | None
 
 
 class _MarketWatchWorker(QtCore.QThread):
@@ -196,6 +197,7 @@ class _AutomaticMarketNewsWorker(QtCore.QThread):
                 lease = self._service.claim_automatic_news(
                     request,
                     max_requests_per_day=self.preference.max_requests_per_day,
+                    priority_hours_utc=self.preference.priority_hours_utc,
                     now_utc=self._now(),
                 )
                 if lease.status is AutoNewsReservation.ALREADY_REVIEWED:
@@ -324,6 +326,7 @@ class MarketWatchController(QtCore.QObject):
         markets: tuple[CanonicalUnderlyingId, ...] = (),
         max_requests_per_day: int = 0,
         locale: str = "fr",
+        priority_hours_utc: tuple[int, ...] | None = None,
     ) -> None:
         """Apply persistent operator opt-in from the currently selected account settings."""
         if self._closing:
@@ -344,7 +347,8 @@ class MarketWatchController(QtCore.QObject):
             and language in {"fr", "en"}
         ):
             preference = _AutomaticNewsPreference(
-                account_scope, approved_markets, max_requests_per_day, language
+                account_scope, approved_markets, max_requests_per_day, language,
+                priority_hours_utc,
             )
         else:
             preference = None

@@ -104,7 +104,7 @@ def select_demo_pilot_news(
     assisted = qualify_demo_assisted_news(assessment, sentiments, now=now)
     if assisted is not None:
         return assisted
-    if _has_unresolved_ai_direction(assessment, _MARKET, now):
+    if has_unresolved_ai_direction(assessment, _MARKET, now):
         return None
     return qualify_demo_neutral_news(snapshot, now=now)
 
@@ -120,7 +120,7 @@ def demo_news_by_market(
         note = assessments.get(market)
         if market is _MARKET:
             evidence = select_demo_pilot_news(note, snapshot.sentiments, snapshot, now=now)
-        elif _has_unresolved_ai_direction(note, market, now):
+        elif has_unresolved_ai_direction(note, market, now):
             evidence = None
         else:
             evidence = qualify_demo_neutral_news(snapshot, now=now, market=market)
@@ -129,7 +129,7 @@ def demo_news_by_market(
     return result
 
 
-def _has_unresolved_ai_direction(
+def has_unresolved_ai_direction(
     assessment: MarketNewsAssessment | None, market: CanonicalUnderlyingId, now: datetime,
 ) -> bool:
     return (
@@ -170,7 +170,7 @@ def global_demo_neutral_sources(
         if (
             current is None or current.contradictory or current.score is not None
             or current.bias is not DirectionalBias.UNKNOWN
-            or _has_unresolved_ai_direction(assessments.get(market), market, now)
+            or has_unresolved_ai_direction(assessments.get(market), market, now)
             or any(
                 proof.contribution is not None or market_news_relevance_rank(market, proof.item) > 0
                 for proof in current.evidence
@@ -179,6 +179,19 @@ def global_demo_neutral_sources(
         ):
             return ()
     return tuple(sorted(required))
+
+
+def neutral_coverage_gaps(
+    snapshot: MarketWatchSnapshot, market: CanonicalUnderlyingId, *, now: datetime,
+) -> tuple[str, ...]:
+    """Only public source IDs required for this market, no arbitrary feed names."""
+    required = _NEUTRAL_SOURCES.get(market, ())
+    missing = []
+    for key in required:
+        rows = [state for state in snapshot.sources if state.source_id == key]
+        if len(rows) != 1 or not _covers_market(rows[0], now):
+            missing.append(key)
+    return tuple(sorted(missing))
 
 
 def qualify_demo_neutral_news(

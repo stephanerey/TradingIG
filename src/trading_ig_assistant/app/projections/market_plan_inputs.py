@@ -10,6 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from trading_ig_assistant.adapters.ig_manual_demo import demo_commodity_fee_kind
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.catalogue import ProductRowVM
 from trading_ig_assistant.domain.macro_context import EventRisk
@@ -21,6 +22,7 @@ from trading_ig_assistant.domain.market_navigation import (
 from trading_ig_assistant.domain.market_plans import (
     ContractTerms,
     MarketPlan,
+    MarketPlanDecision,
     MarketQuote,
     MarketSnapshot,
 )
@@ -39,6 +41,9 @@ from trading_ig_assistant.domain.market_watch import (
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import AssetClass, ProductDirection, ProductType
 from trading_ig_assistant.services.cfd_commission import resolve_cash_cfd_fee
+from trading_ig_assistant.services.cfd_fx import cfd_fx_rate
+from trading_ig_assistant.services.manual_demo_execution import DemoQuote
+from trading_ig_assistant.services.market_plan_service import update_market_plan
 from trading_ig_assistant.services.market_plan_sources import trusted_market_source
 from trading_ig_assistant.services.market_sentiment_service import (
     FED_HOLD_AFTER,
@@ -370,6 +375,8 @@ def terms_by_market(
     environment: IGEnvironment | None = None,
     followed: tuple[str, ...] = (),
     account_type: str | None = None,
+    eur_usd: DemoQuote | None = None,
+    as_of_utc: datetime | None = None,
 ) -> dict[CanonicalUnderlyingId, tuple[ContractTerms, ...]]:
     markets: dict[CanonicalUnderlyingId, list[ContractTerms]] = {}
     estimates = dict(getattr(getattr(config, "trading_preferences", None), "plan_estimates", ()))
@@ -392,26 +399,46 @@ def terms_by_market(
         native = getattr(row, "cfd_terms", None)
         is_reference = row.epic == reference.reference_epic and reference.verified
         verified = False
-        if row.product_type == ProductType.CASH_OR_DFB and is_reference and exact:
+        conversion = None
+        if row.product_type == ProductType.CASH_OR_DFB and exact and (
+            is_reference or row.epic in followed
+        ):
             if native is not None:
-                # The catalogue may display the first of several currencies. Only the exact
-                # instrument parser verifies the broker's default currency and the pip scale.
+                # Currency and point value come only from the scoped instrument parser.
+                kind = demo_commodity_fee_kind(native, environment)
                 verified = (
-                    native.epic == row.epic and native.expiry in {"-", "DFB"}
+                    native.epic == row.epic
+                    and (native.expiry in {"-", "DFB"} or kind == "oil_future")
                     and row.expiry in (None, native.expiry)
                     and row.min_size in (None, native.minimum_size)
                     and row.point_value in (None, native.point_value)
-                    and native.instrument_type in {"INDICES", "COMMODITIES"}
+                    and (native.instrument_type in {"INDICES", "COMMODITIES"}
+                         or kind == "spot_gold")
                     and account_type == "CFD" and environment is not None
                 )
                 if verified:
                     minimum_size, point_value = native.minimum_size, native.point_value
                     currency, expiry = native.currency, native.expiry
+                    fx = None
+                    if (
+                        environment is IGEnvironment.DEMO and row.epic in followed
+                        and row.epic in ("CS.D.CFEGOLD.CEF.IP", "IX.D.NASDAQ.IEN.IP")
+                        and account_currency == "EUR" and currency == "USD"
+                        and eur_usd is not None and as_of_utc is not None
+                    ):
+                        fx = cfd_fx_rate("EUR", "USD", eur_usd, as_of_utc)
+                        if fx is not None:
+                            conversion = MarketQuote(
+                                "CS.D.EURUSD.CEF.IP", fx.bid, fx.offer, eur_usd.observed_at_utc,
+                                eur_usd.received_at_utc, "DEMO_PRICE_EUR_USD",
+                            )
                     if quote is not None and quote.epic == row.epic:
                         costs = resolve_cash_cfd_fee(
                             fee, environment=environment, account_currency=account_currency,
                             contract_currency=currency,
-                            asset_class=AssetClass(native.instrument_type.lower()), expiry=expiry,
+                            asset_class=(AssetClass.COMMODITIES if kind
+                                         else AssetClass(native.instrument_type.lower())),
+                            expiry=expiry, contract=native, fx_rate=fx,
                             exact_followed_contract=row.epic in followed, size=minimum_size,
                             point_value=point_value, prices=(quote.bid, quote.ask),
                         )
@@ -439,11 +466,16 @@ def terms_by_market(
                 financing_cost=financing,
                 followed=row.epic in followed,
                 verified_cfd=verified,
+                qualification_issue=getattr(row, "cfd_issue", None),
+                missing_field=getattr(row, "cfd_field", None),
+                native_issue=getattr(getattr(row, "cfd_native", None), "issue", None),
+                account_issue=getattr(getattr(row, "cfd_account", None), "issue", None),
+                instrument_type=getattr(row, "instrument_type", None),
                 tradeable=(
                     row.status == "TRADEABLE" if row.status_provenance is not None
                     and getattr(row.status_provenance, "status", row.status) == row.status else None
                 ),
-                price_scale_verified=is_reference or (
+                price_scale_verified=verified or is_reference or (
                     reference.verified and exact and barrier is not None
                     and barrier.value_per_point is not None and barrier.knockout is not None
                 ),
@@ -452,7 +484,7 @@ def terms_by_market(
                 strike=row.strike,
                 expiry=expiry,
                 conversion_rate=Decimal(1) if currency and currency == account_currency else None,
-                conversion_currency=account_currency,
+                conversion_currency=account_currency, eur_usd=conversion,
             )
         )
     return {
@@ -594,6 +626,28 @@ def _packet_size(value: object) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
+def structure_key(plan: MarketPlan) -> str:
+    """Material identity only. A price, spread or confirmation does not change the zone."""
+    fields = (
+        plan.plan_id, plan.market, plan.reference_epic, plan.price_basis, plan.side,
+        plan.scenario, plan.created_at_utc.isoformat(), plan.expires_at_utc.isoformat(),
+        plan.zone_low, plan.zone_high, plan.invalidation, plan.target, plan.trigger,
+        plan.trigger_operator, plan.source_ids, plan.origin,
+    )
+    return sha256(repr(fields).encode()).hexdigest()[:32]
+
+
+def _selectable(plan: MarketPlan, snapshot: MarketSnapshot) -> bool:
+    return (
+        plan.origin == "technical" and plan.market is snapshot.market
+        and plan.reference_epic == snapshot.reference_epic
+        and plan.price_basis is snapshot.price_basis
+        and (plan.evaluated_at_utc or plan.created_at_utc) <= snapshot.as_of_utc
+        < plan.entry_until_utc
+        and update_market_plan(plan, snapshot).decision is not MarketPlanDecision.DISCARDED
+    )
+
+
 def dossier_market(
     snapshot: MarketSnapshot,
     plans: tuple[MarketPlan, ...],
@@ -613,7 +667,9 @@ def dossier_market(
         if _PUBLIC_REF.fullmatch(level.level_id)
     ]
     plans = tuple(
-        plan for plan in plans if _PUBLIC_REF.fullmatch(plan.plan_id) and len(plan.plan_id) <= 107
+        plan for plan in plans
+        if _PUBLIC_REF.fullmatch(plan.plan_id) and len(plan.plan_id) <= 107
+        and _selectable(plan, snapshot)
     )[:2]
     for plan in plans:
         if plan.zone_low is not None and plan.zone_high is not None:
@@ -713,6 +769,8 @@ def dossier_market(
                 "scenario": plan.scenario.value,
                 "decision": plan.decision.value,
                 "zone_ref": f"{plan.plan_id}:zone" if plan.zone_low is not None else None,
+                "formed_at": _date(plan.created_at_utc),
+                "structure": structure_key(plan),
                 "valid_until": _date(plan.entry_until_utc),
                 "thesis_until": _date(plan.expires_at_utc),
             }

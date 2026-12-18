@@ -481,6 +481,10 @@ def _signal_rows(choices: list[tuple[object, object]]) -> tuple[ScannerSignalVM,
             provenance=signal.provenance,
             generated_at_utc=signal.generated_at_utc,
             valid_until_utc=signal.valid_until_utc,
+            cost_provenance=next((
+                c.provenance for c in _scored.components
+                if c.name is ScoreComponentName.EXECUTION_COST
+            ), ()),
         )
     return tuple(
         sorted(

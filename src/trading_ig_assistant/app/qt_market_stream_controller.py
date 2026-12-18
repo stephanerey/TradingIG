@@ -16,11 +16,14 @@ from trading_ig_assistant.app.projections.cfd_fx_quote import EUR_USD_EPIC
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.streaming_bridge import StreamingEventBridge
+from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.market_data import (
     AccountMetricsUpdate,
     ChartCandleUpdate,
     Quote,
+    opaque_ig_account_ref,
 )
+from trading_ig_assistant.services.price_minute_archive import PRICE_EPICS, DemoPriceMinutes
 
 
 class MarketStreamAdapter(Protocol):
@@ -98,9 +101,12 @@ class CatalogueMarketStreamController(QtCore.QObject):
         plan_price_epics: tuple[str, ...] = (),
         manual_demo_enabled: bool = False,
         manual_live_enabled: bool = False,
+        demo_price_recorder: Callable[[JournalEvent], None] | None = None,
     ) -> None:
         super().__init__()
         self._runtime = runtime
+        self._demo_price_recorder = demo_price_recorder
+        self._demo_minutes = DemoPriceMinutes()
         self._adapter_factory = adapter_factory
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._adapter: MarketStreamAdapter | None = None
@@ -227,6 +233,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
         self._tracked_epics = tuple(
             dict.fromkeys(str(epic).strip() for epic in epics if str(epic).strip())
         )
+        for epic in PRICE_EPICS.difference(self._tracked_epics):
+            self._demo_minutes.reset(epic)
         self._apply_scope()
 
     @QtCore.pyqtSlot(str)
@@ -473,6 +481,7 @@ class CatalogueMarketStreamController(QtCore.QObject):
             self._stopping = False
 
     def _stop_stream(self) -> None:
+        self._demo_minutes.reset()
         adapter = self._adapter
         generation_id = self._generation_id
         stale_epics = frozenset((*self._epics, *self._chart_epics))
@@ -524,6 +533,39 @@ class CatalogueMarketStreamController(QtCore.QObject):
             and self._same_session(self._runtime.active_ig_connection)
         )
 
+    def _archive_demo_pair(self, generation: int, value: Quote, now: datetime) -> None:
+        """Observe only a current, already subscribed exact PRICE item. Never request data."""
+        connection = self._stream_connection
+        if (
+            self._demo_price_recorder is None or value.epic not in PRICE_EPICS
+            or value.epic not in self._tracked_epics or connection is None
+            or connection.environment is not IGEnvironment.DEMO
+            or self._stream_session is None or not self._stream_account_id
+        ):
+            return
+        row = next((r for r in self._runtime.read_catalogue().rows if r.epic == value.epic), None)
+        if row is None or row.status != "TRADEABLE":
+            self._demo_minutes.reset(value.epic)
+            return
+        price_currency = value.raw.get("CURRENCY0")
+        currency = row.currency or (
+            price_currency.strip() if isinstance(price_currency, str) else None
+        )
+        if not currency:
+            return
+        pair = self._runtime.read_scanner_cfd_quote(generation, connection, value.epic, currency)
+        if (
+            pair is None or pair.received_at_utc != now
+            or round(pair.observed_at_utc.timestamp() * 1000) != value.timestamp_ms
+        ):
+            return
+        event = self._demo_minutes.update(
+            opaque_ig_account_ref(self._stream_account_id), value.epic, currency, row.expiry,
+            pair, now=now,
+        )
+        if event is not None:
+            self._demo_price_recorder(event)
+
     @QtCore.pyqtSlot(int, object)
     def _on_quote(self, generation_id: int, value: object) -> None:
         if (
@@ -567,6 +609,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
             observed_at_utc=now,
         )
         self._state = "live"
+        if published:
+            self._archive_demo_pair(generation_id, value, now)
         self.coverage_changed.emit(
             "live",
             self._coverage_count,
@@ -782,6 +826,8 @@ class CatalogueMarketStreamController(QtCore.QObject):
             self.stop()
             return
         self._state = status
+        if status != "live":
+            self._demo_minutes.reset()
         if status in {"disconnected", "failed", "stale"}:
             self._runtime.mark_catalogue_stream_stale(
                 generation_id=generation_id,

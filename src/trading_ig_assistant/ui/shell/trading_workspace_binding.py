@@ -155,6 +155,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
             self.watch.configure_automatic_analysis(
                 self._automatic_news_scope or None, markets=markets,
                 max_requests_per_day=preferences.ai_daily_limit, locale=self.language.locale,
+                priority_hours_utc=preferences.plan_priority,
             )
         if not preferences.public_watch or preferences.ai_daily_limit == 0:
             self._ai.clear()

@@ -1,0 +1,13 @@
+schema_version: 1
+task_id: "2026-12-18_cfd-nuit"
+status: completed
+base: "3f8faf93 + lot local analyse-simulation"
+objective: "Corriger les qualifications, frais et conversion DÉMO des contrats suivis à partir des lectures du 18 à 01 h 14 à Paris."
+scope: ["quatre favoris DÉMO", "Scanner, catalogue et simulation locale de Plans", "rejeu isolé et tests sans ordre"]
+skills: ["aurora-diagnose","aurora-lot-runner"]
+protected: ["aucun ordre ou appel IA", "session, réglages et journaux réels intacts", "aucun seuil ni activation LIVE", "aucune publication"]
+evidence: ["catalogue DÉMO v2 et v3 concordants", "archive PRICE EUR/USD absente", "hypothèses de coûts des Plans non saisies"]
+verification: "verification.md"
+results: ["2 243 tests dont 41 intégrations", "11 processus et zéro tentative réseau Python", "Ruff et git diff --check réussis", "67 directions sur 192 évaluations", "deux minutes Nasdaq à 77,94 avec change de test et ASK de clôture hors zone", "huit activations sur deux plans or, brouillons sous hypothèses"]
+limits: ["pas de preuve PRICE EUR/USD historique", "portefeuille et coûts de simulation de contrôle", "aucune exécution testée contre IG"]
+next: "Relance DÉMO par l'utilisateur pour vérifier le change PRICE et consultation des paramètres de coûts des Plans."

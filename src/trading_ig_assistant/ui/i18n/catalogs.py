@@ -1803,8 +1803,24 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Valeur du point manquante"),
         "monitor.scanner.reason.cfd_fx_pair_unverified": (
             "Paire de change non vérifiée"),
+        "monitor.scanner.reason.cfd_fx_rate_only": (
+            "Change reçu, conversion impossible sans contrat vérifié"),
+        "monitor.scanner.reason.cfd_fx_not_requested": (
+            "Paire de change non demandée"),
+        "monitor.scanner.reason.cfd_fx_pair_not_found": (
+            "Paire de change introuvable"),
+        "monitor.scanner.reason.cfd_fx_quote_stale": (
+            "Cours de change périmé"),
+        "monitor.scanner.reason.cfd_fx_incompatible": (
+            "Paire ou prix de change incompatible"),
+        "monitor.scanner.reason.cfd_reference_not_followed": (
+            "Référence analysée hors contrats suivis"),
+        "monitor.scanner.reason.cfd_commission_dated": (
+            "Commission à vérifier pour cette échéance"),
+        "monitor.scanner.reason.cfd_commission_currencies": (
+            "Tarif du type IG CURRENCIES non attesté"),
         "monitor.scanner.reason.cfd_fx_quote_missing": (
-            "Cours de change absent ou périmé"),
+            "Cours de change non reçu"),
         "monitor.scanner.reason.cfd_spread_missing": (
             "Spread du contrat indisponible"),
         "monitor.scanner.reason.cfd_commission_unverified": (
@@ -2056,6 +2072,17 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.tavily": "Autoriser les recherches Tavily automatiquement",
         "settings.automation.x": "Autoriser les recherches X automatiquement",
         "settings.automation.ai_daily_limit": "Requêtes OpenAI automatiques par jour UTC",
+        "settings.automation.priority_hours": "Créneaux Plans (heures UTC)",
+        "settings.automation.priority_hint": (
+            "Plans automatiques · Chaque heure indiquée réserve deux requêtes. "
+            "Un cycle au plus par créneau, jusqu’au suivant ou minuit UTC. "
+            "Sans horaire, une comparaison reste prioritaire avec la cadence habituelle. "
+            "Les demandes manuelles sont hors plafond."
+        ),
+        "settings.automation.invalid_priority_hours": (
+            "Indiquez les heures de 0 à 23 dans l’ordre, séparées par une virgule. "
+            "Prévoyez deux requêtes par créneau ou laissez le champ vide."
+        ),
         "workspace.market_plans": "Plans de marché",
         "settings.automation.market_plans_enabled": "Afficher les plans de marché consultatifs",
         "settings.automation.market_plans_automatic": (
@@ -4010,8 +4037,24 @@ CATALOGS: dict[str, dict[str, str]] = {
             "Missing point value"),
         "monitor.scanner.reason.cfd_fx_pair_unverified": (
             "FX pair unverified"),
+        "monitor.scanner.reason.cfd_fx_rate_only": (
+            "Rate received, conversion needs a verified contract"),
+        "monitor.scanner.reason.cfd_fx_not_requested": (
+            "FX pair not requested"),
+        "monitor.scanner.reason.cfd_fx_pair_not_found": (
+            "FX pair not found"),
+        "monitor.scanner.reason.cfd_fx_quote_stale": (
+            "Stale FX quote"),
+        "monitor.scanner.reason.cfd_fx_incompatible": (
+            "Incompatible FX pair or quote"),
+        "monitor.scanner.reason.cfd_reference_not_followed": (
+            "Analysis reference outside followed contracts"),
+        "monitor.scanner.reason.cfd_commission_dated": (
+            "Verify commission for this expiry"),
+        "monitor.scanner.reason.cfd_commission_currencies": (
+            "No verified fee for IG type CURRENCIES"),
         "monitor.scanner.reason.cfd_fx_quote_missing": (
-            "Missing or stale FX price"),
+            "FX quote not received"),
         "monitor.scanner.reason.cfd_spread_missing": (
             "Contract spread unavailable"),
         "monitor.scanner.reason.cfd_commission_unverified": (
@@ -4254,6 +4297,16 @@ CATALOGS: dict[str, dict[str, str]] = {
         "settings.automation.tavily": "Authorize automatic Tavily searches",
         "settings.automation.x": "Authorize automatic X searches",
         "settings.automation.ai_daily_limit": "Automatic OpenAI requests per UTC day",
+        "settings.automation.priority_hours": "Plan slots (UTC hours)",
+        "settings.automation.priority_hint": (
+            "Automatic plans · Each hour reserves two requests. Up to one cycle per slot, "
+            "until the next slot or midnight UTC. Leave blank for the usual schedule with "
+            "one priority comparison. Manual requests are outside this limit."
+        ),
+        "settings.automation.invalid_priority_hours": (
+            "Enter increasing hours from 0 to 23 separated by commas. "
+            "Allow two requests per slot or leave the field blank."
+        ),
         "workspace.market_plans": "Market plans",
         "settings.automation.market_plans_enabled": "Show advisory market plans",
         "settings.automation.market_plans_automatic": (

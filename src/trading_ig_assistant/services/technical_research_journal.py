@@ -237,6 +237,7 @@ def _evaluation_events_for_result(
         _utc_text(evaluated_at),
     )
     contexts = dict(result.contexts)
+    audit = dict(result.input_audit)
     events: list[JournalEvent] = []
     for item in result.batch.items:
         results_by_signal = {
@@ -244,6 +245,7 @@ def _evaluation_events_for_result(
             for scanner_result in item.results
         }
         context = contexts.get(item.product.epic)
+        effective = dict(item.signal_contexts)
         for signal in item.preview.signals:
             event_id = _stable_id(
                 "technical-signal",
@@ -274,7 +276,11 @@ def _evaluation_events_for_result(
                     "status": item.preview.consensus.status.value,
                     "reason_codes": item.preview.consensus.reason_codes,
                 },
+                # Retain the original key for historical consumers. A per-signal
+                # override such as NEWS_NEUTRAL can differ from this raw projection.
                 "context": _context_payload(context),
+                "effective_context": _context_payload(effective.get(signal.signal_id, context)),
+                "input_audit": _json_value(audit.get(item.product.epic)),
                 "limitations": item.preview.limitations,
                 "resolved_strategy_profiles": tuple(
                     _json_value(profile) for profile in item.resolved_strategy_profiles

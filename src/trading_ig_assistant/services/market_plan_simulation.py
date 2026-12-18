@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
@@ -22,7 +22,11 @@ from trading_ig_assistant.domain.positions import PaperFillAssumptions, PaperQuo
 from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.domain.risk import AccountRiskState, PortfolioRiskSnapshot, RiskDecision
 from trading_ig_assistant.domain.tickets import TicketDraft
-from trading_ig_assistant.services.market_plan_service import assess_contract, update_market_plan
+from trading_ig_assistant.services.market_plan_service import (
+    assess_contract,
+    plan_conversion,
+    update_market_plan,
+)
 from trading_ig_assistant.services.risk_engine import RiskEngine
 from trading_ig_assistant.services.ticket_builder import TicketBuilder, TicketValidationError
 
@@ -173,17 +177,26 @@ def simulate_plan(
         contract.product_type is not ProductType.CASH_OR_DFB or not contract.verified_cfd
         or contract.source_market is not plan.market
     ):
-        return _blocked("CFD_UNVERIFIED", "Identité, compte ou conditions du CFD non vérifiés")
+        field = contract.missing_field or contract.qualification_issue
+        return _blocked(
+            "CFD_UNVERIFIED", "Identité, compte ou conditions du CFD non vérifiés"
+            + (f" · {field}" if field else ""),
+        )
     if contract.quote != quote:
         return _blocked("QUOTE_MISMATCH", "Le prix du CFD diffère de la cotation analysée")
     account = portfolio.account_state(_LOCAL) if portfolio else None
     if portfolio is None or account is None:
         return _blocked("PORTFOLIO_UNKNOWN", "Capital ou devise de simulation indisponible")
+    fx = plan_conversion(contract, as_of_utc)
     if (
-        contract.currency != portfolio.reference_currency or account.currency != contract.currency
-        or contract.conversion_currency != contract.currency or contract.conversion_rate != 1
+        account.currency != portfolio.reference_currency
+        or contract.conversion_currency != account.currency
+        or (contract.currency == account.currency and contract.conversion_rate != 1)
+        or (contract.currency != account.currency and fx is None)
     ):
-        return _blocked("CURRENCY_MISMATCH", "Devise du CFD et capital de simulation incompatibles")
+        return _blocked(
+            "CURRENCY_MISMATCH", "Conversion du CFD vers le capital de simulation indisponible",
+        )
     assessment = assess_contract(current, contract, as_of_utc=as_of_utc)
     if assessment.status is not ContractAssessmentStatus.COMPARABLE:
         return _blocked(assessment.reasons[0], _assessment_reason(assessment), assessment)
@@ -197,10 +210,10 @@ def simulate_plan(
     builder = TicketBuilder()
     try:
         draft = builder.build(
-            intent_id=f"simulation-{plan.plan_id}-{plan.revision}",
+            intent_id=f"simulation-{plan.plan_id}-{plan.activation_count}",
             account=_LOCAL, underlying_id=plan.market.value, signal_id=plan.plan_id,
             quote=PaperQuote(
-                quote.epic, quote.observed_at_utc, quote.bid, quote.ask, account.currency,
+                quote.epic, quote.observed_at_utc, quote.bid, quote.ask, contract.currency,
                 provenance=quote.source,
             ),
             direction=OrderDirection.BUY if buy else OrderDirection.SELL,
@@ -213,6 +226,28 @@ def simulate_plan(
         )
     except TicketValidationError:
         return _blocked("TICKET_INVALID", "Niveaux incompatibles avec les prix estimés", assessment)
+    if fx is not None and draft.estimated_gain is not None:
+        # Keep the draft in the risk book's currency. TicketBuilder.risk_request
+        # recomputes the stop from its point value, so use the loss side there.
+        loss, gain = fx.loss(draft.estimated_loss), fx.gain(draft.estimated_gain)
+        draft = replace(
+            draft, estimated_loss=loss, estimated_gain=gain,
+            reward_risk_ratio=gain / loss if loss > 0 else None,
+            spread_cost=fx.loss(draft.spread_cost), fee_estimate=fx.loss(draft.fee_estimate),
+            slippage_estimate=fx.loss(draft.slippage_estimate),
+            financing_cost=fx.loss(draft.financing_cost), point_value=fx.loss(draft.point_value),
+        )
+    if (
+        draft.estimated_gain is None or draft.estimated_gain <= 0
+        or assessment.target_gain is None or assessment.target_gain <= 0
+        or assessment.stop_risk is None or draft.estimated_loss is None
+        or round(draft.estimated_gain, 2) != round(assessment.target_gain, 2)
+        or round(draft.estimated_loss, 2) != round(assessment.stop_risk, 2)
+    ):
+        return _blocked(
+            "NET_RESULT_UNVERIFIED",
+            "Gain net non positif ou montants du ticket incohérents", assessment,
+        )
     risk = RiskEngine().evaluate(builder.risk_request(draft, maximum_ko_loss=None), portfolio)
     costs = (
         f"Perte estimée {_number(draft.estimated_loss)} {account.currency}"
@@ -222,18 +257,25 @@ def simulate_plan(
         reason = _RISK_BLOCKERS.get(risk.reasons[0].value, "Risque non validé")
         return _blocked("RISK_REJECTED", f"{reason} · {costs}", assessment, risk)
     fee_source = "barème IG DEMO" if contract.fee_minimum_notional else "paramètres"
+    conversion = (
+        f"Change EUR/USD {fx.bid} / {fx.offer} · frais estimés "
+        f"{_number(fx.fee_rate * 100)} % inclus\n"
+        if fx else ""
+    )
     fraction = draft.estimated_loss / account.equity_current * 100
     quantity = format(draft.intent.quantity.normalize(), "f").replace(".", ",")
     detail = (
         f"Ticket simulé · {'Achat' if buy else 'Vente'} {quantity} × {quote.epic}"
         f" · entrée {_number(draft.entry_price)} · stop {_number(economics.stop_exit)}"
-        f" · objectif {_number(economics.target_exit)}\n{costs}"
+        f" · limite {_number(economics.target_exit)}\n{costs}"
         f" · risque {_number(fraction)} % du capital"
         f" · gain net estimé {_number(draft.estimated_gain)} {account.currency}\n"
         f"Coûts inclus ({account.currency}) · spread {_number(draft.spread_cost)}"
         f" · commission {_number(draft.fee_estimate)} ({fee_source})"
         f" · glissement {_number(draft.slippage_estimate)}"
         f" · financement {_number(draft.financing_cost)}\n"
+        f"{conversion}Entrée {'ASK' if buy else 'BID'} · sorties {'BID' if buy else 'ASK'}"
+        " · couverture non renseignée\n"
         "Portefeuille simulé indépendant · stop non garanti · aucun envoi à IG"
     )
     return PlanSimulation(draft, "SIMULATION_READY", detail, risk, assessment)

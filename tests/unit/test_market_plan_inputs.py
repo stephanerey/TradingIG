@@ -15,10 +15,16 @@ from trading_ig_assistant.app.projections.market_plan_inputs import (
     watch_inputs,
 )
 from trading_ig_assistant.app.projections.market_plan_recommendation import research_hypotheses
+from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.domain.context_sources import ContextCategory
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
 from trading_ig_assistant.domain.market_data import Candle
-from trading_ig_assistant.domain.market_plans import ContractTerms, MarketPlanDecision, MarketQuote
+from trading_ig_assistant.domain.market_plans import (
+    ContractTerms,
+    MarketPlanDecision,
+    MarketQuote,
+)
+from trading_ig_assistant.domain.market_plans import MarketPlanScenario as LocalScenario
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.market_watch import (
     MarketWatchSnapshot,
@@ -30,6 +36,7 @@ from trading_ig_assistant.domain.market_watch import (
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.services.market_plan_service import (
+    build_level_plan,
     build_market_snapshot,
     update_market_plan,
 )
@@ -224,15 +231,12 @@ def test_five_market_packet_stays_inside_request_limit_and_links_shared_sources(
 
 def test_research_waits_for_new_quote_and_scheduled_story_does_not_arm():
     snapshot = _snapshot()
-    sent = {
-        "market": FRANCE.value,
-        "reference_epic": snapshot.reference_epic,
-        "levels": (
-            {"id": "zone", "basis": "BID", "low": "100", "high": "101", "price": "100.5"},
-            {"id": "stop", "basis": "BID", "price": "97"},
-            {"id": "target", "basis": "BID", "price": "106"},
-        ),
-    }
+    local = build_level_plan(
+        snapshot, side=SignalSide.BUY, scenario=LocalScenario.STRUCTURE_REBOUND,
+        zone_low=Decimal("100"), zone_high=Decimal("101"), invalidation=Decimal("97"),
+        target=Decimal("106"), trigger=Decimal("100"),
+    )
+    sent = dossier_market(snapshot, (local,), (), ())
     scenario = MarketPlanScenario(
         "ACTIVE",
         "LONG",
@@ -240,9 +244,9 @@ def test_research_waits_for_new_quote_and_scheduled_story_does_not_arm():
         "BID",
         "ENTER_ZONE",
         None,
-        "zone",
-        "stop",
-        "target",
+        f"{local.plan_id}:zone",
+        f"{local.plan_id}:invalidation",
+        f"{local.plan_id}:target",
         15,
         ("Nouvelle cotation",),
         "Cassure du support",
@@ -260,7 +264,10 @@ def test_research_waits_for_new_quote_and_scheduled_story_does_not_arm():
     )
     received_at = NOW + timedelta(seconds=1)
     dossier = {"markets": [sent], "sources": []}
-    (plan,) = research_hypotheses(analysis, dossier, {FRANCE: snapshot}, received_at)[FRANCE]
+    assert not research_hypotheses(analysis, dossier, {FRANCE: snapshot}, received_at)[FRANCE]
+    (plan,) = research_hypotheses(
+        analysis, dossier, {FRANCE: snapshot}, received_at, current_plans={FRANCE: (local,)},
+    )[FRANCE]
     assert plan.decision is MarketPlanDecision.WAIT and not plan.alert_armed
     assert plan.origin == "ai" and plan.created_at_utc == received_at
     quote_at = received_at + timedelta(seconds=1)
@@ -277,5 +284,6 @@ def test_research_waits_for_new_quote_and_scheduled_story_does_not_arm():
             {**dossier, "sources": [far]},
             {FRANCE: snapshot},
             received_at,
+            current_plans={FRANCE: (local,)},
         )
         assert distant[FRANCE] == ()

@@ -220,3 +220,40 @@ def test_plan_costs_are_opt_in_and_round_trip_independently_of_order_mode(tmp_pa
         assert not load_config(path).trading_preferences.plan_estimates
     finally:
         shell.close()
+
+
+def test_priority_hours_are_explicit_and_survive_restart_with_existing_settings(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    path = tmp_path / "settings.json"
+    initial = TradingPreferences(market_plans_automatic=True, ai_daily_limit=10)
+    legacy = initial.to_file_dict()
+    del legacy["market_plans_priority_hours_utc"]
+    assert TradingPreferences.from_mapping(legacy) == initial
+    save_config(AppConfig(trading_preferences=initial), path)
+    shell, panel, plans, _ = _open_shell(path)
+    try:
+        app.processEvents()
+        assert panel.priority_hours.text() == "" and plans._preferences.plan_priority == ()
+        for invalid in ("25", "7,7", "12,10", "0,4,8,12,16,20", "9:45"):
+            panel.priority_hours.setText(invalid)
+            panel.save.click()
+            assert "heures" in panel._notice.text()
+            assert load_config(path).trading_preferences == initial
+        panel.priority_hours.setText("06, 10, 14, 18")
+        panel.save.click()
+        expected = replace(initial, market_plans_priority_hours_utc=(6, 10, 14, 18))
+        assert plans._preferences == load_config(path).trading_preferences == expected
+    finally:
+        shell.close()
+    shell, panel, plans, _ = _open_shell(path)
+    try:
+        app.processEvents()
+        assert panel.priority_hours.text() == "06, 10, 14, 18"
+        assert not panel._notice.text()
+        assert plans._preferences.plan_priority == (6, 10, 14, 18)
+        panel.market_plans_automatic.click()
+        panel.save.click()
+        assert plans._preferences.plan_priority is None
+        assert plans._preferences.market_plans_priority_hours_utc == (6, 10, 14, 18)
+    finally:
+        shell.close()

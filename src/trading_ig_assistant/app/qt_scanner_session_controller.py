@@ -11,12 +11,18 @@ from typing import Protocol
 
 from PyQt5 import QtCore
 
-from trading_ig_assistant.adapters.ig_manual_demo import PILOT_CURRENCY, PILOT_EPIC
+from trading_ig_assistant.adapters.ig_manual_demo import (
+    PILOT_CURRENCY,
+    PILOT_EPIC,
+    demo_commodity_fee_kind,
+)
 from trading_ig_assistant.app.config import AppConfig, IGEnvironment
 from trading_ig_assistant.app.projections.scanner_assisted_news import (
     DEMO_ASSISTED_NEWS_PROVENANCE,
     demo_news_by_market,
     demo_news_scope,
+    has_unresolved_ai_direction,
+    neutral_coverage_gaps,
 )
 from trading_ig_assistant.app.projections.scanner_context import scanner_watch_evidence
 from trading_ig_assistant.app.projections.scanner_exact_cfd import exact_cfd_context
@@ -40,6 +46,7 @@ from trading_ig_assistant.domain.market_navigation import (
     INITIAL_IG_REFERENCE_EPICS,
     IGProductMarketBinding,
 )
+from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
 from trading_ig_assistant.domain.products import (
@@ -70,6 +77,8 @@ from trading_ig_assistant.services.scanner_profile_resolver import (
     resolve_scanner_profiles_from_catalog,
 )
 from trading_ig_assistant.services.scanner_runtime_batch_service import (
+    ScannerInputAudit,
+    ScannerNewsReading,
     ScannerRuntimeBatchResult,
     ScannerRuntimeBatchService,
 )
@@ -113,6 +122,7 @@ class ScannerSessionController(QtCore.QObject):
 
     error = QtCore.pyqtSignal(str)
     _chart_batch_ready = QtCore.pyqtSignal(object)
+    contract_minutes = QtCore.pyqtSignal(int, str, object)
 
     def __init__(
         self,
@@ -374,6 +384,10 @@ class ScannerSessionController(QtCore.QObject):
         )
         if observed is None:
             return
+        if exact_variant:
+            self.contract_minutes.emit(
+                self._runtime.generation_id, value.epic, closed_continuous_candles(series),
+            )
         if fallback:
             required = self._required_closed_candles_for_underlying(
                 exact_binding.canonical_underlying_id, connection.current_account_id,
@@ -476,6 +490,8 @@ class ScannerSessionController(QtCore.QObject):
         fee_sources = {}
         point_values = {}
         fx_rates = {}
+        observed_rates = {}
+        simultaneous_spreads = {}
         for row, product in zip(catalogue, products, strict=True):
             if product.product_type is not ProductType.CASH_OR_DFB:
                 continue
@@ -504,6 +520,7 @@ class ScannerSessionController(QtCore.QObject):
             if quote is None and pilot and connection.environment is IGEnvironment.DEMO:
                 quote = self._runtime.read_manual_demo_quote(generation)
             exact_spread = quote.spread_at(now) if quote is not None else None
+            simultaneous_spreads[row.epic] = exact_spread
             if (pilot and connection.environment is IGEnvironment.DEMO) or row.epic in followed:
                 spreads[row.epic] = exact_spread
             configured = self._config.scanner_execution_costs.fee_for_product_type(
@@ -519,40 +536,66 @@ class ScannerSessionController(QtCore.QObject):
                     issues.append("CFD_SPREAD_MISSING")
                 if not account_currency or not currency:
                     issues.append("CFD_CURRENCY_UNVERIFIED")
-            if configured and point_value is None:
-                fees[row.epic] = None
-                continue
+            if configured is None and not demo_commodity_fee_kind(contract, connection.environment):
+                if row.epic not in followed:
+                    issues.append("CFD_REFERENCE_NOT_FOLLOWED")
+                elif (contract.expiry if contract else row.expiry) not in (None, "-", "DFB"):
+                    issues.append("CFD_COMMISSION_DATED")
+                elif (
+                    contract.instrument_type if contract else row.instrument_type
+                ) == "CURRENCIES":
+                    issues.append("CFD_COMMISSION_CURRENCIES")
             fx = None
-            if row.epic in followed and account_currency and currency != account_currency:
-                if currency:
-                    fx = cfd_fx_rate(
-                        account_currency, currency,
-                        self._runtime.read_cfd_fx_quote(
-                            generation, connection, account_currency, currency,
-                        ), now,
-                    )
-                if fx is None:
-                    if currency:
-                        issues.append(self._runtime.cfd_fx_blocker(
-                            generation, connection, account_currency, currency,
-                        ))
+            # A public menu can identify a useful pair even when the first row
+            # uses the account currency. It never certifies a dealing currency.
+            lookup = (
+                row.fx_lookup_currency if contract is None and row.cfd_issue and not pilot
+                else currency
+            )
+            if row.epic in followed and account_currency and lookup != account_currency:
+                if not lookup:
+                    if row.cfd_issue == "CFD_CURRENCY_UNVERIFIED":
+                        issues.append("CFD_FX_NOT_REQUESTED")
                     fees[row.epic] = None
                     continue
-                fx_rates[row.epic] = fx
+                fx_quote = self._runtime.read_cfd_fx_quote(
+                    generation, connection, account_currency, lookup,
+                )
+                fx = cfd_fx_rate(account_currency, lookup, fx_quote, now)
+                if fx is None:
+                    blocker = self._runtime.cfd_fx_blocker(
+                        generation, connection, account_currency, lookup,
+                    )
+                    if fx_quote and fx_quote.spread_at(now) is None:
+                        blocker = "CFD_FX_QUOTE_STALE"
+                    issues.append(blocker or "CFD_FX_INCOMPATIBLE")
+                    fees[row.epic] = None
+                    continue
+                observed_rates[row.epic] = fx
+                if row.cfd_issue and contract is None and not pilot:
+                    issues.append("CFD_FX_RATE_ONLY")
+                else:
+                    fx_rates[row.epic] = fx
+            if (configured and point_value is None) or (
+                row.epic in followed and not pilot and row.cfd_issue and contract is None
+            ):
+                # A watch-only price pair can never validate incomplete IG metadata.
+                fees[row.epic] = None
+                continue
             fee = resolve_cash_cfd_fee(
                 configured, environment=connection.environment,
                 account_currency=account_currency, contract_currency=currency,
                 asset_class=asset_class, expiry=contract.expiry if contract is not None else None,
                 exact_followed_contract=contract is not None and row.epic in followed,
                 size=contract.minimum_size if contract is not None else None,
-                point_value=point_value, fx_rate=fx,
+                point_value=point_value, fx_rate=fx, contract=contract,
                 prices=((quote.bid, quote.offer) if quote is not None and exact_spread is not None
                         else ()),
             )
             fees[row.epic] = fee.per_unit_per_side if fee is not None else None
             if fee is not None:
                 fee_sources[row.epic] = fee.source
-            elif not issues:
+            elif not issues or "CFD_REFERENCE_NOT_FOLLOWED" in issues:
                 issues.append("CFD_COMMISSION_UNVERIFIED")
         scoring = self._config.scanner_scoring
         weights = {
@@ -653,8 +696,75 @@ class ScannerSessionController(QtCore.QObject):
             demo_assisted_watch=demo_assisted_watch,
             demo_neutral_watch=demo_neutral_watch,
         )
+        # Freeze only public facts now, before the queued analysis can outlive
+        # a catalogue or news refresh. Never feed the comparison back into scan().
+        input_audit = []
+        if self._research_recorder is not None:
+            rows = {row.epic: row for row in catalogue}
+            intraday = {
+                entry.market: entry for entry in sentiments
+                if entry.horizon is SentimentHorizon.INTRADAY
+            }
+            for binding in (binding_registry or self._bindings).bindings():
+                epic = binding.product_epic
+                row = rows.get(epic)
+                if row is None:
+                    continue
+                market = binding.canonical_underlying_id
+                deterministic = intraday.get(market)
+                comparison = assessments.get(market) if assessments else None
+                policy = "NO_COMPARISON"
+                if comparison:
+                    policy = "COMPARISON_ONLY"
+                    if (
+                        market is CanonicalUnderlyingId.FRANCE_40 and demo_assisted_watch
+                        and not demo_assisted_watch.neutral_coverage
+                    ):
+                        policy = "DEMO_PILOT_DIRECTION_ELIGIBLE"
+                    elif has_unresolved_ai_direction(comparison, market, now):
+                        policy = "NEUTRAL_WITHHELD"
+                input_audit.append((epic, ScannerInputAudit(
+                    market=market.value,
+                    reference_epic=dict(INITIAL_IG_REFERENCE_EPICS).get(
+                        market, binding.reference_epic,
+                    ),
+                    series_epic=binding.reference_epic,
+                    followed=epic in followed, exact_series=binding.reference_epic == epic,
+                    deterministic=ScannerNewsReading(
+                        deterministic.score, deterministic.bias.value, deterministic.confidence,
+                        deterministic.contradictory, deterministic.as_of_utc,
+                        calendar_covered=deterministic.calendar_covered,
+                    ) if deterministic else None,
+                    comparison=ScannerNewsReading(
+                        comparison.score, comparison.bias.value, comparison.confidence,
+                        comparison.contradictory, comparison.as_of_utc, comparison.expires_at_utc,
+                        evaluated_at_utc=comparison.evaluated_at_utc,
+                    ) if comparison else None,
+                    assisted_policy=policy,
+                    missing_neutral_sources=(
+                        neutral_coverage_gaps(watch, market, now=now)
+                        if assessments is not None and isinstance(market, CanonicalUnderlyingId)
+                        else None
+                    ),
+                    verified_type=row.cfd_terms.instrument_type if row.cfd_terms else None,
+                    verified_expiry=row.cfd_terms.expiry if row.cfd_terms else None,
+                    verified_unit=row.cfd_terms.unit if row.cfd_terms else None,
+                    verified_scaling_factor=row.cfd_terms.scaling_factor if row.cfd_terms else None,
+                    account_issue=row.cfd_account.issue if row.cfd_account else None,
+                    account_detail=row.cfd_account.detail if row.cfd_account else None,
+                    account_field=row.cfd_account.field if row.cfd_account else None,
+                    native_issue=row.cfd_native.issue if row.cfd_native else None,
+                    native_detail=row.cfd_native.detail if row.cfd_native else None,
+                    native_field=row.cfd_native.field if row.cfd_native else None,
+                    fx_lookup_currency=row.fx_lookup_currency, fx_rate=observed_rates.get(epic),
+                    fee_source=fee_sources.get(epic), fee_per_unit_per_side=fees.get(epic),
+                    point_value=row.cfd_terms.point_value if row.cfd_terms else None,
+                    simultaneous_spread=simultaneous_spreads.get(epic),
+                    cost_issues=tuple(dict.fromkeys(cost_issues.get(epic, ()))),
+                )))
         publish = partial(
             self._publish_analysis, generation=generation, connection=connection,
+            input_audit=tuple(input_audit),
             account_id=connection.current_account_id, environment=connection.environment,
             binding_registry=binding_registry or self._bindings, now=now,
             provenance_marker=provenance_marker, update_market_rows=update_market_rows,
@@ -674,6 +784,7 @@ class ScannerSessionController(QtCore.QObject):
         environment: IGEnvironment, account_id: str | None,
         binding_registry: IGProductMarketBindingRegistry, now: datetime,
         provenance_marker: str | None, update_market_rows: bool,
+        input_audit: tuple[tuple[str, ScannerInputAudit], ...] = (),
     ) -> None:
         if (
             self._runtime.active_ig_connection is not connection
@@ -719,7 +830,7 @@ class ScannerSessionController(QtCore.QObject):
         if published and self._research_recorder is not None:
             try:
                 self._research_recorder.record(
-                    result,
+                    replace(result, input_audit=input_audit),
                     environment=environment,
                     account_id=account_id,
                 )

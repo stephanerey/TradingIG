@@ -324,7 +324,8 @@ def test_exact_price_to_automatic_scanner_with_fake_broker(
     assert row.reference_epic == epic and row.underlying_id == identity
     if ".NOFX." in epic or ".STALE." in epic:
         assert row.observed_candles == 30 and row.recommendation != "candidate"
-        assert "CFD_FX_PAIR_UNVERIFIED" in row.reason_codes
+        expected = "CFD_FX_QUOTE_STALE" if ".STALE." in epic else "CFD_FX_NOT_REQUESTED"
+        assert expected in row.reason_codes
         assert not broker.writes
         return
     assert row.observed_candles == 30 and row.recommendation == "candidate", row.reason_codes

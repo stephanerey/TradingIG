@@ -277,6 +277,10 @@ def test_cycle_expired_at_180_seconds(cycle):
     cycle.click()
     assert cycle.controller.analysis is None and not any(cycle.controller.assisted.values())
     assert "expiré" in cycle.panel.status.text()
+    assert cycle.controller.late_report.analysis.summary == "Couverture partielle"
+    assert cycle.controller.late_report.status == "late"
+    assert cycle.controller.late_report.analysis.priority_market is None
+    assert cycle.controller.last_report is None
 
 
 def test_automatic_web_failure_releases_unsent_phase(tmp_path):
@@ -319,7 +323,10 @@ def test_click_with_automation_checked_never_reserves_or_reschedules(tmp_path, l
         cycle.click()
         assert c.analysis and c._preferences.market_plans_automatic
         assert (c._last_request, c._next_automatic) == before
-        assert len(cycle.calls) == 4
+        assert [call[0] for call in cycle.calls] == ["web", "synthesis", "synthesis"]
+        refreshed = json.loads(cycle.packets[-1]["input"])["dossier"]
+        assert refreshed["reused_research_at_utc"] == AT.isoformat()
+        assert refreshed["as_of_utc"] != refreshed["reused_research_at_utc"]
         assert all(item.origin == "manual" for item in cycle.activity.recent())
         assert len([e for e in cycle.journal.list_events()
                     if e.event_type.startswith("market_watch_openai_reservation")]) == used
@@ -487,5 +494,126 @@ def test_delayed_archive_read_cannot_hide_a_returned_synthesis_unit(tmp_path, mo
         assert status(max_requests_per_day=2, now_utc=cycle.now()).remaining == 1
     finally:
         resume.set()
+        cycle.close()
+        app.processEvents()
+
+@pytest.mark.parametrize("phase", ["web", "synthesis"])
+def test_auto_permission_change_during_phase_releases_only_unsent_units(tmp_path, phase):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    cycle = Replay(tmp_path / "settings-change.sqlite", automatic=True, limit=10)
+    controller = cycle.controller
+    started, resume = Event(), Event()
+    send = cycle.send
+
+    def blocking(*args):
+        reply = send(*args)
+        if cycle.calls[-1][0] == phase:
+            started.set()
+            assert resume.wait(5)
+        return reply
+
+    cycle.send = blocking
+    try:
+        cycle.start()
+        controller.ingest_quote(Quote(
+            controller.references[0][1], 100, 101, timestamp_ms=int(AT.timestamp() * 1000),
+        ))
+        controller._tick()
+        wait_until(started.is_set)
+        controller.config.trading_preferences = replace(
+            controller.config.trading_preferences, market_plans_automatic=False, ai_daily_limit=4,
+        )
+        controller.set_preferences()
+        assert controller.next_automatic is None
+        assert controller._research.cancelled.is_set()
+        resume.set()
+        wait_until(lambda: controller.can_analyze and controller._archive is None)
+        controller._tick()
+        wait_until(lambda: controller._archive is None)
+        assert not controller.analysis and not any(controller.assisted.values())
+        assert not controller._cached and controller.last_report is None
+        sent = 1 if phase == "web" else 2
+        assert len(cycle.calls) == sent
+        assert controller._allowance.remaining == 4 - sent
+        releases = [
+            event for event in cycle.journal.list_events()
+            if event.event_type == "market_watch_openai_reservation_released"
+        ]
+        assert len(releases) == 2 - sent
+        cycle_event, = [
+            event for event in cycle.journal.list_events()
+            if event.event_type == "market_plan_cycle"
+        ]
+        assert cycle_event.payload["status"] == "cancelled"
+        assert cycle_event.payload["sent"] == sent
+        if phase == "synthesis":
+            assert controller.late_report.status == "late"
+    finally:
+        resume.set()
+        cycle.close()
+        app.processEvents()
+
+
+def test_four_automatic_utc_slots_compare_five_markets_and_protect_shared_budget(tmp_path):
+    from trading_ig_assistant.domain.context_sources import ContextCategory
+    from trading_ig_assistant.domain.market_sentiment import SentimentHorizon
+    from trading_ig_assistant.domain.market_watch import WatchItem
+    from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
+    from trading_ig_assistant.services.market_news_analysis import MarketNewsAnalysisRequest
+    from trading_ig_assistant.services.market_watch_service import MarketWatchService
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    cycle = Replay(tmp_path / "schedule.sqlite", automatic=True, limit=10)
+    controller = cycle.controller
+    hours = (8, 11, 14, 18)
+    controller.config.trading_preferences = replace(
+        controller.config.trading_preferences, market_plans_priority_hours_utc=hours,
+    )
+    controller.set_preferences()
+    watch = MarketWatchService((), cycle.journal, now=cycle.now)
+    try:
+        cycle.start()
+        assert controller.next_automatic == AT.replace(hour=8, minute=0)
+        market = CanonicalUnderlyingId.FRANCE_40
+        for index in range(3):
+            cycle.elapsed = index * 300
+            at = cycle.now()
+            item = WatchItem(
+                f"item-{index}", f"Release {index}", "Public statistics",
+                "https://example.test/news", ContextCategory.GROWTH, at,
+                published_at_utc=at - timedelta(minutes=10), markets=(market,),
+            )
+            request = MarketNewsAnalysisRequest(
+                market, SentimentHorizon.INTRADAY, (item,), at, at + timedelta(minutes=10),
+                "fixture", 600, "fr",
+            )
+            lease = watch.claim_automatic_news(
+                request, max_requests_per_day=10, now_utc=at,
+                priority_hours_utc=controller.config.trading_preferences.plan_priority,
+            )
+            if index < 2:
+                assert lease.reason == "reserved"
+                lease.mark_sent()
+                lease.release()
+            else:
+                assert lease.reason == "reserved_for_plans"
+        for index, hour in enumerate(hours):
+            cycle.elapsed = (AT.replace(hour=hour, minute=0) - AT).total_seconds()
+            controller.ingest_quote(Quote(
+                controller.references[0][1], 100, 101,
+                timestamp_ms=int(cycle.now().timestamp() * 1000),
+            ))
+            controller._tick()
+            wait_until(lambda: controller.can_analyze and controller._archive is None)
+            assert controller.analysis is not None
+            assert len(controller.analysis.plans) == 5
+            assert controller._allowance.remaining == 8 - (index + 1) * 2
+            assert [call[0] for call in cycle.calls] == ["web", "synthesis"] * (index + 1)
+            assert not any(controller.assisted.values())
+        tomorrow = (AT + timedelta(days=1)).replace(hour=hours[0], minute=0)
+        assert controller.next_automatic == tomorrow
+        assert len(cycle.activity.recent()) == 8
+        assert all(attempt.origin == "automatic" for attempt in cycle.activity.recent())
+    finally:
         cycle.close()
         app.processEvents()

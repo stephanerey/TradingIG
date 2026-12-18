@@ -1,5 +1,29 @@
 # CURRENT_STATE.md — TradingIG
 
+## Scanner DÉMO après relance · 18 décembre 2026
+
+- [Diagnostic, tests et relevés par contrat](TradingIG_Diagnostic_20261218.md).
+  De 08 h 19 à 09 h 30 à Paris, les coûts ont été calculés pour les 200 évaluations
+  directionnelles. Le contexte manque dans 52 cas sur le Nasdaq et 38 sur France 40.
+  Aucun candidat. Les Plans ont leur propre circuit de simulation.
+
+## Plans et chiffrage par contrat · 18 décembre 2026
+
+- [Recette locale et preuves](codex/tasks/2026-12-18_analyse-simulation/verification.md).
+  Les fiches distinguent les cinq références et les contrats suivis. Une
+  activation journalise un brouillon local ou sa cause de refus. Le Scanner
+  conserve son circuit d’exécution et ses seuils.
+- Ordonnancement IA optionnel dans les préférences, validité des zones
+  vérifiée au départ et au retour, historique consultable après expiration.
+- Le rejeu du 17 identifie 39 blocages sur 56 premières activations. Les 17
+  autres manquent de preuves. Les [contrôles de la nuit du 18](codex/tasks/2026-12-18_cfd-nuit/verification.md)
+  couvrent les fiches DÉMO du catalogue et les séries PRICE séparées IEN et FWE3.
+  Le rejeu IEN atteint le seuil sur deux minutes avec un change fictif.
+  Les prix d’achat de clôture restent hors zone. Après relance,
+  le Scanner accepte le change EUR/USD. Les hypothèses de coûts des Plans
+  restent à vérifier séparément.
+  Aucun accès IG ou IA réel pendant la recette, aucune activation LIVE.
+
 ## Diagnostic du Scanner DÉMO · soirée du 17 décembre 2026
 
 - De 16 h 27 à 20 h 45 à Paris, 980 évaluations directionnelles sur les quatre

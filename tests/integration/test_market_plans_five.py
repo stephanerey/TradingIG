@@ -245,8 +245,9 @@ def test_five_fresh_markets_and_five_abstentions_from_raw_chart_ticks(tmp_path):
         for market in references:
             idea, = controller.assisted[market]
             assert idea.reason == "AWAIT_NEW_QUOTE"
-            assert idea.expires_at_utc - idea.created_at_utc == timedelta(hours=1)
-            assert idea.entry_until_utc - idea.created_at_utc == timedelta(minutes=15)
+            source = next(p for p in controller.plans[market] if p.side is idea.side)
+            assert idea.expires_at_utc == idea.entry_until_utc == source.entry_until_utc
+            assert idea.entry_until_utc - idea.created_at_utc == timedelta(minutes=14, seconds=57)
             assert not controller.simulation(idea, controller.terms()[market]).ticket
         cycle.elapsed = -60
         controller.set_watch(_watch(feeds))
@@ -269,6 +270,11 @@ def test_five_fresh_markets_and_five_abstentions_from_raw_chart_ticks(tmp_path):
             assert cycle.window.daily.open_market(market.value)
             record = panel.row_for(market.value)
             assert record.simulated_epic == epic
+            idea, = controller.assisted[market]
+            receipts = [e.payload for e in controller.receipts[market]
+                        if e.payload["plan_id"] == idea.plan_id]
+            assert len(receipts) == 1 and receipts[0]["draft"]["gain"]
+            assert receipts[0]["reason"] == "SIMULATION_READY"
             assert record.alert_active and record.name in panel.alert.text()
             assert all(other.name not in panel.alert.text() for other in panel.rows
                        if other.market != market.value)
@@ -353,7 +359,10 @@ def test_five_fresh_markets_and_five_abstentions_from_raw_chart_ticks(tmp_path):
         cycle.elapsed = 15 * 60 - 120 + 3
         controller._tick()
         wait_until(lambda: controller._archive is None)
-        assert controller.analysis and controller.analysis.priority_market is None
+        assert controller.analysis is None
+        assert controller.last_report.status == "expired"
+        assert not any(row.simulated_epic for row in panel.rows)
+        assert "Historique expiré" in panel.detail.toPlainText()
         assert all(p.decision.value == "DISCARDED"
                    for ps in controller.assisted.values() for p in ps)
         assert not panel.alert.text()
@@ -413,7 +422,7 @@ def test_daily_manual_retry_keeps_technical_readout_with_zero_auto_quota(tmp_pat
         assert cycle.controller._preferences.ai_daily_limit == 0
         assert cycle.controller._preferences.market_plans_automatic
         assert panel.row_for("US_TECH_100").scenario_key == before
-        assert panel.row_for("US_TECH_100").opinion == "—"
+        assert panel.row_for("US_TECH_100").opinion == "Échec · TIMEOUT"
         assert "M5" in panel.detail.toPlainText()
         panel.more.click()
         app.processEvents()
@@ -429,6 +438,91 @@ def test_daily_manual_retry_keeps_technical_readout_with_zero_auto_quota(tmp_pat
         assert "0 plan exploitable" in panel.status.text()
         assert cycle.window.daily.selection.market == "US_TECH_100"
         assert not panel.alert.text()
+    finally:
+        cycle.close()
+        app.processEvents()
+
+
+def test_four_favourites_choose_their_own_card_without_ai_or_scanner(tmp_path):
+    from trading_ig_assistant.domain.market_data import Candle
+    from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    proof = Path(os.environ["TRADINGIG_PROOF_DIR"]) if os.getenv("TRADINGIG_PROOF_DIR") else None
+    if proof:
+        proof.mkdir(exist_ok=True, parents=True)
+        ThemeManager().apply(app)
+    cycle = Replay(tmp_path / "four.sqlite", elapsed=-120, desktop=True)
+    try:
+        refs = _configure(cycle)
+        c = cycle.controller
+        ien, oil = "IX.D.NASDAQ.IEN.IP", "EN.D.CL.FWE3.IP"
+        gold, france = refs[CanonicalUnderlyingId.SPOT_GOLD], refs[CanonicalUnderlyingId.FRANCE_40]
+        follows = (ien, gold, france, oil)
+        c.set_followed(follows)
+        detail = {}
+        for epic, name, kind in (
+            (ien, "US Tech 100 · IEN", "INDICES"),
+            (oil, "Pétrole US · FWE3", "COMMODITIES"),
+            (gold, "Or Spot", "CURRENCIES"),
+            (france, "France 40", "INDICES"),
+        ):
+            data = _instrument(epic, kind)
+            if epic == ien:
+                data["instrument"]["currencies"] = [{"code": "USD", "isDefault": False}]
+            if epic == oil:
+                data["instrument"]["expiry"] = "JAN-27"
+            detail[epic] = MarketDetails(epic, name, data)
+        job = SimpleNamespace(
+            generation=1, received_at=cycle.now(), summaries=(), details=detail,
+            connection=SimpleNamespace(
+                adapter=None, environment=IGEnvironment.DEMO, current_account_id="OFFLINE",
+            ),
+        )
+        cycle.window._on_catalogue(_merge_followed_details(
+            CatalogueVM(1, None, (), Availability.READY, cycle.now()), job,
+        ))
+        cycle.start()
+        daily = cycle.window.daily
+        daily.set_market(followed=tuple(FollowedMarketRow(k, detail[k].instrument_name)
+                                        for k in follows))
+        daily.list_scope.setCurrentIndex(0)
+        for offset, epic in enumerate(follows):
+            price = D(1000 * (offset + 1))
+            _price(cycle, epic, price + 4)
+            bars = tuple(
+                Candle(cycle.now() - timedelta(minutes=i), price + 3, price + 9,
+                       price, price + 4) for i in range(90, 0, -1)
+            )
+            if epic in (ien, oil):
+                c.ingest_contract_minutes(1, epic, bars)
+            else:
+                market = next(m for m, ref in refs.items() if ref == epic)
+                c._accept_minutes({market: bars}, ())
+        c._publish()
+        assert len(cycle.panel.rows) == 5 and len(daily._followed) == 4
+        assert not cycle.calls and not daily._opportunities
+        for epic, check in (
+            (gold, "CURRENCIES"), (france, "BID 3004,00"),
+            (oil, "JAN-27"), (ien, "instrument.currencies[].isDefault"),
+        ):
+            assert daily.open_product(daily._products[epic])
+            app.processEvents()
+            card = cycle.panel.detail.toPlainText()
+            assert check in card, card
+            assert "Zone BID" in card and "en zone" in card and "clôture M1" in card
+            assert "aucun envoi à IG" in card and "Ticket simulé" not in card
+            if epic == ien:
+                assert "change non certifiable" in card and "BID 1004,00" in card
+                assert "IX.D.NASDAQ.IFD.IP" in card and "non transposables" in card
+                assert "BID 3004,00" not in card
+            if proof:
+                tag = {ien: "ien", france: "france", oil: "fwe3", gold: "gold"}[epic]
+                (proof / f"card-{tag}.txt").write_text(card, encoding="utf-8")
+                if epic == ien:
+                    assert cycle.window.grab().save(str(proof / "favourites.png"))
+                    assert cycle.panel.grab().save(str(proof / "favourites-panel.png"))
+        assert not cycle.calls
     finally:
         cycle.close()
         app.processEvents()

@@ -28,6 +28,7 @@ from trading_ig_assistant.domain.market_plans import (
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment, SentimentHorizon
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductDirection, ProductType
+from trading_ig_assistant.services.cfd_fx import IG_FR_STANDARD_CONVERSION_RATE, CfdFxRate
 from trading_ig_assistant.services.indicator_service import atr
 from trading_ig_assistant.services.scanner_preview_service import default_scanner_strategy_profile
 
@@ -434,6 +435,14 @@ def _trigger_matches(plan: MarketPlan, snapshot: MarketSnapshot, price: Decimal)
 
 def _revise(plan: MarketPlan, snapshot: MarketSnapshot, **changes: object) -> MarketPlan:
     changes.setdefault("next_review_at_utc", None)
+    # A missing feed (including at restart) is not evidence that price left the zone.
+    # Stay in WAIT without a ticket. Only an observed exit can start a new episode.
+    was_active = plan.decision is MarketPlanDecision.ACTIVE or plan.activation_suspended
+    changes["activation_suspended"] = (
+        was_active and changes.get("reason") == "FRESH_REFERENCE_UNAVAILABLE"
+    )
+    if changes.get("decision") is MarketPlanDecision.ACTIVE and not was_active:
+        changes["activation_count"] = plan.activation_count + 1
     updated = replace(plan, **changes)
     revision = plan.revision + (replace(updated, economics=plan.economics) != plan)
     return replace(updated, revision=revision, snapshot_id=snapshot.snapshot_id,
@@ -489,6 +498,10 @@ def assess_contract(
     if terms.account_accessible is False or terms.tradeable is False:
         return ContractAssessment(plan.plan_id, terms, incompatible, None, ("PRODUCT_UNAVAILABLE",))
     if terms.product_type is ProductType.CASH_OR_DFB:
+        if terms.epic != plan.reference_epic:
+            return ContractAssessment(
+                plan.plan_id, terms, incompatible, None, ("EXACT_STRUCTURE_REQUIRED",),
+            )
         return _assess_cfd(plan, terms, as_of_utc, minimum_ratio)
     if terms.product_type in (ProductType.BARRIER, ProductType.OPTION):
         return _assess_derivative(plan, terms, as_of_utc, reference_quote)
@@ -514,6 +527,20 @@ def _contract_rank(assessment: ContractAssessment) -> tuple[bool, Decimal, str]:
     return rejected, -(ratio or _ZERO), assessment.epic
 
 
+def plan_conversion(terms: ContractTerms, at: datetime) -> CfdFxRate | None:
+    """Only a live, normalized two-way DEMO quote can price these USD favourites."""
+    quote = terms.eur_usd
+    if (
+        quote is None or quote.epic != "CS.D.EURUSD.CEF.IP"
+        or quote.source != "DEMO_PRICE_EUR_USD" or not quote.is_fresh_at(at)
+        or terms.conversion_currency != "EUR" or terms.currency != "USD"
+        or terms.epic not in ("CS.D.CFEGOLD.CEF.IP", "IX.D.NASDAQ.IEN.IP")
+        or not terms.verified_cfd or not terms.followed
+    ):
+        return None
+    return CfdFxRate("EUR", "USD", quote.bid, quote.ask, IG_FR_STANDARD_CONVERSION_RATE)
+
+
 def _assess_cfd(
     plan: MarketPlan, terms: ContractTerms, at: datetime, minimum_ratio: Decimal,
 ) -> ContractAssessment:
@@ -537,6 +564,7 @@ def _assess_cfd(
     additional_cost = commission * Decimal(2) * size + financing + slippage * Decimal(2) * units
     economy = _cfd_geometry(plan, quote, minimum_ratio=minimum_ratio,
                             additional_cost=additional_cost / units)
+    fx = plan_conversion(terms, at)
     if terms.fee_minimum_notional is not None:
         # A published commission also has to cover the projected closing transaction.
         adverse = slippage if plan.side is SignalSide.BUY else -slippage
@@ -544,25 +572,42 @@ def _assess_cfd(
             quote.bid, economy.entry + adverse, economy.stop_exit - adverse,
             economy.target_exit - adverse,
         )
-        if minimum_fill * units < terms.fee_minimum_notional:
+        notional = minimum_fill * units
+        if fx:
+            notional = fx.minimum_notional(notional)
+        if notional < terms.fee_minimum_notional:
             return ContractAssessment(
                 plan.plan_id, terms, ContractAssessmentStatus.UNAVAILABLE,
                 plan.side, ("TRADING_COSTS_UNKNOWN",),
             )
     economy = replace(economy, assumptions=(*economy.assumptions, "MINIMUM_CONTRACT_SIZE_ESTIMATE"))
-    worthwhile = economy.reward_risk is not None and economy.reward_risk >= minimum_ratio
+    rate = terms.conversion_rate if terms.conversion_currency is not None else Decimal(1)
+    if fx:
+        rate = fx.loss(Decimal(1))
+        # Keep levels and point geometry native. Apply the respective sides once
+        # to the final PnL and test the unchanged reward/risk floor after FX.
+        if economy.reward_risk is not None and economy.reward_points > 0:
+            economy = replace(
+                economy, reward_risk=fx.gain(economy.reward_points) / fx.loss(economy.risk_points),
+                assumptions=(*economy.assumptions, "EUR_USD_CONVERSION_INCLUDED"),
+            )
+    assert rate is not None
+    target = economy.reward_points * units
+    target_gain = fx.gain(target) if fx and target > 0 else target * rate
+    worthwhile = (
+        economy.reward_points > 0 and economy.reward_risk is not None
+        and economy.reward_risk >= minimum_ratio
+    )
     status = ContractAssessmentStatus.COMPARABLE if worthwhile else (
         ContractAssessmentStatus.REJECT_AT_PRICE
     )
-    rate = terms.conversion_rate if terms.conversion_currency is not None else Decimal(1)
-    assert rate is not None
     reason = "COMPARABLE_AT_MINIMUM_SIZE" if worthwhile else (
         "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
     )
     return ContractAssessment(
         plan.plan_id, terms, status, plan.side, (reason,),
         economy, economy.risk_points * units * rate if economy.risk_points > 0 else None,
-        economy.reward_points * units * rate, currency=terms.conversion_currency or terms.currency,
+        target_gain, currency=terms.conversion_currency or terms.currency,
         risk_gap=True, quoted_spread_amount=quote.spread * units * rate,
         additional_cost_amount=additional_cost * rate,
     )
@@ -654,7 +699,10 @@ def _contract_price_reasons(terms: ContractTerms, at: datetime) -> tuple[str, ..
         reasons += ("EXACT_QUOTE_UNAVAILABLE",)
     if not _positive(terms.minimum_size) or not _positive(terms.point_value) or not terms.currency:
         reasons += ("CONTRACT_VALUES_UNKNOWN",)
-    if terms.conversion_currency is not None and not _positive(terms.conversion_rate):
+    if terms.conversion_currency is not None and (
+        (terms.eur_usd is not None and plan_conversion(terms, at) is None)
+        or (terms.eur_usd is None and not _positive(terms.conversion_rate))
+    ):
         reasons += ("CURRENCY_CONVERSION_UNKNOWN",)
     return reasons
 

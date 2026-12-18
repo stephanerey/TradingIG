@@ -314,6 +314,9 @@ def _parse_response(
             "OpenAI response contains invalid JSON", reason_code="INVALID_JSON",
         ) from exc
     if not isinstance(document, Mapping) or document.get("status") != "completed":
+        details = document.get("incomplete_details") if isinstance(document, Mapping) else None
+        if isinstance(details, Mapping) and details.get("reason") == "max_output_tokens":
+            raise OpenAIContextProviderError("Output limit reached", reason_code="OUTPUT_LIMIT")
         raise OpenAIContextProviderError(
             "OpenAI response is incomplete",
             reason_code="AI_PROVIDER_RESPONSE_INCOMPLETE",

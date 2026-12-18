@@ -121,6 +121,7 @@ class _FxEvidence:
     account_currency: str
     scale: FxScale
     quote: DemoQuote | None = None
+    blocker: str = "CFD_FX_QUOTE_MISSING"
 
     def belongs_to(self, connection: ActiveIGConnection) -> bool:
         return (
@@ -129,6 +130,22 @@ class _FxEvidence:
             and self.session.current_account_id == connection.current_account_id
             and self.account_currency == _cfd_currency(connection)
         )
+
+
+def _demo_fx_delay_omitted(evidence: _FxEvidence, quote: Quote) -> bool:
+    # On the decimal DEMO EUR/USD item, PRICE emits DELAY=null even on live
+    # updates. Its exact REST profile already requires delayTime=0. Require a
+    # dealing USD tick as well. Timestamp, freshness and scale are checked below.
+    return (
+        evidence.environment is IGEnvironment.DEMO
+        and evidence.account_currency == "EUR"
+        and evidence.scale.demo_decimal_eur_usd
+        and quote.epic == EUR_USD_EPIC
+        and quote.raw.get("DELAY") is None
+        and quote.raw.get("MARKET_DELAY") is None
+        and quote.raw.get("CURRENCY0") == "USD"
+        and str(quote.raw.get("DLG_FLAG")).strip() == "DEAL"
+    )
 
 
 def _cfd_currency(connection: ActiveIGConnection) -> str | None:
@@ -168,6 +185,9 @@ class TradingRuntime:
         self._manual_live_quote: tuple[ActiveIGConnection, str, DemoQuote] | None = None
         self._scanner_cfd_quotes: dict[str, _ContractPrice] = {}
         self._fx: dict[str, _FxEvidence] = {}
+        self._fx_discovery: dict[
+            tuple[str, str], tuple[ActiveIGConnection, IGSession, str]
+        ] = {}
         self._dashboard = self._empty_dashboard()
         self._health: tuple[HealthServiceVM, ...] = ()
         self._macro = self._empty_macro()
@@ -226,6 +246,7 @@ class TradingRuntime:
             self._manual_live_quote = None
             self._scanner_cfd_quotes.clear()
             self._fx.clear()
+            self._fx_discovery.clear()
             self._dashboard = self._empty_dashboard()
             self._health = ()
             self._macro = self._empty_macro()
@@ -363,6 +384,23 @@ class TradingRuntime:
                 for epic in wanted if (native := denominations.get(epic))
             }
 
+    def record_cfd_fx_discovery(
+        self, generation_id: int, expected: ActiveIGConnection, pair: tuple[str, str],
+        blocker: str = "CFD_FX_QUOTE_MISSING",
+    ) -> None:
+        """Track the bounded catalogue request, separately from certified FX evidence."""
+        with self._lock:
+            session = getattr(expected.adapter, "session", None)
+            if (
+                generation_id == self._generation_id and self.active_ig_connection is expected
+                and session is not None
+                and session.current_account_id == expected.current_account_id
+                and pair[0] == _cfd_currency(expected)
+                and blocker in ("CFD_FX_QUOTE_MISSING", "CFD_FX_PAIR_NOT_FOUND",
+                                "CFD_FX_INCOMPATIBLE")
+            ):
+                self._fx_discovery[pair] = (expected, session, blocker)
+
     def publish_cfd_fx_details(
         self, generation_id: int, expected: ActiveIGConnection, details: MarketDetails,
     ) -> bool:
@@ -373,7 +411,13 @@ class TradingRuntime:
             self._fx.pop(details.epic, None)
             session = getattr(expected.adapter, "session", None)
             currency = _cfd_currency(expected)
-            scale = fx_scale(details)
+            scale = fx_scale(details, environment=expected.environment)
+            pair = fx_pair(details.epic)
+            if scale is None and pair and currency in pair:
+                selected = pair if currency == pair[0] else pair[::-1]
+                self.record_cfd_fx_discovery(
+                    generation_id, expected, selected, "CFD_FX_INCOMPATIBLE",
+                )
             if (
                 scale is not None and session is not None and expected.current_account_id
                 and session.current_account_id == expected.current_account_id
@@ -404,8 +448,8 @@ class TradingRuntime:
                 return
             price = _manual_price_evidence(quote, received_at_utc, currency=evidence.scale.counter)
             if (
-                price is None or price.spread_at(received_at_utc) is None
-                or quote.delayed is not False
+                price is None
+                or (quote.delayed is not False and not _demo_fx_delay_omitted(evidence, quote))
                 or any(
                     state is not None
                     # IG PRICE uses a padded DEAL flag, REST uses TRADEABLE.
@@ -414,23 +458,49 @@ class TradingRuntime:
                 )
             ):
                 evidence.quote = None
+                evidence.blocker = "CFD_FX_INCOMPATIBLE"
+            elif price.spread_at(received_at_utc) is None:
+                evidence.quote = None
+                evidence.blocker = (
+                    "CFD_FX_QUOTE_STALE" if price.observed_at_utc < received_at_utc
+                    and replace(price, received_at_utc=price.observed_at_utc).spread_at(
+                        price.observed_at_utc,
+                    ) is not None else "CFD_FX_INCOMPATIBLE"
+                )
             elif evidence.quote is None or price.observed_at_utc >= evidence.quote.observed_at_utc:
                 evidence.quote = evidence.scale.normalized(price)
+                evidence.blocker = (
+                    "CFD_FX_INCOMPATIBLE" if evidence.quote is None else "CFD_FX_QUOTE_MISSING"
+                )
 
     def cfd_fx_blocker(
         self, generation_id: int, expected: ActiveIGConnection,
         account_currency: str, contract_currency: str,
-    ) -> str:
+    ) -> str | None:
         """Explain a missing rate without weakening the fresh PRICE requirement."""
         with self._lock:
-            if generation_id == self._generation_id and self.active_ig_connection is expected:
-                for item in self._fx.values():
-                    if item.belongs_to(expected) and (
-                        {item.scale.base, item.scale.counter}
-                        == {account_currency, contract_currency}
-                    ):
+            if generation_id != self._generation_id or self.active_ig_connection is not expected:
+                return "CFD_FX_INCOMPATIBLE"
+            if account_currency != _cfd_currency(expected):
+                return "CFD_FX_INCOMPATIBLE"
+            if account_currency == contract_currency:
+                return None
+            pair = (account_currency, contract_currency)
+            for item in self._fx.values():
+                if item.belongs_to(expected) and {item.scale.base, item.scale.counter} == set(pair):
+                    if item.account_currency != account_currency:
+                        return "CFD_FX_INCOMPATIBLE"
+                    if item.quote is None:
+                        return item.blocker
+                    if item.quote.spread_at(self._now_provider()) is None:
+                        return "CFD_FX_QUOTE_STALE"
+                    if self._account_header.ig_stream_status != "live":
                         return "CFD_FX_QUOTE_MISSING"
-        return "CFD_FX_PAIR_UNVERIFIED"
+                    return None
+            record = self._fx_discovery.get(pair)
+            if record and record[0] is expected and record[1] is expected.adapter.session:
+                return record[2]
+            return "CFD_FX_NOT_REQUESTED"
 
     def read_cfd_fx_quote(
         self, generation_id: int, expected: ActiveIGConnection,
@@ -775,6 +845,7 @@ class TradingRuntime:
                 return False
             for epic in self._fx.keys() & epics:
                 self._fx[epic].quote = None
+                self._fx[epic].blocker = "CFD_FX_QUOTE_STALE"
             for epic in epics:
                 self._scanner_cfd_quotes.pop(epic, None)
             snapshot = mark_stream_rows_stale(

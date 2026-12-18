@@ -16,6 +16,7 @@ from trading_ig_assistant.adapters.openai_market_context import (
     OpenAIContextProviderError,
     ResponsesTransport,
     _fetch_response,
+    _parse_response,
     request_openai_responses_json,
 )
 from trading_ig_assistant.domain.analysis_origin import AnalysisOrigin
@@ -36,7 +37,7 @@ from trading_ig_assistant.services.openai_activity import (
 )
 from trading_ig_assistant.services.openai_web_research import WebResearchResult, research_market
 
-MARKET_PLANS_PROMPT_VERSION = "market-plans:v2"
+MARKET_PLANS_PROMPT_VERSION = "market-plans:v3"
 MARKET_PLANS_LOCAL_REQUEST_COST = 1
 _DECISIONS = ("ACTIVE", "CONDITIONAL", "WAIT", "REJECT_AT_PRICE", "UNAVAILABLE")
 _BIASES = ("LONG", "SHORT", "NEUTRAL", "UNKNOWN")
@@ -73,7 +74,9 @@ _INSTRUCTIONS = (
     "Dans summary, justifie la priorité relative ou l’abstention. Pour chaque narrative, "
     "précise la couverture, la réaction mesurée M1/M5/M15/H1 et le mouvement déjà parcouru. "
     "Signale les données absentes ou périmées, en particulier taux et dollar. Ne traite "
-    "aucun cours périmé comme un prix actuel. Un bruit social sans corroboration est UNCONFIRMED. "
+    "aucun cours périmé comme un prix actuel. Une donnée absente, y compris taux, dollar "
+    "ou change manquants, ne justifie aucune conclusion directionnelle. Ne déduis pas "
+    "le dollar index du seul EUR/USD. Un bruit social sans corroboration est UNCONFIRMED. "
     "Donne le scénario contraire, le prochain événement et le moment du réexamen. "
     "Si un niveau manque, indique quel calcul demander, laisse les références manquantes à null et "
     "laisse le plan conditionnel ou en attente. Un plan ACTIVE exige sens, base, niveau de "
@@ -81,7 +84,11 @@ _INSTRUCTIONS = (
     "indique REJECT_AT_PRICE et une condition de réexamen. Donne un horizon de 1 à 360 minutes. "
     "Si les contrats sont fournis, compare-les et sélectionne un contract_id connu ou null. "
     "N'invente aucun niveau, chiffre, identifiant, source ou probabilité. Ne fixe ni taille "
-    "finale ni autorisation d'exécution. Ne transmets jamais un ordre. Garde chaque champ concis."
+    "finale ni autorisation d'exécution. Ne transmets jamais un ordre. "
+    "Une zone doit respecter le sens et l’échéance du plan local dont elle provient. "
+    "Utilise ses propres références de déclenchement, invalidation et cible. "
+    "Reste concis. Résumé de 80 mots maximum, 50 pour chaque narrative, 30 par scénario, "
+    "une seule condition de réexamen si elle suffit. Préfère un seul scénario par marché."
 )
 
 
@@ -155,6 +162,7 @@ def analyze_market_plans(
     deadline: float | None = None,
     research: WebResearchResult | None = None,
     on_research: Callable[[WebResearchResult], None] | None = None,
+    on_late: Callable[[MarketPlansAnalysis], None] | None = None,
     refresh_dossier: Callable[[], dict[str, object]] | None = None,
     on_dispatch: Callable[[str], None] | None = None,
     origin: AnalysisOrigin = AnalysisOrigin.MANUAL,
@@ -207,6 +215,18 @@ def analyze_market_plans(
         if on_research is not None:
             on_research(research)
     structured = phase("plans_structured", transport)
+    # ActivityTransport correctly refuses a late response. Keep its bounded public
+    # commentary available for history only, without retrying the network request.
+    delivered = None
+    if on_late is not None:
+        send = structured.send
+
+        def remember(*args):
+            nonlocal delivered
+            delivered = send(*args)
+            return delivered
+
+        structured.send = remember
     structured.check(monotonic())
     if refresh_dossier is not None:
         dossier = refresh_dossier()
@@ -234,7 +254,7 @@ def analyze_market_plans(
                 "Utilise uniquement les éléments établis par les références retenues."
             )
         else:
-            research_summary = research.summary[:10_000]
+            research_summary = research.summary[:4000]
         used = {(source.url, source.title) for source in sources.values()}
         prefix = "web_"
         while any(source_id.startswith(prefix) for source_id in sources):
@@ -296,7 +316,20 @@ def analyze_market_plans(
             ) from exc
         structured.check(monotonic())
     except Exception as exc:
-        structured.validate(failure_detail(exc))
+        failure = failure_detail(exc)
+        structured.validate(failure)
+        if on_late and delivered is not None and failure in {
+            "TIMEOUT", "AI_PLAN_EXPIRED", "AI_PLAN_CANCELLED",
+        }:
+            try:
+                late = _parse_analysis(
+                    _parse_response(delivered, config.max_response_bytes),
+                    model=config.model, markets=markets, sources=sources, as_of=as_of,
+                )
+            except (KeyError, TypeError, ValueError, OpenAIContextProviderError):
+                pass
+            else:
+                on_late(replace(late, priority_market=None))
         raise
     structured.validate(
         "PARTIAL" if any(p.rejections for p in analysis.plans) else "VALID",
@@ -324,13 +357,15 @@ def _research_focus(dossier: dict[str, object]) -> str:
         "Pour l'or, dollar et taux réels. Pour le pétrole, inventaires, offre et flux physiques. "
         "Pour chaque fait, cite une source primaire et l’heure publique si connue. "
         "Un post ou une rumeur ne constitue pas un fait sans corroboration indépendante. "
-        "Signale les marchés non couverts. Pistes non fiables à vérifier uniquement : "
+        "Signale les marchés non couverts. Maximum six faits datés avec sources et "
+        "300 mots en tout. Pistes non fiables à vérifier uniquement : "
     )
-    candidates = research_leads(dossier)
-    # The search transport caps focus at 6,000 characters. Never cut the encoded JSON or a URL.
+    # One common lead, up to five market-specific ones and two distinct topics.
+    candidates = research_leads(dossier)[:8]
+    # Avoid cutting encoded records or URLs. The report itself is capped separately.
     while True:
         focus = guide + json.dumps(candidates, ensure_ascii=False, separators=(",", ":"))
-        if len(focus) <= 6_000 or not candidates:
+        if len(focus) <= 3_000 or not candidates:
             return focus
         candidates.pop()
 
@@ -416,6 +451,41 @@ def _source(source_id: str, title: object, url: object) -> MarketPlanSource:
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Market plans cite HTTPS sources without credentials")
     return MarketPlanSource(source_id, _text(title, limit=300), link)
+
+
+def archived_market_commentary(result: Mapping[str, object]) -> MarketPlansAnalysis:
+    """Recover dated text and citations only. Historical data must never activate a zone."""
+    plans = []
+    sources = _dossier_sources(result)
+    for row in _rows(result.get("plans"), maximum=len(CanonicalUnderlyingId)):
+        market = CanonicalUnderlyingId(row.get("market")).value
+        if any(plan.market == market for plan in plans):
+            raise ValueError("Duplicate market in archived commentary")
+        comments = []
+        for idea in _rows(row.get("scenarios"), maximum=2):
+            horizon = idea.get("horizon_minutes")
+            if type(horizon) is not int or not 1 <= horizon <= 360:
+                continue
+            comments.append(MarketPlanScenario(
+                decision=str(_choice(idea["decision"], _DECISIONS)),
+                bias=str(_choice(idea["bias"], _BIASES)),
+                scenario=_text(idea["scenario"], limit=500), horizon_minutes=horizon,
+                trigger_basis=None, trigger_operator=None, trigger_ref=None, zone_ref=None,
+                invalidation_ref=None, target_ref=None, contract_id=None,
+                review_when=_text_list(idea["review_when"], maximum=3, limit=300),
+                counter_case=_text(idea["counter_case"], limit=500),
+                fact=_optional_text(idea.get("fact"), limit=500),
+                source_ids=_source_ids(idea["source_ids"], sources),
+                event_source_ids=_source_ids(idea.get("event_source_ids", []), sources),
+                event_status=str(_choice(idea.get("event_status", "NONE"), _EVENT_STATES)),
+            ))
+        plans.append(MarketPlanAnalysis(
+            market, _text(row.get("narrative"), limit=800), tuple(comments),
+        ))
+    return MarketPlansAnalysis(
+        _text(result.get("model"), limit=80), _text(result.get("prompt_version"), limit=120),
+        _text(result.get("summary"), limit=1000), None, tuple(plans), tuple(sources.values()),
+    )
 
 
 def _parse_analysis(

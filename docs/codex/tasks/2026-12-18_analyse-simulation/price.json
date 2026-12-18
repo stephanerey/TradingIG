@@ -1,0 +1,51 @@
+{
+  "historical": {
+    "from_utc": "2026-12-07T23:00:00",
+    "until_exclusive_utc": "2026-12-17T23:00:00",
+    "source": "PRICE",
+    "counts": {
+      "recorded": 0,
+      "paired_minutes": 0,
+      "paired_ticks": 0
+    },
+    "missing_epics": [
+      "EN.D.CL.FWE3.IP",
+      "IX.D.NASDAQ.IEN.IP"
+    ],
+    "normalized_risk_only": []
+  },
+  "offline_test": {
+    "synthetic": true,
+    "source": "PRICE",
+    "minutes": 390,
+    "results": {
+      "M1": {
+        "ready": 367,
+        "median_atr14": "1.737938996761641677929738304",
+        "episodes": 50,
+        "not_entered": 50,
+        "entered": 0,
+        "closed": 0,
+        "matched": 2
+      },
+      "M5": {
+        "ready": 54,
+        "median_atr14": "8.81320271055707391631103568",
+        "episodes": 45,
+        "not_entered": 45,
+        "entered": 0,
+        "closed": 0,
+        "matched": 2
+      },
+      "M15": {
+        "ready": 2,
+        "median_atr14": "21.84802326423468115987094168",
+        "episodes": 2,
+        "not_entered": 2,
+        "entered": 0,
+        "closed": 0,
+        "matched": 2
+      }
+    }
+  }
+}

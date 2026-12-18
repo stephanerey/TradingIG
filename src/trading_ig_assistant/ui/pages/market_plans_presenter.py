@@ -19,10 +19,17 @@ from trading_ig_assistant.domain.market_plans import (
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductDirection, ProductType
-from trading_ig_assistant.services.market_plan_service import compare_contracts
+from trading_ig_assistant.services.market_plan_service import assess_contract, compare_contracts
 from trading_ig_assistant.services.market_plan_simulation import PlanSimulation
 from trading_ig_assistant.ui.pages.market_plans_panel import MarketPlanRow, MarketPlansPanel
 from trading_ig_assistant.ui.pages.plan_alerts_page import local_stamp
+from trading_ig_assistant.ui.pages.plan_evidence import (
+    charges_text,
+    clock,
+    number,
+    qualification_text,
+    scanner_text,
+)
 from trading_ig_assistant.ui.pages.trading_workspace import StatusPart
 
 _NAMES = {
@@ -66,7 +73,7 @@ _SCENARIOS = {
     "OBSERVATION": "Observation",
 }
 _TRIGGERS = {
-    "RETEST_M1": "Retest confirmé par une clôture M1",
+    "RETEST_M1": "Retest et clôture M1 au seuil",
     "AT_OR_ABOVE": "Cotation au niveau ou au-dessus",
     "AT_OR_BELOW": "Cotation au niveau ou en dessous",
     "ENTER_ZONE": "Entrée de la cotation dans la zone",
@@ -74,6 +81,10 @@ _TRIGGERS = {
     "CLOSE_AT_OR_BELOW": "Clôture M1 au niveau ou en dessous",
 }
 _REASONS = {
+    "ZONE_MISSING": "Zone absente ou remplacée",
+    "ZONE_DIRECTION_CHANGED": "Sens de la zone modifié",
+    "CONTRACT_CHANGED": "Contrat ou conditions modifiés",
+    "EXACT_STRUCTURE_REQUIRED": "Structure propre au contrat requise",
     "WAIT": "L’IA conseille d’attendre",
     "REJECT_AT_PRICE": "Prix écarté par l’IA",
     "UNAVAILABLE": "Données insuffisantes",
@@ -116,7 +127,7 @@ _REASONS = {
     "MARKET_QUOTE_UNAVAILABLE": "Cours exécutable indisponible",
     "REFERENCE_HISTORY_STALE": "Historique de référence périmé",
     "REFERENCE_QUOTE_UNAVAILABLE": "Cotation simultanée Bid et Ask indisponible",
-    "WATCH_CALM": "Veille calme",
+    "WATCH_CALM": "Veille couverte sans fait orienté",
     "WATCH_DIRECTIONAL": "Fait directionnel observé",
     "WATCH_DIRECTION_UNKNOWN": "Biais d’actualité indéterminé",
     "WATCH_UNAVAILABLE": "Veille non disponible",
@@ -211,6 +222,10 @@ def _opinion(research: MarketPlanAnalysis | None, english: bool) -> str:
 # The controller reports its run state in French. Only local status lines use this
 # mapping. Source titles, provider narratives, facts and account fields stay verbatim.
 _CONTROLLER_TEXT = {
+    "prochain créneau réservé aux Plans": "next reserved slot for Plans",
+    "reprise au prochain créneau ou fait matériel": "resume at next slot or material event",
+    "Attente de cotations récentes ou d’un événement matériel": "Waiting for quotes or news",
+    "Échéance": "Next check", "historique consultable": "history available",
     "Analyse suspendue": "Analysis paused",
     "OpenAI indisponible": "OpenAI unavailable",
     "autorisation ou clé absente": "permission or key missing",
@@ -278,6 +293,251 @@ def _simulation_detail(simulated: PlanSimulation, english: bool) -> str:
     )
 
 
+def _distance(plan: MarketPlan, snapshot: MarketSnapshot, now: datetime) -> Decimal | None:
+    quote = snapshot.quote
+    if (
+        quote is None or quote.epic != plan.reference_epic or not quote.is_fresh_at(now)
+        or plan.zone_low is None or plan.zone_high is None
+    ):
+        return None
+    level = quote.price(plan.price_basis)
+    return max(Decimal(0), plan.zone_low - level, level - plan.zone_high)
+
+
+def _preference(plan: MarketPlan, snapshot: MarketSnapshot | None, now: datetime):
+    # Closed M1 proximity keeps the same scenario selected during ordinary quote ageing.
+    bars = snapshot.horizon("M1").candles if snapshot else ()
+    distance = Decimal("Infinity")
+    if bars and plan.zone_low is not None and plan.zone_high is not None:
+        level = bars[-1].close
+        distance = max(Decimal(0), plan.zone_low - level, level - plan.zone_high)
+    return (
+        _PRIORITY[plan.decision], not plan.trigger_confirmed,
+        plan.origin != "ai", distance, plan.plan_id,
+    )
+
+
+def _scenario_lines(plan: MarketPlan, snapshot: MarketSnapshot, now: datetime, english: bool):
+    def t(fr, en):
+        return en if english else fr
+
+    source = t("IA", "AI") if plan.origin == "ai" else t("Technique", "Technical")
+    basis = plan.price_basis.value.upper()
+    quote = snapshot.quote
+    distance = _distance(plan, snapshot, now)
+    trends = " · ".join(f"{h.timeframe} {_trend(h.bias, english)}" for h in snapshot.horizons)
+    head = " · ".join(filter(None, (
+        source, _side(plan, english), _decide(plan.decision, english),
+        _reason(plan.reason, english),
+    )))
+    lines = [head, trends]
+    closed = snapshot.horizon("M5").candles
+    if closed:
+        bar = closed[-1]
+        lines.append(t("Dernière M5", "Last M5") + f" {basis} {number(bar.close, english)}"
+                     + t(" · variation ", " · change ") + number(bar.close - bar.open, english))
+    if plan.zone_low is None or plan.zone_high is None:
+        return lines
+    state = t("inconnu", "unknown")
+    if distance is not None and quote:
+        state = (t("oui", "yes") if distance == 0 else
+                 t("non, écart ", "no, gap ") + number(distance, english) + " pt")
+        lines.append(f"{basis} {number(quote.price(plan.price_basis), english)}"
+                     + " · " + clock(quote.observed_at_utc))
+    if plan.decision is MarketPlanDecision.DISCARDED or now >= plan.entry_until_utc:
+        return [*lines, t("Ancienne structure écartée", "Retired structure")]
+    confirmed = t("confirmé", "confirmed") if plan.trigger_confirmed else t("en attente", "pending")
+    label = t(_TRIGGERS[plan.trigger_operator], plan.trigger_operator.replace("_", " ").title())
+    lines.extend((
+        f"Zone {basis} {number(plan.zone_low, english)}–{number(plan.zone_high, english)}"
+        + t(" · en zone ", " · inside ") + state,
+        f"{label} {number(plan.trigger, english)} · {confirmed}",
+        f"Invalidation {basis} {number(plan.invalidation, english)}"
+        + t(" · cible ", " · target ") + f"{basis} {number(plan.target, english)}",
+        t("Création ", "Created ") + clock(plan.created_at_utc)
+        + t(" · entrée avant ", " · entry before ") + clock(plan.entry_until_utc),
+    ))
+    if distance is not None and plan.target is not None and quote:
+        buy = plan.side is SignalSide.BUY
+        gross = (plan.target - quote.price(plan.price_basis)) * (1 if buy else -1)
+        lines.append(t("Brut ", "Gross ") + number(gross, english)
+                     + t(" − spread constant ", " − constant spread ")
+                     + number(quote.spread, english)
+                     + " = " + number(gross - quote.spread, english)
+                     + t(" pt avant autres coûts", " pts before other costs"))
+        lines.append(t("Entrée → sorties ", "Entry → exits ")
+                     + ("ASK → BID" if buy else "BID → ASK"))
+    return lines
+
+
+def _report_state(controller, research, english: bool) -> str:
+    if research and research.scenarios:
+        return _opinion(research, english)
+    if getattr(controller, "_research", None) or getattr(controller, "_pending_origin", None):
+        return "In progress" if english else "En cours"
+    for code in ("TIMEOUT", "OUTPUT_LIMIT", "RATE_LIMIT", "NETWORK", "INVALID_RESPONSE"):
+        if code in controller.status:
+            return ("Failed" if english else "Échec") + " · " + code
+    if "échec" in controller.status.lower() or "indisponible" in controller.status.lower():
+        return "Unavailable" if english else "Indisponible"
+    report = getattr(controller, "last_report", None)
+    if report and not controller.analysis:
+        if report.status == "expired":
+            return "Expired" if english else "Expiré"
+        return "History" if english else "Historique"
+    if getattr(controller, "late_report", None):
+        return "Late" if english else "Tardif"
+    return "Not analysed" if english else "Sans bilan"
+
+
+def _ai_history(controller, market, now, english, sources):
+    def t(fr, en):
+        return en if english else fr
+
+    rows = []
+    statuses = {
+        "ready": t("Dernier bilan", "Last report"),
+        "expired": t("Historique expiré", "Expired history"),
+        "late": t("Réponse tardive", "Late response"),
+        "invalidated": t("Bilan invalidé", "Invalidated report"),
+        "historical": t("Historique", "History"),
+    }
+    for key in ("last_report", "late_report"):
+        report = getattr(controller, key, None)
+        if not report:
+            continue
+        result = report.analysis
+        item = next((p for p in result.plans if p.market == market.value), None)
+        if item is None:
+            continue
+        age = max(0, int((now - report.received_at_utc).total_seconds() // 60))
+        kind = statuses.get(report.status, statuses["historical"])
+        rows.append(f"{kind} · {clock(report.received_at_utc)} · {age} min · {result.model}")
+        rows.append(f"{_opinion(item, english)} · {item.narrative}")
+        ids = {i for s in item.scenarios for i in (*s.source_ids, *s.event_source_ids)}
+        citations = [(s.title, s.url) for s in result.sources if s.source_id in ids]
+        sources.extend(citations)
+        rows.append("Sources · " + (", ".join(title for title, _ in citations)
+                                   or t("aucune citation", "no citation")))
+    if not rows and not controller.analysis:
+        rows.append(t("Aucun bilan IA utilisable", "No usable AI report"))
+    labels = {"rates": t("taux", "rates"), "dollar_index": t("indice dollar", "dollar index"),
+              "eur_usd": "EUR/USD"}
+    missing = getattr(controller, "fact_limits", ())
+    if missing:
+        rows.append(t("Sans source récente · ", "No recent source · ")
+                    + ", ".join(labels.get(key, key) for key in missing))
+    return rows
+
+
+def _variant_states(controller, market, now, english):
+    entries = []
+    for epic, snapshot in getattr(controller, "contract_snapshots", {}).items():
+        if snapshot.market != market:
+            continue
+        plans = controller.contract_plans.get(epic, ())
+        plan = min(plans, key=lambda p: _preference(p, snapshot, now), default=None)
+        if plan:
+            bias = _trend(snapshot.horizon("M5").bias, english)
+            entries.append((epic, (
+                _decide(plan.decision, english), _reason(plan.reason, english), bias,
+            )))
+    return tuple(entries)
+
+
+def _cached_assessment(controller, plan, term, now, english):
+    """Only show a cached draft while its exact pricing inputs still match."""
+    result = getattr(controller, "simulations", {}).get(plan.plan_id)
+    if plan.decision is not MarketPlanDecision.ACTIVE or now >= plan.entry_until_utc:
+        return None
+    if not result or not result.ticket:
+        return result
+    if (
+        term is None or not term.followed or not term.quote or not term.quote.is_fresh_at(now)
+        or not result.assessment or result.assessment.terms != term
+        or result.ticket.intent.product_id != term.epic
+    ):
+        return PlanSimulation(
+            None, "REPRICE_REQUIRED",
+            "Recheck price and contract" if english else "Prix et contrat à réévaluer",
+        )
+    return result
+
+
+def _episode_lines(controller, market, epic, english):
+    records = [e for e in getattr(controller, "receipts", {}).get(market, ())
+               if e.payload.get("epic") == epic]
+    for event in records[:3]:
+        payload = event.payload
+        state = payload.get("reason", "—") if english else payload.get("detail", "—")
+        if payload.get("draft"):
+            state = "historical draft" if english else "brouillon historique"
+        yield (f"#{payload.get('episode', '—')} · {clock(event.timestamp_utc)} · "
+               f"{payload.get('origin', '—')} · {payload.get('side', '—')} · {state}")
+
+
+def _contract_cards(controller, market, reference, terms, primary, now, english):
+    def t(fr, en):
+        return en if english else fr
+
+    cards, drafts = [], []
+    for term in terms:
+        if not term.followed and term.epic != reference:
+            continue
+        exact = term.epic == reference
+        lines = [t("Contrat · ", "Contract · ") + term.epic]
+        if not term.followed:
+            lines.append(t("Référence hors favoris", "Reference outside favourites"))
+        plan = primary
+        snapshot = getattr(controller, "contract_snapshots", {}).get(term.epic)
+        if not exact:
+            lines.append(t("Niveaux de référence non transposables", "No level transfer"))
+            plans = getattr(controller, "contract_plans", {}).get(term.epic, ())
+            plan = min(plans, key=lambda p: _preference(p, snapshot, now), default=None)
+            if snapshot and plan:
+                lines += _scenario_lines(plan, snapshot, now, english)
+                lines.append(t("Réexamen · ", "Review · ") + " / ".join(
+                    _reason(code, english) for code in plan.review_when
+                ))
+                m5 = snapshot.horizon("M5")
+                if m5.remaining_candles:
+                    lines.append(_candle_progress(m5))
+            else:
+                lines.append(t("Bougies BID du contrat en attente", "Waiting for own BID series"))
+        if term.product_type is ProductType.CASH_OR_DFB:
+            lines.append(qualification_text(term, english))
+        if plan:
+            assessment = assess_contract(plan, term, as_of_utc=now)
+            lines.append(_contract(assessment, english))
+            if assessment.economics:
+                lines.append(charges_text(term, english))
+            result = _cached_assessment(controller, plan, term, now, english)
+            if result:
+                lines.append(_simulation_detail(result, english))
+                if result.ticket and result.ticket.intent.product_id == term.epic:
+                    drafts.append((term.epic, _side(plan, english)))
+        scanner = getattr(controller, "scanner_rows", {}).get(term.epic)
+        if scanner:
+            lines.append(scanner_text(scanner, now, english))
+        lines.extend(_episode_lines(controller, market, term.epic, english))
+        cards.append((term.epic, "\n".join(filter(None, lines))))
+    missing = {reference}
+    variants = getattr(controller, "contract_snapshots", {})
+    missing.update(epic for epic, snap in variants.items() if snap.market == market)
+    for epic in sorted(missing - {epic for epic, _ in cards}):
+        lines = [t("Fiche IG absente · ", "No IG contract data · ") + epic]
+        if epic in variants:
+            snapshot = variants[epic]
+            plans = controller.contract_plans.get(epic, ())
+            plan = min(plans, key=lambda p: _preference(p, snapshot, now), default=None)
+            if plan:
+                lines += _scenario_lines(plan, snapshot, now, english)
+        lines.append(scanner_text(getattr(controller, "scanner_rows", {}).get(epic), now, english))
+        lines.extend(_episode_lines(controller, market, epic, english))
+        cards.append((epic, "\n".join(filter(None, lines))))
+    return tuple(cards), tuple(drafts)
+
+
 def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansController) -> None:
     english = panel.english
     now = controller._now()
@@ -318,11 +578,14 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
                 if plan.market == market and plan.reference_epic == epic
                 and snapshot is not None and snapshot.reference_epic == epic
             )
-        planned = tuple(sorted(planned, key=lambda item: (
-            _PRIORITY[item.decision], item.origin != "ai", item.plan_id,
-        )))
+        planned = tuple(sorted(planned, key=lambda item: _preference(item, snapshot, now)))
         primary = next(iter(planned), None)
+        cards, drafts = _contract_cards(
+            controller, market, epic, terms.get(market, ()), primary, now, english,
+        )
         if snapshot is None or primary is None:
+            sources = []
+            history = _ai_history(controller, market, now, english, sources)
             rows.append(
                 MarketPlanRow(
                     market.value,
@@ -336,6 +599,10 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
                     else "Première cotation et bougies clôturées",
                     _status_text(controller.access_label, english),
                     reference_epic=epic,
+                    contract_details=cards, contract_drafts=drafts,
+                    contract_states=_variant_states(controller, market, now, english),
+                    ai_detail="\n".join(history), sources=tuple(dict.fromkeys(sources)),
+                    opinion=_report_state(controller, research, english),
                     decision_tone="preparing",
                     motivation_tone="preparing",
                 )
@@ -415,7 +682,10 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
         if snapshot.hold_until_utc:
             lines.append(("Hold until " if english else "Prudence jusqu’au ")
                          + _at(snapshot.hold_until_utc))
-        simulated = controller.simulation(primary, terms.get(market, ()))
+        term = next((t for t in terms.get(market, ()) if t.epic == epic), None)
+        simulated = _cached_assessment(controller, primary, term, now, english)
+        if simulated is None:
+            simulated = PlanSimulation(None, primary.reason, _reason(primary.reason, english))
         origin = origin_labels.get(primary.origin, primary.origin)
         lines.extend(("", f"{origin} · {_simulation_detail(simulated, english)}"))
         reasons = getattr(controller, "refusals", {}).get(market, ())
@@ -488,6 +758,7 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
             sources.extend(
                 (item.title, item.url) for item in analysis.sources if item.source_id in ids
             )
+        history = _ai_history(controller, market, now, english, sources)
         annotations = tuple(
             (label, float(value), color)
             for label, value, color in (
@@ -540,7 +811,7 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
                 fact = scenario.fact or "Événement sourcé"
                 motivation = f"IA · {_DECISIONS[scenario.decision]} · {fact}"
                 motivation_tone = _DECISION_TONES[scenario.decision]
-        opinion = _opinion(research, english)
+        opinion = _report_state(controller, research, english)
         condition = motivation
         if panel.integrated:
             motivation = _reason(primary.reason, english)
@@ -601,6 +872,10 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
                 motivation_tone=motivation_tone,
                 status_lines=_status_lines(snapshot, quote_line, english),
                 condition=condition,
+                summary="\n".join(_scenario_lines(primary, snapshot, now, english)),
+                contract_states=_variant_states(controller, market, now, english),
+                contract_details=cards, contract_drafts=drafts,
+                ai_detail="\n".join(history),
                 reference_epic=snapshot.reference_epic,
                 opinion=opinion,
                 alert_active=panel.integrated and any(
@@ -675,7 +950,12 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
             scope = ("AI coverage " if english else "Portée IA ") + scope
             last = (("Last result " if english else "Dernier résultat ")
                     + local_stamp(controller.last_success)) if controller.last_success else ""
-            compact = " · ".join(filter(None, (
+            favorites = len(getattr(controller, "followed", ()))
+            counts = (f"{len(rows)} markets · {favorites} favourites" if english
+                      else f"{len(rows)} marchés · {favorites} favoris")
+            quota = next((part for part in controller.analysis_status.split(" · ")
+                          if part.startswith("Quota auto restant")), "")
+            compact = " · ".join(filter(None, (counts, _status_text(quota, english),
                 _status_text(controller.status, english), scope, last,
                 "API fees possible" if english else "Frais API possibles",
             )))

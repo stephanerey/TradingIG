@@ -22,6 +22,7 @@ from trading_ig_assistant.adapters.ig_rest import (
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 from trading_ig_assistant.domain.instruments import Account
+from trading_ig_assistant.domain.market_navigation import SPOT_GOLD_REFERENCE_EPIC
 
 PILOT_EPIC = "IX.D.CAC.IMF.IP"
 PILOT_CURRENCY = "EUR"
@@ -78,9 +79,11 @@ class DemoScopeError(LiveTradingDisabledError):
 
 
 class CfdQualificationError(DemoScopeError):
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, field: str, detail: str = "invalid") -> None:
         super().__init__("The exact IG CFD could not be qualified.")
         self.reason = reason
+        self.field = field
+        self.detail = detail
 
 
 class DemoPreflightError(DemoScopeError):
@@ -139,6 +142,8 @@ class VerifiedCfdContract:
     max_size: Decimal | None = None
     size_step: Decimal | None = None
     unit: str = "CONTRACTS"
+    # The journal retains the economic terms, never the active catalogue proof.
+    _demo_commodity_kind: str | None = field(default=None, compare=False, repr=False)
 
     def accepts_size(self, size: Decimal, *, manual: bool) -> bool:
         if not isinstance(size, Decimal) or not size.is_finite():
@@ -152,6 +157,71 @@ class VerifiedCfdContract:
             return self.size_step is None or (size - self.minimum_size) % self.size_step == 0
         except (DemoScopeError, ArithmeticError):
             return False
+
+
+@dataclass(frozen=True)
+class _DemoUnitProfile:
+    instrument_type: str
+    expiry: str
+    currency: str
+    minimum_size: Decimal
+    decimal_places: int
+    pip_description: str
+    commodity_kind: str | None = None
+
+
+# Exact public DEMO v2/v3 instrument fields observed on 18 Dec 2026. A trading
+# name, an asset family or a single currency code alone never selects a profile.
+_DEMO_UNIT_PROFILES = {
+    SPOT_GOLD_REFERENCE_EPIC: _DemoUnitProfile(
+        "CURRENCIES", "-", "USD", Decimal("0.1"), 2, "1", "spot_gold",
+    ),
+    "IX.D.NASDAQ.IEN.IP": _DemoUnitProfile(
+        "INDICES", "-", "USD", Decimal("0.2"), 1, "1 Index Point",
+    ),
+    "EN.D.CL.FWE3.IP": _DemoUnitProfile(
+        "COMMODITIES", "JAN-27", "EUR", Decimal(1), 1, "1 cent per barrel", "oil_future",
+    ),
+}
+
+
+def _demo_unit_profile(
+    terms: DemoMarket | VerifiedCfdContract, environment: IGEnvironment | None,
+) -> _DemoUnitProfile | None:
+    if environment is not IGEnvironment.DEMO:
+        return None
+    profile = _DEMO_UNIT_PROFILES.get(terms.epic)
+    if (
+        profile is None or terms.instrument_type != profile.instrument_type
+        or terms.expiry != profile.expiry or terms.decimal_places != profile.decimal_places
+        or not terms.scaling_factor == terms.contract_size == terms.lot_size == Decimal(1)
+    ):
+        return None
+    if isinstance(terms, DemoMarket):
+        if (
+            terms.currencies != (profile.currency,) or terms.min_size != profile.minimum_size
+            or terms.one_pip_means != profile.pip_description
+            or terms.value_of_one_pip != "1.00"
+        ):
+            return None
+    elif (
+        terms.unit != "CONTRACTS" or terms.currency != profile.currency
+        or terms.minimum_size != profile.minimum_size or terms.point_value != Decimal(1)
+    ):
+        return None
+    return profile
+
+
+def demo_commodity_fee_kind(
+    contract: VerifiedCfdContract | None, environment: IGEnvironment | None,
+) -> str | None:
+    """Identify a verified DEMO commodity for its separate tariff check."""
+    if not isinstance(contract, VerifiedCfdContract) or not contract._demo_commodity_kind:
+        return None
+    profile = _demo_unit_profile(contract, environment)
+    if profile is None or profile.commodity_kind != contract._demo_commodity_kind:
+        return None
+    return profile.commodity_kind
 
 
 @dataclass(frozen=True)
@@ -323,7 +393,9 @@ class IGManualDemoAdapter:
         verified = copy(self)
         verified._manual_cfd = manual
         verified._account_currency = account_currency
-        verified._cfd_contract = _verify_cfd(market, instrument, currency)
+        verified._cfd_contract = _verify_cfd(
+            market, instrument, currency, environment=self.environment,
+        )
         verified._require_scope()
         return verified
 
@@ -338,10 +410,12 @@ class IGManualDemoAdapter:
         if epic != (contract.epic if contract is not None else PILOT_EPIC):
             raise DemoScopeError("IG market lies outside the authorized exact contract scope.")
         market, instrument = self._read_market(epic)
-        if contract is not None and (
-            _verify_cfd(market, instrument, contract.currency) != contract
-        ):
-            raise DemoScopeError("The verified IG CFD contract terms have changed.")
+        if contract is not None:
+            current = _verify_cfd(
+                market, instrument, contract.currency, environment=self.environment,
+            )
+            if current != contract or current._demo_commodity_kind != contract._demo_commodity_kind:
+                raise DemoScopeError("The verified IG CFD contract terms have changed.")
         return market
 
     def _read_market(self, epic: str) -> tuple[DemoMarket, dict[str, Any]]:
@@ -927,86 +1001,141 @@ def _size_rule(rules: dict[str, Any], key: str) -> Decimal | None:
     return _positive(raw)
 
 
+class _CfdFieldError(DemoProtocolError):
+    """Report only a fixed public path, never a value returned by the broker."""
+
+    def __init__(self, field: str, detail: str = "invalid") -> None:
+        super().__init__("IG returned unverifiable CFD terms.")
+        self.field = field
+        self.detail = detail
+
+
+def _market_field(row: dict[str, Any], path: str, parse: Any) -> Any:
+    key = path.rsplit('.', 1)[-1]
+    try:
+        return parse(row.get(key))
+    except (DemoProtocolError, ArithmeticError, ValueError) as exc:
+        raise _CfdFieldError(path, "missing" if key not in row else "invalid") from exc
+
+
+def _market_size_rule(rules: dict[str, Any], key: str) -> Decimal | None:
+    try:
+        return _size_rule(rules, key)
+    except (DemoProtocolError, ArithmeticError, ValueError) as exc:
+        raise _CfdFieldError(f"dealingRules.{key}") from exc
+
+
 def _parse_market(body: dict[str, Any]) -> DemoMarket:
-    instrument = _object(body.get("instrument"))
-    snapshot = _object(body.get("snapshot"))
-    rules = _object(body.get("dealingRules"))
-    minimum_size = _distance(rules.get("minDealSize"))
+    instrument = _market_field(body, "instrument", _object)
+    snapshot = _market_field(body, "snapshot", _object)
+    rules = _market_field(body, "dealingRules", _object)
+    minimum_size = _market_field(rules, "dealingRules.minDealSize", _distance)
     # minStepDistance is a price distance, never a quantity increment.
-    maximum_size = _size_rule(rules, "maxDealSize")
-    size_step = _size_rule(rules, "dealSizeIncrement")
+    maximum_size = _market_size_rule(rules, "maxDealSize")
+    size_step = _market_size_rule(rules, "dealSizeIncrement")
     if maximum_size is not None and maximum_size < minimum_size.value:
-        raise DemoProtocolError("IG returned inconsistent size bounds.")
+        raise _CfdFieldError("dealingRules.maxDealSize", "inconsistent")
     preference = rules.get("marketOrderPreference")
     currencies = tuple(
-        _currency(item.get("code")) for item in _objects(instrument.get("currencies"))
+        _market_field(item, "instrument.currencies[].code", _currency)
+        for item in _market_field(instrument, "instrument.currencies", _objects)
     )
-    if (
-        minimum_size.unit != "POINTS"
-        or not currencies
-        or preference not in ("AVAILABLE_DEFAULT_OFF", "AVAILABLE_DEFAULT_ON", "NOT_AVAILABLE")
-    ):
-        raise DemoProtocolError(
-            "IG market rules do not attest the permitted order size or currencies."
+    if minimum_size.unit != "POINTS":
+        raise _CfdFieldError("dealingRules.minDealSize.unit")
+    if not currencies:
+        raise _CfdFieldError("instrument.currencies", "empty")
+    if preference not in ("AVAILABLE_DEFAULT_OFF", "AVAILABLE_DEFAULT_ON", "NOT_AVAILABLE"):
+        raise _CfdFieldError(
+            "dealingRules.marketOrderPreference",
+            "invalid" if "marketOrderPreference" in rules else "missing",
         )
-    bid = _optional_positive(snapshot.get("bid"))
-    offer = _optional_positive(snapshot.get("offer"))
+    bid = _market_field(snapshot, "snapshot.bid", _optional_positive)
+    offer = _market_field(snapshot, "snapshot.offer", _optional_positive)
     if bid is not None and offer is not None and offer < bid:
-        raise DemoProtocolError("IG returned an inverted market spread.")
-    min_stop = _distance(rules.get("minNormalStopOrLimitDistance"))
-    max_stop = _distance(rules.get("maxStopOrLimitDistance"))
+        raise _CfdFieldError("snapshot.offer", "inverted")
+    min_stop = _market_field(rules, "dealingRules.minNormalStopOrLimitDistance", _distance)
+    max_stop = _market_field(rules, "dealingRules.maxStopOrLimitDistance", _distance)
     if min_stop.unit == max_stop.unit and min_stop.value > max_stop.value:
-        raise DemoProtocolError("IG returned inconsistent stop-distance bounds.")
+        raise _CfdFieldError("dealingRules.maxStopOrLimitDistance", "inconsistent")
     return DemoMarket(
-        epic=_string(instrument.get("epic")),
-        expiry=_string(instrument.get("expiry")),
-        instrument_type=_string(instrument.get("type")),
+        epic=_market_field(instrument, "instrument.epic", _string),
+        expiry=_market_field(instrument, "instrument.expiry", _string),
+        instrument_type=_market_field(instrument, "instrument.type", _string),
         currencies=currencies,
         bid=bid,
         offer=offer,
-        status=_string(snapshot.get("marketStatus")),
-        delay_minutes=_integer(snapshot.get("delayTime")),
-        update_time=_optional_string(snapshot.get("updateTime")),
+        status=_market_field(snapshot, "snapshot.marketStatus", _string),
+        delay_minutes=_market_field(snapshot, "snapshot.delayTime", _integer),
+        update_time=_market_field(snapshot, "snapshot.updateTime", _optional_string),
         min_size=minimum_size.value,
         min_stop=min_stop,
         max_stop=max_stop,
-        lot_size=_positive(instrument.get("lotSize")),
-        contract_size=_positive(instrument.get("contractSize")),
-        value_of_one_pip=_string(instrument.get("valueOfOnePip")),
-        one_pip_means=_string(instrument.get("onePipMeans")),
-        force_open_allowed=_boolean(instrument.get("forceOpenAllowed")),
-        stops_limits_allowed=_boolean(instrument.get("stopsLimitsAllowed")),
+        lot_size=_market_field(instrument, "instrument.lotSize", _positive),
+        contract_size=_market_field(instrument, "instrument.contractSize", _positive),
+        value_of_one_pip=_market_field(instrument, "instrument.valueOfOnePip", _string),
+        one_pip_means=_market_field(instrument, "instrument.onePipMeans", _string),
+        force_open_allowed=_market_field(instrument, "instrument.forceOpenAllowed", _boolean),
+        stops_limits_allowed=_market_field(instrument, "instrument.stopsLimitsAllowed", _boolean),
         market_order_allowed=preference != "NOT_AVAILABLE",
-        scaling_factor=_positive(snapshot.get("scalingFactor")),
-        decimal_places=_integer(snapshot.get("decimalPlacesFactor")),
+        scaling_factor=_market_field(snapshot, "snapshot.scalingFactor", _positive),
+        decimal_places=_market_field(snapshot, "snapshot.decimalPlacesFactor", _integer),
         max_size=maximum_size, size_step=size_step,
     )
 
 
 def cash_cfd_terms_from_market_details(
     body: dict[str, Any], *, expected_epic: str, currency: str | None = None,
+    environment: IGEnvironment | None = None,
 ) -> VerifiedCfdContract | None:
     """Qualify an exact cash or dated CFD from one IG payload."""
-    return qualify_cfd_details(body, expected_epic=expected_epic, currency=currency)[0]
+    return qualify_cfd_details(
+        body, expected_epic=expected_epic, currency=currency, environment=environment,
+    )[0]
 
 
 def qualify_cfd_details(
     body: dict[str, Any], *, expected_epic: str, currency: str | None = None,
+    environment: IGEnvironment | None = None,
 ) -> tuple[VerifiedCfdContract | None, str | None]:
     """Return a closed diagnostic code, never a response payload or exception text."""
+    result = inspect_cfd_details(
+        body, expected_epic=expected_epic, currency=currency, environment=environment,
+    )
+    return result.terms, result.issue
+
+
+@dataclass(frozen=True)
+class CfdQualification:
+    terms: VerifiedCfdContract | None
+    issue: str | None
+    field: str | None
+    detail: str | None
+    currency: str | None
+
+
+def inspect_cfd_details(
+    body: dict[str, Any], *, expected_epic: str, currency: str | None = None,
+    environment: IGEnvironment | None = None,
+) -> CfdQualification:
+    """The account and native inspections call the exact same execution validator."""
     try:
         market = _parse_market(body)
         if market.epic != expected_epic or body.get("epic") not in (None, expected_epic):
-            return None, "CFD_IDENTITY_UNVERIFIED"
+            path = "instrument.epic" if market.epic != expected_epic else "epic"
+            return CfdQualification(None, "CFD_IDENTITY_UNVERIFIED", path, "mismatch", currency)
         instrument = _object(body.get("instrument"))
-        return _verify_cfd(market, instrument, currency), None
+        terms = _verify_cfd(market, instrument, currency, environment=environment)
+        return CfdQualification(terms, None, None, None, terms.currency)
     except CfdQualificationError as exc:
-        return None, {
+        issue = {
             "cfd_currency": "CFD_CURRENCY_UNVERIFIED",
             "cfd_price_unit": "CFD_PRICE_UNIT_UNVERIFIED",
         }.get(exc.reason, "CFD_PRODUCT_UNSUPPORTED")
+        return CfdQualification(None, issue, exc.field, exc.detail, currency)
+    except _CfdFieldError as exc:
+        return CfdQualification(None, "CFD_DETAILS_INVALID", exc.field, exc.detail, currency)
     except (DemoScopeError, DemoProtocolError, ArithmeticError, ValueError):
-        return None, "CFD_DETAILS_INVALID"
+        return CfdQualification(None, "CFD_DETAILS_INVALID", "instrument", "invalid", currency)
 
 
 def _contract_pip_amount(market: DemoMarket, currency: str, pip_value: Decimal) -> Decimal:
@@ -1032,11 +1161,12 @@ def _contract_pip_amount(market: DemoMarket, currency: str, pip_value: Decimal) 
         fx = _fx_pip(description, currency)
         if fx and _positive(fx["amount"]) * market.contract_size == pip_value:
             return _positive(fx["amount"])
-    raise CfdQualificationError("cfd_price_unit")
+    raise CfdQualificationError("cfd_price_unit", "instrument.onePipMeans")
 
 
 def _verify_cfd(
     market: DemoMarket, instrument: dict[str, Any], currency: str | None = None,
+    *, environment: IGEnvironment | None = None,
 ) -> VerifiedCfdContract:
     if (
         market.epic == PILOT_EPIC and "unit" not in instrument
@@ -1050,11 +1180,11 @@ def _verify_cfd(
             and terms.contract_size == terms.lot_size == terms.scaling_factor == Decimal(1)
         ):
             return terms
-        raise CfdQualificationError("product_unsupported")
+        raise CfdQualificationError("product_unsupported", "instrument", "pilot")
     if market.expiry not in _CASH_EXPIRIES and not (
         _valid_dated_expiry(market.expiry) and market.epic != PILOT_EPIC
     ):
-        raise CfdQualificationError("product_unsupported")
+        raise CfdQualificationError("product_unsupported", "instrument.expiry")
     unit = instrument.get("unit")
     if (
         market.instrument_type not in _CFD_TYPES
@@ -1064,24 +1194,46 @@ def _verify_cfd(
             market.lot_size != Decimal(1) or market.contract_size != Decimal(1)
         )
     ):
-        raise CfdQualificationError("product_unsupported")
+        path = "instrument.type" if market.instrument_type not in _CFD_TYPES else "instrument.unit"
+        raise CfdQualificationError("product_unsupported", path)
     currencies = _objects(instrument.get("currencies"))
     defaults = [row for row in currencies if row.get("isDefault") is True]
-    if len(currencies) != len(set(market.currencies)) or any(
+    if len(currencies) != len(set(market.currencies)):
+        raise _CfdFieldError("instrument.currencies[].code", "duplicate")
+    if any(
         "isDefault" in row and type(row["isDefault"]) is not bool for row in currencies
     ):
-        raise DemoProtocolError("IG CFD currency metadata is ambiguous.")
+        raise _CfdFieldError("instrument.currencies[].isDefault")
+    profile = _demo_unit_profile(market, environment) if unit == "CONTRACTS" else None
     native = defaults[0] if len(defaults) == 1 else None
-    if native is None and len(currencies) == 1 and "isDefault" not in currencies[0]:
-        native = currencies[0]
+    if native is None and len(currencies) == 1:
+        # A DEMO EUR account can receive a USD-only menu with no preselected
+        # row. Never infer a currency for a menu with multiple choices.
+        if "isDefault" not in currencies[0] or (
+            profile and profile.currency == "USD" and currencies[0]["isDefault"] is False
+        ):
+            native = currencies[0]
     if native is None:
-        raise CfdQualificationError("cfd_currency")
+        raise CfdQualificationError(
+            "cfd_currency", "instrument.currencies[].isDefault",
+            "multiple_defaults" if defaults else "no_default",
+        )
     native_currency = _currency(native.get("code"))
+    if profile and "valueOfOnePip" in native:
+        # A conflicting explicit per-currency value invalidates the unit profile.
+        path = "instrument.currencies[].valueOfOnePip"
+        value = _market_field(native, path, lambda raw: _positive(
+            _without_currency_marker(raw, native_currency) if isinstance(raw, str) else raw
+        ))
+        if value != Decimal(1):
+            raise _CfdFieldError(path, "inconsistent")
     value = market.value_of_one_pip
     execution_currency = currency or native_currency
     if currency is not None and native_currency != currency:
         if currency not in market.currencies:
-            raise CfdQualificationError("cfd_currency")
+            raise CfdQualificationError(
+                "cfd_currency", "instrument.currencies[].code", "not_offered",
+            )
         # A currency menu alone is not evidence of the point value in another currency.
         # Require a per-currency value or an explicitly denominated instrument value.
         selected = next(row for row in currencies if row["code"] == currency)
@@ -1092,16 +1244,31 @@ def _verify_cfd(
             if marked != value and (
                 _positive(marked) != _positive(_without_currency_marker(selected_value, currency))
             ):
-                raise CfdQualificationError("cfd_currency")
+                raise CfdQualificationError(
+                    "cfd_currency", "instrument.currencies[].valueOfOnePip", "inconsistent",
+                )
             value = selected_value
         elif _without_currency_marker(value, currency) == value:
-            raise CfdQualificationError("cfd_currency")
+            raise CfdQualificationError(
+                "cfd_currency", "instrument.currencies[].valueOfOnePip", "missing",
+            )
 
-    pip_value = _positive(_without_currency_marker(value, execution_currency))
+    try:
+        pip_value = _positive(_without_currency_marker(value, execution_currency))
+    except (DemoProtocolError, ArithmeticError, ValueError) as exc:
+        path = "instrument.valueOfOnePip"
+        if execution_currency != native_currency and "valueOfOnePip" in selected:
+            path = "instrument.currencies[].valueOfOnePip"
+        raise _CfdFieldError(path) from exc
     if unit == "CONTRACTS":
         # IG scales some prices to quote one pip as one level point.
-        if _contract_pip_amount(market, execution_currency, pip_value) * market.scaling_factor != 1:
-            raise CfdQualificationError("cfd_price_unit")
+        # In these exact unscaled profiles, one quoted point is one pip.
+        # FWE3 is already displayed in cents, not dollars per barrel.
+        amount = Decimal(1) if profile else _contract_pip_amount(
+            market, execution_currency, pip_value,
+        )
+        if amount * market.scaling_factor != 1:
+            raise CfdQualificationError("cfd_price_unit", "snapshot.scalingFactor")
         point_value = pip_value
     else:
         point_value = _unit_point_value(market, execution_currency, pip_value, unit)
@@ -1112,6 +1279,7 @@ def _verify_cfd(
         market.epic, market.expiry, market.instrument_type, execution_currency, market.min_size,
         point_value, market.contract_size, market.lot_size, market.decimal_places,
         market.scaling_factor, market.max_size, market.size_step, unit,
+        _demo_commodity_kind=profile.commodity_kind if profile else None,
     )
 
 
@@ -1152,10 +1320,10 @@ def _unit_point_value(
         and _fx_pip(description, currency) is not None
     )
     if not explicit_unit or _positive(raw) != pip_value:
-        raise CfdQualificationError("cfd_price_unit")
+        raise CfdQualificationError("cfd_price_unit", "instrument.onePipMeans")
     value = Decimal(1) / market.scaling_factor
     if value * market.scaling_factor != 1:
-        raise CfdQualificationError("cfd_price_unit")
+        raise CfdQualificationError("cfd_price_unit", "snapshot.scalingFactor")
     return value
 
 

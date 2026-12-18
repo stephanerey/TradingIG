@@ -18,6 +18,7 @@ from trading_ig_assistant.domain.trading_preferences import (
     TradingMode,
     TradingPreferences,
     parse_exposure_amount,
+    valid_plan_hours,
     valid_plan_timeouts,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
@@ -139,6 +140,15 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.ai_daily_limit.setRange(0, 2_147_483_647)
         self._ai_limit_label = QtWidgets.QLabel()
         data_form.addRow(self._ai_limit_label, self.ai_daily_limit)
+        self.priority_hours = QtWidgets.QLineEdit()
+        self.priority_hours.setObjectName("marketPlansPriorityHoursUtc")
+        self.priority_hours.setMaxLength(120)
+        self.priority_hours.setPlaceholderText("06, 10, 14, 18")
+        self._priority_label = QtWidgets.QLabel()
+        self._priority_help = QtWidgets.QLabel()
+        self._priority_help.setWordWrap(True)
+        data_form.addRow(self._priority_label, self.priority_hours)
+        data_form.addRow(self._priority_help)
 
         self._active = QtWidgets.QLabel()
         self._active.setObjectName("marketPlansSavedMode")
@@ -188,7 +198,7 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
             self.ai_daily_limit, self.web_timeout, self.synthesis_timeout, self.max_positions,
         ):
             field.valueChanged.connect(self._edited)
-        for field in (self.max_amount, self.market_plans_model):
+        for field in (self.max_amount, self.market_plans_model, self.priority_hours):
             field.textChanged.connect(self._edited)
         for fields in self.estimates.values():
             for field in fields:
@@ -270,6 +280,8 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.ai_daily_limit.setToolTip(self._text("ai_daily_scope"))
         self._ai_limit_label.setText(self._text("ai_daily_limit"))
         self._ai_limit_label.setToolTip(self._text("ai_daily_scope"))
+        self._priority_label.setText(self._text("priority_hours"))
+        self._priority_help.setText(self._text("priority_hint"))
         self.save.setText(self._text("save"))
         self._refresh_account_controls()
         self._set_status(self._status_key)
@@ -305,6 +317,9 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self.web_timeout.setValue(self._preferences.market_plans_web_timeout_seconds)
         self.synthesis_timeout.setValue(self._preferences.market_plans_synthesis_timeout_seconds)
         self.ai_daily_limit.setValue(self._preferences.ai_daily_limit)
+        self.priority_hours.setText(", ".join(
+            f"{hour:02d}" for hour in self._preferences.market_plans_priority_hours_utc
+        ))
         decimal_point = QtCore.QLocale(self._language.locale).decimalPoint()
         saved = dict(self._preferences.plan_estimates)
         for market, (slippage, financing) in self.estimates.items():
@@ -345,12 +360,23 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
             self.max_amount.text(), tuple(box.isChecked() for box in self.strategies.values()),
         )
 
+    def _hours(self) -> tuple[int, ...] | None:
+        text = self.priority_hours.text().strip()
+        if not text:
+            return ()
+        parts = [part.strip() for part in text.split(",")]
+        if not all(part.isdecimal() and len(part) <= 2 for part in parts):
+            return None
+        values = tuple(int(part) for part in parts)
+        return values if valid_plan_hours(values) else None
+
     def _data_inputs(self) -> dict[str, object]:
         return dict(
             public_watch=self.public_watch.isChecked(),
             tavily_enabled=self.tavily_enabled.isChecked(),
             x_enabled=self.x_enabled.isChecked(),
             ai_daily_limit=self.ai_daily_limit.value(),
+            market_plans_priority_hours_utc=self._hours(),
             market_plans_enabled=self.market_plans_enabled.isChecked(),
             market_plans_automatic=self.market_plans_automatic.isChecked(),
             market_plans_model=self.market_plans_model.text().strip(),
@@ -369,6 +395,13 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self._set_status("")
 
     def _submit(self) -> None:
+        hours = self._hours()
+        if hours is None or (
+            self.market_plans_enabled.isChecked() and self.market_plans_automatic.isChecked()
+            and 0 < self.ai_daily_limit.value() < len(hours) * MARKET_PLANS_WEB_REQUEST_COST
+        ):
+            self._set_status("invalid_priority_hours")
+            return
         if not valid_plan_timeouts(self.web_timeout.value(), self.synthesis_timeout.value()):
             self._set_status("invalid_timeouts")
             return

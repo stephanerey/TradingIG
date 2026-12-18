@@ -7,9 +7,11 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from trading_ig_assistant.adapters.ig_manual_demo import (
+    CfdQualification,
     VerifiedCfdContract,
-    qualify_cfd_details,
+    inspect_cfd_details,
 )
+from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.barrier_demo import (
     DemoBarrierObservation,
     ig_contract_point_value,
@@ -57,6 +59,15 @@ class ProductRowVM:
     cfd_issue: str | None = None
     fx_lookup_currency: str | None = None
     instrument_type: str | None = None
+    cfd_account: CfdQualification | None = None
+    cfd_native: CfdQualification | None = None
+
+    @property
+    def cfd_field(self) -> str | None:
+        if self.cfd_terms is not None:
+            return None
+        failed = self.cfd_native or self.cfd_account
+        return failed.field if failed else None
 
 
 @dataclass(frozen=True)
@@ -165,7 +176,7 @@ def merge_catalogue_snapshots(
     )
 
 
-def _native_currency(instrument: dict) -> str | None:
+def _lookup_currency(instrument: dict, account_currency: str | None) -> str | None:
     # Pair discovery only. This must never stand in for the execution terms.
     currencies = instrument.get("currencies")
     if not isinstance(currencies, list) or not all(isinstance(c, dict) for c in currencies):
@@ -173,13 +184,17 @@ def _native_currency(instrument: dict) -> str | None:
     defaults = [c for c in currencies if c.get("isDefault") is True]
     if len(currencies) == 1 and "isDefault" not in currencies[0]:
         defaults = currencies
-    if len(defaults) != 1:
-        return None
-    code = defaults[0].get("code")
-    return code if (
+    candidates = defaults if len(defaults) == 1 else currencies
+    codes = [item.get("code") for item in candidates]
+    if not all(
         isinstance(code, str) and len(code) == 3 and code.isascii() and code.isalpha()
-        and code.isupper()
-    ) else None
+        and code.isupper() for code in codes
+    ):
+        return None
+    # One explicit foreign code is enough to observe that pair even if the
+    # broker's default flags are unusable. It cannot certify the contract.
+    foreign = set(codes) - {account_currency}
+    return next(iter(foreign)) if len(foreign) == 1 else None
 
 
 def merge_catalogue_product_details(
@@ -189,6 +204,7 @@ def merge_catalogue_product_details(
     demo_barrier: DemoBarrierObservation | None = None,
     exact_product_identity: bool = False,
     account_currency: str | None = None,
+    environment: IGEnvironment | None = None,
     market_status: str | None = None,
     status_received_at_utc: datetime | None = None,
 ) -> CatalogueVM | None:
@@ -198,17 +214,19 @@ def merge_catalogue_product_details(
     details = product.raw.get("details")
     cfd_terms = None
     cfd_issue = None
+    account = native = None
     if (
         classified_exactly and product.product_type is ProductType.CASH_OR_DFB
         and isinstance(details, dict)
     ):
-        cfd_terms, cfd_issue = qualify_cfd_details(
-            details, expected_epic=product.epic, currency=account_currency,
-        )
-        if cfd_terms is None and account_currency:
-            # Keep the native terms for display. A listed currency without an
-            # attested point value is never substituted for the native currency.
-            cfd_terms, cfd_issue = qualify_cfd_details(details, expected_epic=product.epic)
+        if account_currency:
+            account = inspect_cfd_details(
+                details, expected_epic=product.epic, currency=account_currency,
+                environment=environment,
+            )
+        native = inspect_cfd_details(details, expected_epic=product.epic, environment=environment)
+        selected = account if account and account.terms else native
+        cfd_terms, cfd_issue = selected.terms, selected.issue
     instrument = details.get("instrument") if isinstance(details, dict) else None
     quote_details = details.get("snapshot") if isinstance(details, dict) else None
     point_value = ig_contract_point_value(instrument, quote_details) if (
@@ -264,9 +282,11 @@ def merge_catalogue_product_details(
                 point_value=cfd_terms.point_value if cfd_terms else point_value,
                 exact_identity=classified_exactly,
                 cfd_terms=cfd_terms, cfd_issue=cfd_issue,
+                cfd_account=account, cfd_native=native,
                 fx_lookup_currency=(
-                    _native_currency(instrument)
-                    if cfd_issue == "CFD_PRICE_UNIT_UNVERIFIED" and isinstance(instrument, dict)
+                    _lookup_currency(instrument, account_currency)
+                    if cfd_issue in ("CFD_PRICE_UNIT_UNVERIFIED", "CFD_CURRENCY_UNVERIFIED",
+                                     "CFD_DETAILS_INVALID") and isinstance(instrument, dict)
                     and instrument.get("epic") == product.epic
                     and details.get("epic") in (None, product.epic) else None
                 ),

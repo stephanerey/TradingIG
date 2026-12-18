@@ -121,6 +121,8 @@ def render_scanner_readiness(
         if row.side is not None and row.blockers and row.ranking_score is None:
             prefix = "Scanner bloqué" if language.locale == "fr_FR" else "Scanner blocked"
             details = [language.text(f"monitor.scanner.reason.{code}") for code in row.blockers]
+            if row.cfd_field:
+                details.insert(0, row.cfd_field)
             summaries[row.reference_epic] = " · ".join((prefix, *details))
             blocked.add(row.reference_epic)
             continue
@@ -211,6 +213,8 @@ def _scanner_status(
             parts.append(StatusPart(language.text("workspace.scanner.quote_at").format(
                 time=quote_at,
             )))
+    if row.cfd_field:
+        parts.append(StatusPart(row.cfd_field, "blocked"))
     parts.extend(StatusPart(language.text(f"monitor.scanner.reason.{blocker}"), "blocked")
                  for blocker in row.blockers)
     event = row.calendar_event

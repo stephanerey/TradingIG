@@ -180,6 +180,7 @@ _IG_DISPLAY_ALIASES = {
     "IX.D.CAC.OPTCALL.IP": CanonicalUnderlyingId.FRANCE_40,
     "IX.D.NASDAQ.IEN.IP": CanonicalUnderlyingId.US_TECH_100,
     "CC.D.CL.UME.IP": CanonicalUnderlyingId.US_CRUDE,
+    "EN.D.CL.FWE3.IP": CanonicalUnderlyingId.US_CRUDE,
 }
 
 

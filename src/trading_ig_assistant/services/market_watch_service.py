@@ -279,8 +279,11 @@ class MarketWatchService:
         *,
         max_requests_per_day: int,
         now_utc: datetime,
+        priority_hours_utc: tuple[int, ...] | None = None,
     ) -> AutomaticNewsLease:
-        return AutomaticMarketNewsBudget(self._journal).claim_news(
+        return AutomaticMarketNewsBudget(
+            self._journal, priority_hours_utc=priority_hours_utc,
+        ).claim_news(
             request,
             max_requests_per_day=max_requests_per_day,
             now_utc=now_utc,

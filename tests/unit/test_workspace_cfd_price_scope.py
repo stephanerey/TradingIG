@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from PyQt5 import QtWidgets
+from test_cfd_fx_quote import _night_eur_usd
 from test_gui_v2_catalogue import _wait_followed
 from test_gui_v2_selected_market_stream import FakeStreamAdapter
 from test_ig_manual_demo import _market_body, _transaction_body
@@ -402,6 +403,64 @@ def _conversion_tick(factor=10000):
         _tick(EUR_USD_EPIC), bid=float(D("1.034") * factor), offer=float(D("1.035") * factor),
         raw={"DELAY": "0", "CURRENCY0": "USD", "DLG_FLAG": "DEAL "},
     )
+
+
+def test_demo_decimal_fx_subscription_waits_for_matching_price_and_expires(feed, monkeypatch):
+    runtime, owner, stream, _, _, clock = feed
+    gateway = owner.adapter._http_client
+    gateway.euro_terms = False
+    original = gateway._details
+
+    def details(epic, *, full=True):
+        if epic == EUR_USD_EPIC:
+            return _night_eur_usd().raw
+        return original(epic, full=full)
+
+    monkeypatch.setattr(gateway, "_details", details)
+    sink, _ = _restore(feed, (GOLD,))
+    args = runtime.generation_id, owner, "EUR", "USD"
+    assert stream.subscribed_epics.count(EUR_USD_EPIC) == 1
+    sink.on_quote(replace(_tick(GOLD), raw={"CURRENCY0": "USD", "DELAY": "0"}))
+    assert runtime.cfd_fx_blocker(*args) == "CFD_FX_QUOTE_MISSING"
+    assert runtime.read_cfd_fx_quote(*args) is None
+    tick = replace(_conversion_tick(1), bid=1.07244, offer=1.07259)
+    sink.on_quote(tick)
+    quote = runtime.read_cfd_fx_quote(*args)
+    assert (quote.bid, quote.offer) == (D("1.07244"), D("1.07259"))
+    assert quote.observed_at_utc == quote.received_at_utc == NOW
+    # IG DEMO PRICE, 18 December. The catalogue says delayTime=0, whereas
+    # the live stream leaves DELAY null, with a padded dealing flag.
+    raw = {"CURRENCY0": "USD", "DLG_FLAG": "DEAL         ", "DELAY": None}
+    live = replace(tick, bid=1.07304, offer=1.07317, raw=raw)
+    sink.on_quote(live)
+    current = runtime.read_cfd_fx_quote(*args)
+    assert (current.bid, current.offer) == (D("1.07304"), D("1.07317"))
+    assert runtime.cfd_fx_blocker(*args) is None
+    for invalid in (
+        replace(live, raw={**raw, "DELAY": "1"}),
+        replace(live, raw={**raw, "DELAY": "unknown"}),
+        replace(live, raw={**raw, "MARKET_DELAY": "1"}),
+        replace(live, raw={**raw, "CURRENCY0": "EUR"}),
+        replace(live, raw={**raw, "DLG_FLAG": "SUSPEND"}),
+        replace(live, raw={"CURRENCY0": "USD"}),
+        replace(live, raw={"DLG_FLAG": "DEAL"}),
+        replace(live, market_state="CLOSED"),
+        replace(live, snapshot=True), replace(live, timestamp_ms=None),
+        replace(live, bid=10730.4, offer=10731.7), replace(live, offer=None),
+        replace(tick, bid=10724.4, offer=10725.9), replace(tick, bid=None),
+        replace(tick, raw={"CURRENCY0": "EUR", "DELAY": "0"}), replace(tick, snapshot=True),
+    ):
+        sink.on_quote(invalid)
+        assert runtime.read_cfd_fx_quote(*args) is None
+        assert runtime.cfd_fx_blocker(*args) == "CFD_FX_INCOMPATIBLE"
+        sink.on_quote(tick)
+        assert runtime.read_cfd_fx_quote(*args) == quote
+    sink.on_quote(live)
+    assert runtime.read_cfd_fx_quote(*args) == current
+    clock[0] += timedelta(seconds=QUOTE_FRESHNESS_SECONDS + 1)
+    assert runtime.cfd_fx_blocker(*args) == "CFD_FX_QUOTE_STALE"
+    assert runtime.read_cfd_fx_quote(*args) is None
+    assert set(gateway.methods) == {"GET"}
 
 
 @pytest.mark.parametrize("factor", [1, 10000])

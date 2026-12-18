@@ -27,7 +27,10 @@ _COST_BLOCKERS = (
     "CFD_IDENTITY_UNVERIFIED", "CFD_CURRENCY_UNVERIFIED", "CFD_PRICE_UNIT_UNVERIFIED",
     "CFD_PRODUCT_UNSUPPORTED", "CFD_DETAILS_INVALID", "CFD_TERMS_UNVERIFIED",
     "CFD_POINT_VALUE_MISSING", "CFD_FX_PAIR_UNVERIFIED", "CFD_FX_QUOTE_MISSING",
-    "CFD_SPREAD_MISSING", "CFD_COMMISSION_UNVERIFIED",
+    "CFD_FX_NOT_REQUESTED", "CFD_FX_PAIR_NOT_FOUND", "CFD_FX_QUOTE_STALE",
+    "CFD_FX_INCOMPATIBLE", "CFD_FX_RATE_ONLY", "CFD_REFERENCE_NOT_FOLLOWED",
+    "CFD_COMMISSION_DATED",
+    "CFD_COMMISSION_CURRENCIES", "CFD_SPREAD_MISSING", "CFD_COMMISSION_UNVERIFIED",
 )
 _ANALYSIS_BLOCKERS = (
     ("execution_cost_input_missing", {"EXECUTION_COST_INPUT_MISSING", "MISSING_EXECUTION_COST"}),
@@ -59,6 +62,7 @@ class ScannerReadiness:
     calendar_event: WatchItem | None = None
     calendar_hold_until_utc: datetime | None = None
     reference_epic: str = ""
+    cfd_field: str | None = None
 
 
 def project_scanner_readiness(
@@ -103,6 +107,7 @@ def project_scanner_readiness(
     result = []
     for market, observation in markets:
         state = observation.state.value
+        product = products.get(market.reference_epic)
         reason = None
         status_at = None
         blockers = ()
@@ -116,7 +121,6 @@ def project_scanner_readiness(
         if observation.state not in (
             ScannerObservationState.DISCONNECTED, ScannerObservationState.PAUSED,
         ):
-            product = products.get(market.reference_epic)
             reported = product.status_provenance if product is not None else None
             closure = _closure_status(reported, now_utc)
             if closure is not None:
@@ -171,6 +175,10 @@ def project_scanner_readiness(
             quote_at_utc=None if chart_only else provenance.observed_at_utc,
             status_at_utc=status_at,
             blockers=blockers,
+            cfd_field=(
+                product.cfd_field if product and product.cfd_issue
+                and product.cfd_issue.lower() in blockers else None
+            ),
             price_state=price_state,
             reference_received_at_utc=reference.received_at_utc if reference else None,
             side=side,

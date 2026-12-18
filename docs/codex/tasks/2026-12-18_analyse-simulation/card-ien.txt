@@ -1,0 +1,49 @@
+Simulation uniquement · aucun envoi à IG
+
+Contrat · IX.D.NASDAQ.IEN.IP
+Niveaux de référence non transposables
+Technique · Achat · Conditionnel · Attendre une clôture M1 de confirmation
+M1 Haussier · M5 Haussier · M15 Haussier · H1 —
+Dernière M5 BID 1004,00 · variation 1,00
+BID 1004,00 · 17/12 08:40:00
+Zone BID 1000,00–1002,25 · en zone non, écart 1,75 pt
+Retest et clôture M1 au seuil 1000,00 · en attente
+Invalidation BID 991,00 · cible BID 1009,00
+Création 17/12 08:40:00 · entrée avant 17/12 08:55:00
+Brut 5,00 − spread constant 1,00 = 4,00 pt avant autres coûts
+Entrée → sorties ASK → BID
+Réexamen · Retour du prix de référence dans la zone / Clôture M1 de confirmation
+INDICES · - · USD · simulation en devise identique requise
+Manquant ou non vérifié · instrument.currencies[].isDefault, conditions en devise native, devise native non établie, change non certifiable, conversion non vérifiée, commission, glissement, financement
+IX.D.NASDAQ.IEN.IP · CFD · Comparaison indisponible · 1004,00 / 1005,00 · spread 1,00 · min. 1,00 · échéance - · 1,00 USD/point · Taux de change indisponible · Échelle du prix à vérifier · Coûts complets indisponibles
+US Tech 100 · IX.D.NASDAQ.IFD.IP
+Technique · Indisponible · Structure M5 indisponible
+M1 — · M5 — · M15 — · H1 —
+Réexamen · Flux continu jusqu’au 17/12 09:50:00 UTC+01:00
+Prochaine annonce · —
+Avis IA · Sans bilan
+Aucun bilan IA utilisable
+Sans source récente · taux, indice dollar, EUR/USD
+Contrat sélectionné · IX.D.NASDAQ.IEN.IP
+Référence de l’analyse · IX.D.NASDAQ.IFD.IP
+Technique · Bougies clôturées consécutives · Historique de référence périmé · M1 0/14 (14 à recevoir) · M5 0/14 (14 à recevoir) · M15 0/14 (14 à recevoir) · H1 0/14 (14 à recevoir)
+Cotation · Bid et Ask simultanés en attente
+Contexte · Veille non disponible
+Risque événementiel · Inconnu · preuves insuffisantes
+
+US Tech 100 · IG DEMO · analyse consultative
+Statut ordre · Lecture seule dans cette vue
+Référence · IX.D.NASDAQ.IFD.IP
+Abonnements · PRICE demandé · CHART demandé
+Contrats suivis identifiés · IX.D.NASDAQ.IEN.IP
+M5 prête au plus tôt 17/12 08:50:00 UTC si le flux reste continu
+Sources officielles · veille arrêtée 1
+
+Technique · Structure M5 indisponible
+
+Structure technique · v0 · 17/12 07:40:00 UTC · Observation · Indisponible · Structure M5 indisponible
+
+Contrats IG · prix et montants évalués à la taille minimale
+IX.D.NASDAQ.IEN.IP · CFD · Comparaison indisponible · 1004,00 / 1005,00 · spread 1,00 · min. 1,00 · échéance - · 1,00 USD/point · Plan indisponible ou expiré
+
+Données · Historique de référence périmé · Cotation simultanée Bid et Ask indisponible

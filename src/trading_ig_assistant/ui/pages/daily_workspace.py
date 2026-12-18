@@ -271,6 +271,7 @@ class DailyWorkspace(TradingWorkspace):
             product = self._products.get(choice.epic or choice.reference)
             ready = next((p for p in self._opportunities
                           if p.ready and p.epic == choice.epic and choice.epic), None)
+            plan = self._for_contract(plan, choice.epic)
             simulated = bool(plan and plan.simulated_epic and (
                 not choice.epic or choice.epic == plan.simulated_epic
             ))
@@ -339,6 +340,23 @@ class DailyWorkspace(TradingWorkspace):
         finally:
             self._updating = False
         self._sync_selection()
+
+    def _for_contract(self, plan, epic):
+        if not plan or not epic or plan.reference_epic == epic:
+            return plan
+        direction = dict(plan.contract_drafts).get(epic)
+        fr = self._language.locale == "fr_FR"
+        reference = "Référence" if fr else "Reference"
+        reason = "Voir la fiche du contrat" if fr else "See contract details"
+        decision, reason, bias = dict(plan.contract_states).get(
+            epic, (f"{reference} {plan.reference_epic}", reason, "—"),
+        )
+        return replace(
+            plan, simulated_epic=epic if direction else "", direction=direction or "",
+            alert_active=False, decision_tone="waiting" if bias != "—" else "preparing", bias=bias,
+            decision=self._language.text("status.paper") if direction else decision,
+            motivation=direction or reason,
+        )
 
     def _situation(self, item, plan, ready, simulated, scanner):
         if ready:
@@ -599,6 +617,7 @@ class DailyWorkspace(TradingWorkspace):
         if self.plans:
             self.plans.select_market(market, epic)
         plan = self.plans.row_for(market) if self.plans else None
+        plan = self._for_contract(plan, epic)
         self.favourite.setText(self._d("choose" if not epic else "remove" if followed else "add"))
         self.favourite.setEnabled(not epic or bool(followed or choice.matches(row)))
         if self.chart_page:

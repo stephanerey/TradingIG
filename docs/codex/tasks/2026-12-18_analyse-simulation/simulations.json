@@ -1,0 +1,121 @@
+{
+  "fixture": "Offline synthetic EUR contracts, controlled clock and calendar",
+  "results": {
+    "US_TECH_100": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.NASDAQ.IFD.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:00+00:00",
+      "thesis_until": "2026-12-17 07:55:00+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × IX.D.NASDAQ.IFD.IP · entrée 8041,70 · stop 8030,61 · limite 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nEntrée ASK · sorties BID · couverture non renseignée\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "FRANCE_40": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.CAC.IMF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "sell",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:00+00:00",
+      "thesis_until": "2026-12-17 07:55:00+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Vente 1 × IX.D.CAC.IMF.IP · entrée 8009,30 · stop 8020,39 · limite 7968,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nEntrée BID · sorties ASK · couverture non renseignée\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "GERMANY_40": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "IX.D.DAX.IFMM.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "version": 1,
+      "commission_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:00+00:00",
+      "thesis_until": "2026-12-17 07:55:00+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × IX.D.DAX.IFMM.IP · entrée 8041,70 · stop 8030,61 · limite 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nEntrée ASK · sorties BID · couverture non renseignée\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "SPOT_GOLD": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "sell",
+      "version": 1,
+      "commission_source": "ig_fr_cash_commodity_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:00+00:00",
+      "thesis_until": "2026-12-17 07:55:00+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Vente 1 × CS.D.CFEGOLD.CEF.IP · entrée 8009,30 · stop 8020,39 · limite 7968,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nEntrée BID · sorties ASK · couverture non renseignée\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    },
+    "US_CRUDE": {
+      "utc": "2026-12-17 07:41:00+00:00",
+      "epic": "CC.D.CL.UEF.IP",
+      "bars": {
+        "M1": 246,
+        "M5": 49,
+        "M15": 15,
+        "H1": 3
+      },
+      "after_response": "AWAIT_NEW_QUOTE",
+      "retest": "CONFIRMED_IN_ZONE",
+      "side": "buy",
+      "version": 1,
+      "commission_source": "ig_fr_cash_commodity_cfd_fee_per_unit_per_side",
+      "entry_until": "2026-12-17 07:55:00+00:00",
+      "thesis_until": "2026-12-17 07:55:00+00:00",
+      "status": "SIMULATION_READY",
+      "draft": "Ticket simulé · Achat 1 × CC.D.CL.UEF.IP · entrée 8041,70 · stop 8030,61 · limite 8082,50\nPerte estimée 11,44 EUR · budget 100,00 EUR · risque 0,11 % du capital · gain net estimé 40,45 EUR\nCoûts inclus (EUR) · spread 1,00 · commission 0,00 (barème IG DEMO) · glissement 0,20 · financement 0,25\nEntrée ASK · sorties BID · couverture non renseignée\nPortefeuille simulé indépendant · stop non garanti · aucun envoi à IG",
+      "spread_20": [
+        "REJECT_AT_PRICE",
+        "INSUFFICIENT_REWARD_AT_EXECUTABLE_PRICE"
+      ]
+    }
+  },
+  "without_oil_calendar": "Simulation bloquée · Calendrier non qualifié ou fenêtre de prudence active"
+}

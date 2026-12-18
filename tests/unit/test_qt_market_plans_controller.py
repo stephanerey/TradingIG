@@ -15,6 +15,7 @@ from trading_ig_assistant.adapters.openai_market_plans import (
     MarketPlanAnalysis,
     MarketPlansAnalysis,
     MarketPlanScenario,
+    MarketPlanSource,
 )
 from trading_ig_assistant.app.config import AppConfig
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
@@ -31,6 +32,7 @@ from trading_ig_assistant.domain.trading_preferences import (
 )
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
+from trading_ig_assistant.services.openai_web_research import WebResearchResult
 from trading_ig_assistant.services.paper_broker import PaperBroker
 
 _NOW = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
@@ -223,6 +225,10 @@ def test_stale_research_is_archived_without_replacing_current_technical_plans(wo
 
     (result,) = _recorded(journal, "market_plan_analysis")
     assert result.payload["status"] == "late"
+    if change != "generation":
+        assert controller.late_report.analysis.summary == "Analyse reçue"
+        assert controller.late_report.status == "late"
+        assert controller.late_report.analysis.priority_market is None
     assert controller.analysis is None and not any(controller.assisted.values())
     assert controller.last_success is None
     assert controller.plans[_FRANCE]
@@ -402,3 +408,220 @@ def test_manual_click_before_bars_does_not_change_origin(workspace):
     _wait(lambda: controller.analysis is not None)
     assert calls == ["manual"]
     assert not _recorded(journal, "market_watch_openai_reservation")
+
+def test_invalidation_then_return_between_dispatch_and_reply_is_terminal(workspace):
+    new, now, _, unblock = workspace
+    dispatched = Event()
+
+    def analyzer(dossier, **kwargs):
+        dispatched.set()
+        assert unblock.wait(3)
+        return _analysis(dossier, **kwargs)
+
+    controller = new(analyzer)
+    original = controller.plans[_FRANCE][0]
+    controller.analyze_now()
+    _wait(dispatched.is_set)
+    for bid in (original.invalidation - 1, (original.zone_low + original.zone_high) / 2):
+        now[0] += timedelta(seconds=1)
+        controller.ingest_quote(Quote(
+            _FRANCE_EPIC, float(bid), float(bid + Decimal("0.01")), market_state="TRADEABLE",
+            timestamp_ms=int(now[0].timestamp() * 1_000),
+        ))
+    unblock.set()
+    _wait(lambda: controller.analysis is not None)
+    assert "STRUCTURE_INVALIDATED" in controller.refusals[_FRANCE]
+    assert controller.analysis.priority_market is None
+    assert not controller.assisted[_FRANCE]
+    now[0] += timedelta(seconds=1)
+    controller.ingest_quote(_quote(now[0]))
+    assert not controller.assisted[_FRANCE]
+
+def test_reuse_recent_web_context_only_if_compatible_and_no_paid_search_on_price(workspace):
+    new, now, journal, _ = workspace
+    phases = []
+    dates = []
+
+    def analyzer(dossier, **kwargs):
+        if kwargs["research"] is None:
+            phases.append("web")
+            kwargs["on_research"](WebResearchResult(
+                "common", kwargs["model"], "Annonce sourcée",
+                (("https://www.federalreserve.gov/report", "Résumé du communiqué"),),
+            ))
+            kwargs["on_dispatch"]("plans_web")
+        else:
+            assert kwargs["research"].summary == "Annonce sourcée"
+            dates.append(dossier["reused_research_at_utc"])
+        kwargs["on_dispatch"]("plans_structured")
+        phases.append("structured")
+        return _analysis(dossier, **kwargs)
+
+    controller = new(analyzer, automatic=True, allowance=10)
+    controller._tick()
+    _wait(lambda: controller.analysis is not None)
+    due = controller.next_automatic
+    for _i in range(5):
+        now[0] += timedelta(seconds=1)
+        controller.ingest_quote(_quote(now[0]))
+        controller._tick()
+    assert phases == ["web", "structured"] and controller.next_automatic == due
+    controller.analyze_now()
+    _wait(lambda: controller.can_analyze)
+    assert phases == ["web", "structured", "structured"] and dates == [_NOW.isoformat()]
+    controller.set_watch(_watch("tariff", "New tariff announced", now[0]))
+    assert controller.last_report.status == "invalidated"
+    assert controller.last_report.analysis.priority_market is None
+    now[0] += timedelta(seconds=2)
+    controller.analyze_now()
+    _wait(lambda: controller.can_analyze)
+    assert phases[-2:] == ["web", "structured"]
+    assert len(_recorded(journal, "market_watch_openai_reservation")) == 2
+
+
+def test_stale_priority_and_history_no_alert_or_entry_even_after_restart(workspace):
+    new, now, journal, _ = workspace
+
+    def analyzer(dossier, **kwargs):
+        assert dossier["missing_related"] == ["rates", "dollar_index", "eur_usd"]
+        assert not any(dossier["related"].values())
+        return replace(
+            _analysis(dossier, **kwargs),
+            sources=(MarketPlanSource("source", "Communiqué", "https://www.bea.gov/report"),),
+        )
+
+    controller = new(analyzer)
+    now[0] += timedelta(seconds=10)
+    controller.analyze_now()
+    _wait(lambda: controller.analysis is not None)
+    assert controller.last_report.status == "ready"
+    assert controller.last_report.analysis.priority_market == _FRANCE.value
+    assert controller.last_report.received_at_utc == now[0]
+    assert controller.fact_limits == ("rates", "dollar_index", "eur_usd")
+    local = controller.assisted[_FRANCE][0]
+    assert local.entry_until_utc < controller.last_report.expires_at_utc
+    now[0] = local.entry_until_utc
+    controller._tick()
+    assert controller.last_report.analysis.priority_market is None
+    assert controller.assisted[_FRANCE][0].decision is MarketPlanDecision.DISCARDED
+    now[0] = controller.last_report.expires_at_utc
+    _flush(controller)
+    assert controller.last_report.status == "expired"
+    assert controller.analysis is None and not controller.assisted
+    assert len(_recorded(journal, "market_plan_analysis")) == 1
+    second = new(analyzer)
+    assert second.last_report.status == "expired"
+    assert second.last_report.analysis.sources[0].title == "Communiqué"
+    assert second.last_report.analysis.priority_market is None
+    assert second.last_report.analysis.plans[0].narrative == "Analyse reçue"
+    assert second.analysis is None and not any(second.assisted.values())
+    assert second.last_success is None
+
+
+@pytest.mark.parametrize("reason", ["TIMEOUT", "OUTPUT_LIMIT"])
+def test_failed_auto_request_keeps_reason_and_never_chases_quotes_with_paid_retries(
+    workspace, reason,
+):
+    new, now, journal, _ = workspace
+    sent = []
+
+    def failure(dossier, **kwargs):
+        kwargs["on_dispatch"]("plans_web")
+        sent.append(now[0])
+        raise OpenAIContextProviderError("fixture", reason_code=reason)
+
+    controller = new(failure, automatic=True, allowance=10)
+    controller._tick()
+    _wait(lambda: reason in controller.analysis_status)
+    assert controller.next_automatic == (_NOW + timedelta(days=1)).replace(hour=0)
+    for _ in range(6):
+        now[0] += timedelta(minutes=6)
+        controller.ingest_quote(_quote(now[0]))
+        _flush(controller)
+    assert len(sent) == 1
+    assert reason in controller.analysis_status
+    assert _recorded(journal, "market_plan_cycle")[0].payload["failure_code"] == reason
+    assert len(_recorded(journal, "market_watch_openai_reservation_released")) == 1
+    assert controller._allowance.remaining == 9
+    controller.analyze_now()
+    _wait(lambda: controller.can_analyze)
+    assert len(sent) == 2
+    assert controller._allowance.remaining == 9
+
+
+def test_actual_late_transport_callback_never_rolls_back_last_valid_report(workspace):
+    new, now, journal, _ = workspace
+
+    def analyzer(dossier, **kwargs):
+        if now[0] == _NOW:
+            return _analysis(dossier, **kwargs)
+        kwargs["on_late"](_analysis(dossier, label="Réponse tardive", **kwargs))
+        raise OpenAIContextProviderError("fixture", reason_code="TIMEOUT")
+
+    controller = new(analyzer)
+    controller.analyze_now()
+    _wait(lambda: controller.analysis is not None)
+    now[0] += timedelta(seconds=90)
+    controller.analyze_now()
+    _wait(lambda: controller.can_analyze)
+    _flush(controller)
+    assert "TIMEOUT" in controller.analysis_status
+    assert controller.late_report.status == "late"
+    assert controller.late_report.analysis.priority_market is None
+    assert controller.late_report.analysis.summary == "Réponse tardive"
+    assert controller.last_report.analysis.summary == "Analyse reçue"
+    assert len(_recorded(journal, "market_plan_analysis")) == 2
+    history = new(analyzer)
+    assert history.last_report.status == "historical"
+    assert history.last_report.analysis.summary == "Analyse reçue"
+    assert history.late_report.analysis.summary == "Réponse tardive"
+    assert history.analysis is None and not any(history.assisted.values())
+
+def test_midnight_utc_between_phases_cannot_debit_or_suspend_tomorrow(workspace):
+    new, now, journal, _ = workspace
+    now[0] = _NOW.replace(hour=23, minute=59, second=30)
+    calls = []
+
+    def analyzer(dossier, **kwargs):
+        calls.append(now[0])
+        assert kwargs["request_allowed"]()
+        kwargs["on_dispatch"]("plans_web")
+        now[0] += timedelta(seconds=40)
+        assert not kwargs["request_allowed"]()
+        raise OpenAIContextProviderError("fixture", reason_code="AI_PLAN_CANCELLED")
+
+    controller = new(analyzer, automatic=True, allowance=2)
+    controller._tick()
+    _wait(lambda: controller.can_analyze)
+    _flush(controller)
+    assert len(calls) == 1
+    assert controller._allowance.remaining == 2
+    assert controller.next_automatic == calls[0] + timedelta(minutes=5)
+    assert controller._automatic_pause is None
+    assert len(_recorded(journal, "market_watch_openai_reservation_released")) == 1
+
+
+def test_manual_success_prevents_immediate_automatic_duplicate_and_reports_fx_limits(workspace):
+    new, now, journal, _ = workspace
+    calls = []
+
+    def analyzer(dossier, **kwargs):
+        calls.append(dossier)
+        return _analysis(dossier, **kwargs)
+
+    controller = new(analyzer, automatic=True, allowance=10)
+    controller.ingest_quote(Quote(
+        "CS.D.EURUSD.CEF.IP", 1.02, 1.03, timestamp_ms=int(now[0].timestamp() * 1_000),
+    ))
+    controller.analyze_now()
+    _wait(lambda: controller.can_analyze)
+    now[0] += timedelta(seconds=2)
+    controller.ingest_quote(_quote(now[0]))
+    _flush(controller)
+    assert len(calls) == 1
+    assert not _recorded(journal, "market_watch_openai_reservation")
+    assert calls[0]["related"]["eur_usd"]["bid"] == "1.02"
+    assert calls[0]["related"]["dollar_index"] is None
+    assert calls[0]["related"]["rates"] is None
+    assert controller.fact_limits == ("rates", "dollar_index")
+    assert controller.next_automatic == controller.last_report.expires_at_utc

@@ -1,0 +1,1059 @@
+{
+  "from_utc": "2026-12-18T00:14:27Z",
+  "until_exclusive_utc": "2026-12-18T00:38:00Z",
+  "eur_usd_price_minutes": 0,
+  "eur_usd_rest_samples": 1,
+  "hypothetical_only": {
+    "eur_usd": [
+      "1.034",
+      "1.035"
+    ],
+    "equity_eur": "10000",
+    "slippage_points_per_side": "0.10",
+    "financing_per_contract": "0.25",
+    "scanner_notional_basis": "BID conservative zone edge and recorded simultaneous spread"
+  },
+  "markets": {
+    "IX.D.CAC.IMF.IP": {
+      "archived_one_pip_means": "1 Index Point",
+      "archived_scaling_factor": 1,
+      "archived_currencies": [
+        [
+          "EUR",
+          true
+        ]
+      ],
+      "archived_cost_issues": {},
+      "catalogue_samples": 1,
+      "type": "INDICES",
+      "expiry": "-",
+      "currency": "EUR",
+      "account_issue": null,
+      "native_issue": null,
+      "verified_point_value": "1.00",
+      "minimum_size": "0.5",
+      "price_minutes": 0,
+      "price_ticks": 0,
+      "evaluations": 9,
+      "skipped": 54,
+      "skip_reasons": {
+        "INSUFFICIENT_HISTORY": 54,
+        "WARMING_UP_INDICATORS": 54
+      },
+      "fx_rates_observed": 0,
+      "directional": 3,
+      "distinct_minutes": 3,
+      "directions": {
+        "buy": 3
+      },
+      "last_consecutive_m1": 19,
+      "recorded": {
+        "watch": 2,
+        "no_trade": 1
+      },
+      "hypothetical": {
+        "watch": 2,
+        "no_trade": 1
+      },
+      "comparisons": [
+        {
+          "at_utc": "2026-12-18 00:15:01.031866+00:00",
+          "signal_utc": "2026-12-18 00:15:00+00:00",
+          "strategy": "trend_follow",
+          "side": "buy",
+          "recorded": "watch",
+          "score": "63.24",
+          "spread": "4.0",
+          "neutral": true,
+          "old_cost_issues": [],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:183.15"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:16:01.085966+00:00",
+          "signal_utc": "2026-12-18 00:16:00+00:00",
+          "strategy": "trend_follow",
+          "side": "buy",
+          "recorded": "watch",
+          "score": "63.24",
+          "spread": "4.0",
+          "neutral": true,
+          "old_cost_issues": [],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:172.94"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:18:01.040824+00:00",
+          "signal_utc": "2026-12-18 00:17:00+00:00",
+          "strategy": "breakout",
+          "side": "buy",
+          "recorded": "no_trade",
+          "score": "51.47",
+          "spread": "4.0",
+          "neutral": true,
+          "old_cost_issues": [],
+          "control_score": "51.47",
+          "control_recommendation": "no_trade",
+          "fee_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:155.73"
+          ]
+        }
+      ]
+    },
+    "IX.D.NASDAQ.IEN.IP": {
+      "archived_one_pip_means": "1 Index Point",
+      "archived_scaling_factor": 1,
+      "archived_currencies": [
+        [
+          "USD",
+          false
+        ]
+      ],
+      "archived_cost_issues": {
+        "CFD_CURRENCY_UNVERIFIED": 6,
+        "CFD_FX_INCOMPATIBLE": 6
+      },
+      "catalogue_samples": 2,
+      "type": "INDICES",
+      "expiry": "-",
+      "currency": "USD",
+      "account_issue": "CFD_CURRENCY_UNVERIFIED",
+      "native_issue": null,
+      "verified_point_value": "1.00",
+      "minimum_size": "0.2",
+      "price_minutes": 22,
+      "price_ticks": 9559,
+      "evaluations": 6,
+      "skipped": 60,
+      "skip_reasons": {
+        "INSUFFICIENT_HISTORY": 60,
+        "WARMING_UP_INDICATORS": 60
+      },
+      "fx_rates_observed": 0,
+      "directional": 1,
+      "distinct_minutes": 1,
+      "directions": {
+        "sell": 1
+      },
+      "last_consecutive_m1": 23,
+      "recorded": {
+        "no_trade": 1
+      },
+      "hypothetical": {
+        "watch": 1
+      },
+      "comparisons": [
+        {
+          "at_utc": "2026-12-18 00:37:00.248735+00:00",
+          "signal_utc": "2026-12-18 00:37:00+00:00",
+          "strategy": "pullback",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "2.5",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "60.29",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_cash_index_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:11.37"
+          ]
+        }
+      ]
+    },
+    "CS.D.CFEGOLD.CEF.IP": {
+      "archived_one_pip_means": "1",
+      "archived_scaling_factor": 1,
+      "archived_currencies": [
+        [
+          "USD",
+          false
+        ]
+      ],
+      "archived_cost_issues": {
+        "CFD_CURRENCY_UNVERIFIED": 69,
+        "CFD_COMMISSION_CURRENCIES": 69,
+        "CFD_FX_INCOMPATIBLE": 69
+      },
+      "catalogue_samples": 2,
+      "type": "CURRENCIES",
+      "expiry": "-",
+      "currency": "USD",
+      "account_issue": "CFD_CURRENCY_UNVERIFIED",
+      "native_issue": null,
+      "verified_point_value": "1.00",
+      "minimum_size": "0.1",
+      "price_minutes": 0,
+      "price_ticks": 0,
+      "evaluations": 69,
+      "skipped": 0,
+      "skip_reasons": {},
+      "fx_rates_observed": 0,
+      "directional": 24,
+      "distinct_minutes": 21,
+      "directions": {
+        "sell": 23,
+        "buy": 1
+      },
+      "last_consecutive_m1": 96,
+      "recorded": {
+        "no_trade": 24
+      },
+      "hypothetical": {
+        "watch": 24
+      },
+      "comparisons": [
+        {
+          "at_utc": "2026-12-18 00:15:01.093625+00:00",
+          "signal_utc": "2026-12-18 00:15:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:32.83"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:16:01.019757+00:00",
+          "signal_utc": "2026-12-18 00:16:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:33.54"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:17:01.029546+00:00",
+          "signal_utc": "2026-12-18 00:17:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:34.39"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:18:01.062894+00:00",
+          "signal_utc": "2026-12-18 00:18:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:35.89"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:19:01.044898+00:00",
+          "signal_utc": "2026-12-18 00:19:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.78"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:20:01.021587+00:00",
+          "signal_utc": "2026-12-18 00:20:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.12"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:21:01.049843+00:00",
+          "signal_utc": "2026-12-18 00:21:00+00:00",
+          "strategy": "pullback",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.16"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:21:01.049843+00:00",
+          "signal_utc": "2026-12-18 00:21:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.16"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:22:01.055317+00:00",
+          "signal_utc": "2026-12-18 00:22:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.88"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:23:01.023581+00:00",
+          "signal_utc": "2026-12-18 00:23:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.19"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:24:01.053134+00:00",
+          "signal_utc": "2026-12-18 00:24:00+00:00",
+          "strategy": "pullback",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.86"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:24:01.053134+00:00",
+          "signal_utc": "2026-12-18 00:24:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.86"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:25:01.019375+00:00",
+          "signal_utc": "2026-12-18 00:25:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:38.16"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:26:01.025904+00:00",
+          "signal_utc": "2026-12-18 00:26:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "0.90",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:30.76"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:27:01.041212+00:00",
+          "signal_utc": "2026-12-18 00:27:00+00:00",
+          "strategy": "breakout",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:35.64"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:27:01.041212+00:00",
+          "signal_utc": "2026-12-18 00:27:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "72.06",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:35.64"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:28:01.033269+00:00",
+          "signal_utc": "2026-12-18 00:28:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.00"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:29:01.052671+00:00",
+          "signal_utc": "2026-12-18 00:29:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.06"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:30:01.057311+00:00",
+          "signal_utc": "2026-12-18 00:30:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:38.24"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:31:01.032194+00:00",
+          "signal_utc": "2026-12-18 00:31:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:38.92"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:32:01.057375+00:00",
+          "signal_utc": "2026-12-18 00:32:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:38.36"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:33:01.062630+00:00",
+          "signal_utc": "2026-12-18 00:33:00+00:00",
+          "strategy": "trend_follow",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:38.03"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:34:01.057807+00:00",
+          "signal_utc": "2026-12-18 00:34:00+00:00",
+          "strategy": "breakout",
+          "side": "buy",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:37.10"
+          ]
+        },
+        {
+          "at_utc": "2026-12-18 00:36:01.041475+00:00",
+          "signal_utc": "2026-12-18 00:36:00+00:00",
+          "strategy": "pullback",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "1.10",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_CURRENCY_UNVERIFIED",
+            "CFD_COMMISSION_CURRENCIES",
+            "CFD_FX_INCOMPATIBLE"
+          ],
+          "control_score": "63.24",
+          "control_recommendation": "watch",
+          "fee_source": "ig_fr_spot_gold_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:36.03"
+          ]
+        }
+      ]
+    },
+    "EN.D.CL.FWE3.IP": {
+      "archived_one_pip_means": "1 cent per barrel",
+      "archived_scaling_factor": 1,
+      "archived_currencies": [
+        [
+          "EUR",
+          true
+        ]
+      ],
+      "archived_cost_issues": {
+        "CFD_PRICE_UNIT_UNVERIFIED": 6,
+        "CFD_POINT_VALUE_MISSING": 6,
+        "CFD_COMMISSION_DATED": 6
+      },
+      "catalogue_samples": 2,
+      "type": "COMMODITIES",
+      "expiry": "JAN-27",
+      "currency": "EUR",
+      "account_issue": null,
+      "native_issue": null,
+      "verified_point_value": "1.00",
+      "minimum_size": "1.0",
+      "price_minutes": 22,
+      "price_ticks": 172,
+      "evaluations": 6,
+      "skipped": 60,
+      "skip_reasons": {
+        "INSUFFICIENT_HISTORY": 60,
+        "WARMING_UP_INDICATORS": 60
+      },
+      "fx_rates_observed": 0,
+      "directional": 1,
+      "distinct_minutes": 1,
+      "directions": {
+        "sell": 1
+      },
+      "last_consecutive_m1": 23,
+      "recorded": {
+        "no_trade": 1
+      },
+      "hypothetical": {
+        "no_trade": 1
+      },
+      "comparisons": [
+        {
+          "at_utc": "2026-12-18 00:36:02.780860+00:00",
+          "signal_utc": "2026-12-18 00:36:00+00:00",
+          "strategy": "pullback",
+          "side": "sell",
+          "recorded": "no_trade",
+          "score": null,
+          "spread": "6.0",
+          "neutral": true,
+          "old_cost_issues": [
+            "CFD_PRICE_UNIT_UNVERIFIED",
+            "CFD_POINT_VALUE_MISSING",
+            "CFD_COMMISSION_DATED"
+          ],
+          "control_score": "54.41",
+          "control_recommendation": "no_trade",
+          "fee_source": "ig_fr_light_crude_future_cfd_fee_per_unit_per_side",
+          "control_cost": [
+            "EXECUTION_COST_PERCENT:177.48"
+          ]
+        }
+      ]
+    }
+  },
+  "episodes": [
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 1,
+      "origin": "ai",
+      "episode": 1,
+      "at_utc": "2026-12-18 00:16:31.474661+00:00",
+      "price_utc": "2026-12-18 00:16:31.407000+00:00",
+      "side": "buy",
+      "bid": "3688.19",
+      "ask": "3689.29",
+      "invalidation": "3683.380714285714285714285714",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.39",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.62",
+        "estimated_gain_eur": "0.78",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 1,
+      "origin": "ai",
+      "episode": 2,
+      "at_utc": "2026-12-18 00:16:46.366576+00:00",
+      "price_utc": "2026-12-18 00:16:46.357000+00:00",
+      "side": "buy",
+      "bid": "3688.17",
+      "ask": "3689.77",
+      "invalidation": "3683.380714285714285714285714",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.87",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.67",
+        "estimated_gain_eur": "0.73",
+        "commission_eur": "0.00",
+        "spread_eur": "0.16",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 1,
+      "origin": "ai",
+      "episode": 3,
+      "at_utc": "2026-12-18 00:18:00.733184+00:00",
+      "price_utc": "2026-12-18 00:18:00.684000+00:00",
+      "side": "buy",
+      "bid": "3688.2",
+      "ask": "3689.3",
+      "invalidation": "3683.380714285714285714285714",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.40",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.62",
+        "estimated_gain_eur": "0.78",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 2,
+      "origin": "technical",
+      "episode": 1,
+      "at_utc": "2026-12-18 00:31:15.243182+00:00",
+      "price_utc": "2026-12-18 00:31:15.185000+00:00",
+      "side": "buy",
+      "bid": "3687.14",
+      "ask": "3688.24",
+      "invalidation": "3683.383520408163265306122449",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3688.34",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.52",
+        "estimated_gain_eur": "0.88",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 2,
+      "origin": "technical",
+      "episode": 2,
+      "at_utc": "2026-12-18 00:31:43.363534+00:00",
+      "price_utc": "2026-12-18 00:31:43.262000+00:00",
+      "side": "buy",
+      "bid": "3687.14",
+      "ask": "3688.24",
+      "invalidation": "3683.383520408163265306122449",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3688.34",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.52",
+        "estimated_gain_eur": "0.88",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 2,
+      "origin": "technical",
+      "episode": 3,
+      "at_utc": "2026-12-18 00:32:03.159890+00:00",
+      "price_utc": "2026-12-18 00:32:03.102000+00:00",
+      "side": "buy",
+      "bid": "3687.98",
+      "ask": "3689.08",
+      "invalidation": "3683.383520408163265306122449",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.18",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.60",
+        "estimated_gain_eur": "0.80",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 2,
+      "origin": "technical",
+      "episode": 4,
+      "at_utc": "2026-12-18 00:32:20.653837+00:00",
+      "price_utc": "2026-12-18 00:32:20.616000+00:00",
+      "side": "buy",
+      "bid": "3687.91",
+      "ask": "3689.01",
+      "invalidation": "3683.383520408163265306122449",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.11",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.59",
+        "estimated_gain_eur": "0.81",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    },
+    {
+      "epic": "CS.D.CFEGOLD.CEF.IP",
+      "number": 2,
+      "origin": "technical",
+      "episode": 5,
+      "at_utc": "2026-12-18 00:32:24.267190+00:00",
+      "price_utc": "2026-12-18 00:32:24.257000+00:00",
+      "side": "buy",
+      "bid": "3687.98",
+      "ask": "3689.08",
+      "invalidation": "3683.383520408163265306122449",
+      "target": "3697.88",
+      "context": "WATCH_CALM",
+      "risk": "low",
+      "recorded": "CFD_UNVERIFIED",
+      "recorded_ticket": false,
+      "archived_inputs_only": "PORTFOLIO_UNKNOWN",
+      "hypothetical_no_fx": "CURRENCY_MISMATCH",
+      "hypothetical_no_estimates": "TRADING_COSTS_UNKNOWN",
+      "hypothetical_complete": "SIMULATION_READY",
+      "hypothetical_ticket": {
+        "size": "0.1",
+        "entry": "3689.18",
+        "stop": "3683.38",
+        "limit": "3697.88",
+        "estimated_loss_eur": "0.60",
+        "estimated_gain_eur": "0.80",
+        "commission_eur": "0.00",
+        "spread_eur": "0.11",
+        "slippage_eur": "0.02",
+        "financing_eur": "0.02"
+      }
+    }
+  ]
+}

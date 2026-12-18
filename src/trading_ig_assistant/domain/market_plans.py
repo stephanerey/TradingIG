@@ -186,10 +186,16 @@ class MarketPlan:
     trigger_operator: MarketTriggerOperator = MarketTriggerOperator.RETEST_M1
     origin: str = "technical"
     suggested_contract: str | None = None
+    activation_count: int = 0
+    activation_suspended: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "trigger_operator", MarketTriggerOperator(self.trigger_operator))
         require_plan_utc(self.created_at_utc, self.expires_at_utc)
+        if type(self.activation_suspended) is not bool:
+            raise ValueError("invalid activation continuity")
+        if type(self.activation_count) is not int or self.activation_count < 0:
+            raise ValueError("invalid activation count")
         if not self.plan_id.strip() or not self.reference_epic.strip():
             raise ValueError("market plan requires an identity and reference instrument")
         if self.expires_at_utc <= self.created_at_utc:
@@ -255,6 +261,12 @@ class ContractTerms:
     fee_minimum_notional: Decimal | None = None
     followed: bool = False
     verified_cfd: bool = False
+    qualification_issue: str | None = None
+    missing_field: str | None = None
+    native_issue: str | None = None
+    account_issue: str | None = None
+    instrument_type: str | None = None
+    eur_usd: MarketQuote | None = None
 
 
 @dataclass(frozen=True)

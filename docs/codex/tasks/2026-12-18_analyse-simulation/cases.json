@@ -1,0 +1,160 @@
+{
+  "observed": {
+    "france_m1": [
+      {
+        "bar_open_utc": "2026-12-17 21:51:00+00:00",
+        "bar_close_utc": "2026-12-17 21:52:00+00:00",
+        "bar_received_utc": "2026-12-17 21:52:00.073449+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:52:00+00:00",
+        "evaluation_utc": "2026-12-17 21:52:03.075683+00:00",
+        "bid_close": "8067.6",
+        "spread": "4.0",
+        "strategy": "breakout",
+        "side": "flat",
+        "reason": "NO_CONFIRMED_BREAKOUT",
+        "recorded": "no_trade",
+        "score": null
+      },
+      {
+        "bar_open_utc": "2026-12-17 21:51:00+00:00",
+        "bar_close_utc": "2026-12-17 21:52:00+00:00",
+        "bar_received_utc": "2026-12-17 21:52:00.073449+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:52:00+00:00",
+        "evaluation_utc": "2026-12-17 21:52:03.075683+00:00",
+        "bid_close": "8067.6",
+        "spread": "4.0",
+        "strategy": "pullback",
+        "side": "sell",
+        "reason": "PULLBACK_CONFIRMED",
+        "recorded": "watch",
+        "score": "72.06",
+        "atr": "1.000857921909844290650837399",
+        "bid_zone": [
+          "8067.499914207809015570934916",
+          "8067.700085792190984429065084"
+        ],
+        "entry_bid": "8067.499914207809015570934916",
+        "target_bid": "8065.598284156180311418698325",
+        "exit_ask_at_constant_spread": "8069.598284156180311418698325",
+        "stop_bid": "8068.600857921909844290650837",
+        "gross_points": "1.901630051628704152236591",
+        "commission_points": "0E+2",
+        "slippage": null,
+        "target_net_before_slippage": "-2.098369948371295847763409",
+        "eligibility": "NON_POSITIVE_TARGET"
+      },
+      {
+        "bar_open_utc": "2026-12-17 21:51:00+00:00",
+        "bar_close_utc": "2026-12-17 21:52:00+00:00",
+        "bar_received_utc": "2026-12-17 21:52:00.073449+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:52:00+00:00",
+        "evaluation_utc": "2026-12-17 21:52:03.075683+00:00",
+        "bid_close": "8067.6",
+        "spread": "4.0",
+        "strategy": "trend_follow",
+        "side": "sell",
+        "reason": "TREND_CONFIRMED",
+        "recorded": "watch",
+        "score": "72.06",
+        "atr": "1.000857921909844290650837399",
+        "bid_zone": [
+          "8067.499914207809015570934916",
+          "8067.700085792190984429065084"
+        ],
+        "entry_bid": "8067.499914207809015570934916",
+        "target_bid": "8065.598284156180311418698325",
+        "exit_ask_at_constant_spread": "8069.598284156180311418698325",
+        "stop_bid": "8068.600857921909844290650837",
+        "gross_points": "1.901630051628704152236591",
+        "commission_points": "0E+2",
+        "slippage": null,
+        "target_net_before_slippage": "-2.098369948371295847763409",
+        "eligibility": "NON_POSITIVE_TARGET"
+      },
+      {
+        "bar_open_utc": "2026-12-17 21:52:00+00:00",
+        "bar_close_utc": "2026-12-17 21:53:00+00:00",
+        "bar_received_utc": "2026-12-17 21:53:00.074413+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:53:00+00:00",
+        "evaluation_utc": "2026-12-17 21:53:04.044012+00:00",
+        "bid_close": "8068.5",
+        "spread": "4.0",
+        "strategy": "breakout",
+        "side": "flat",
+        "reason": "NO_CONFIRMED_BREAKOUT",
+        "recorded": "no_trade",
+        "score": null
+      },
+      {
+        "bar_open_utc": "2026-12-17 21:52:00+00:00",
+        "bar_close_utc": "2026-12-17 21:53:00+00:00",
+        "bar_received_utc": "2026-12-17 21:53:00.074413+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:53:00+00:00",
+        "evaluation_utc": "2026-12-17 21:53:04.044012+00:00",
+        "bid_close": "8068.5",
+        "spread": "4.0",
+        "strategy": "pullback",
+        "side": "flat",
+        "reason": "TREND_OR_STRUCTURE_INVALID",
+        "recorded": "no_trade",
+        "score": null
+      },
+      {
+        "bar_open_utc": "2026-12-17 21:52:00+00:00",
+        "bar_close_utc": "2026-12-17 21:53:00+00:00",
+        "bar_received_utc": "2026-12-17 21:53:00.074413+00:00",
+        "quote_tick_utc": null,
+        "signal_utc": "2026-12-17 21:53:00+00:00",
+        "evaluation_utc": "2026-12-17 21:53:04.044012+00:00",
+        "bid_close": "8068.5",
+        "spread": "4.0",
+        "strategy": "trend_follow",
+        "side": "flat",
+        "reason": "TREND_NOT_ALIGNED",
+        "recorded": "no_trade",
+        "score": null
+      }
+    ],
+    "ien": {
+      "epic": "IX.D.NASDAQ.IEN.IP",
+      "recorded": {
+        "no_trade": 262
+      },
+      "missing_in_archive": {
+        "instrument_type": 262,
+        "expiry": 262,
+        "currency": 0,
+        "execution_cost": 262
+      },
+      "product_currency": "USD",
+      "historical_fx_status": "UNPROVEN",
+      "first_unproven_field": "instrument.type"
+    }
+  },
+  "hypothetical_only": {
+    "epic": "IX.D.NASDAQ.IEN.IP",
+    "start_utc": "2026-12-17T15:27:12Z",
+    "end_exclusive_utc": "2026-12-17T19:45:00Z",
+    "scope": "Score seulement. Fiche CFD et change fictifs. Aucun envoi.",
+    "journal": {
+      "no_trade": 262
+    },
+    "simulation": {
+      "watch": 160,
+      "candidate": 102
+    },
+    "simulated_scores": {
+      "66.18": 1,
+      "75.00": 12,
+      "83.82": 16,
+      "72.06": 159,
+      "80.88": 74
+    },
+    "distinct_candidate_minutes": 57
+  }
+}

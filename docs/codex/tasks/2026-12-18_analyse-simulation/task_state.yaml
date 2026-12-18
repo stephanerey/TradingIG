@@ -1,0 +1,15 @@
+schema_version: 1
+task_id: "2026-12-18_analyse-simulation"
+status: completed
+base: 3f8faf93
+objective: "Rendre les Plans, leur preuve de validité et le chiffrage des favoris lisibles et rejouables indépendamment du Scanner."
+skills: ["aurora-lot-runner", "aurora-diagnose", "aurora-ui-visual-qa"]
+protected: ["aucun appel externe ni ordre", "aucune activation ou publication", "comptes, réglages et journaux réels intacts", "aucun seuil ni permission élargie"]
+plan: ["reproduction de l'annexe", "preuve France 40 et Nasdaq IEN", "chiffrage des contrats et simulation par activation", "réserve et historique IA", "rejeux et recette Qt isolée"]
+evidence: ["défaut observé avec départ 14:14:50 et 14:15:10", "Nasdaq 0/262 observé contre 102/262 fictif"]
+decisions: ["Réutiliser le journal et le portefeuille hypothétique", "Séparer les cours des références et ceux des favoris"]
+verification: "verification.md"
+files: "fichiers.md"
+results: ["2 181 tests dont 41 intégrations", "11 processus et zéro tentative réseau Python", "Ruff et git diff --check réussis", "5 brouillons IA synthétiques puis 5 refus au prix", "56 premiers passages, 39 blocages documentés et 17 preuves insuffisantes"]
+limits: ["Fiches IG historiques absentes", "Recette locale hors connexion", "Pas de rentabilité déduite des rejeux", "Pas de publication ni de relance"]
+next: "Observer les champs publics DÉMO et les paires PRICE exactes IEN et FWE3 lors de la prochaine session normale."

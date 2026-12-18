@@ -33,6 +33,8 @@ from trading_ig_assistant.domain.market_navigation import (
 )
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import ProductType
+from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.services.cfd_catalogue_evidence import catalogue_evidence
 from trading_ig_assistant.services.product_discovery_service import (
     ProductDiscoveryService,
     read_discovery_report,
@@ -156,6 +158,7 @@ class _CatalogueDetailsWorker(QtCore.QObject):
                     current, product=product, demo_barrier=barrier,
                     exact_product_identity=_has_exact_product_identity(details),
                     account_currency=_account_currency(connection),
+                    environment=connection.environment,
                     market_status=_reported_status(details),
                     status_received_at_utc=received_at,
                 )
@@ -180,7 +183,10 @@ class _FollowedDetailsJob(QtCore.QThread):
         self.session = getattr(connection.adapter, "session", None)
         self.generation = generation
         self.selection = selection
+        self._evidence_journal = owner._evidence_journal
         self.fx_only = False
+        self.fx_requested_pair: tuple[str, str] | None = None
+        self.fx_blocker = "CFD_FX_PAIR_NOT_FOUND"
         self.fx_search: tuple[str, str] | None = None
         self.followed = frozenset(owner._followed_epics)
         self.individual_reads: set[str] = set()
@@ -225,6 +231,7 @@ class _FollowedDetailsJob(QtCore.QThread):
             try:
                 results = self.connection.adapter.search_markets(f"{base}/{counter}")
             except (IGAPIError, OSError, ValueError) as exc:
+                self.fx_blocker = "CFD_FX_QUOTE_MISSING"
                 self._record_failure(exc, "fx_search")
                 return
             for row in results:
@@ -236,6 +243,24 @@ class _FollowedDetailsJob(QtCore.QThread):
                     self.epics = (row.epic,)
                     return
 
+    def _capture(self, details: MarketDetails, source: str) -> None:
+        if (
+            self._evidence_journal is None or self.connection.environment is not IGEnvironment.DEMO
+            or not self._may_continue()
+        ):
+            return
+        try:
+            event = catalogue_evidence(
+                self.connection.environment, details.epic, details.raw,
+                source=source, observed_at=datetime.now(UTC),
+                conversion=bool(fx_pair(details.epic)),
+            )
+            if event is not None:
+                self._evidence_journal.append(event)
+        except Exception as exc:
+            # A local diagnostic failure cannot interrupt normal catalogue loading.
+            LOGGER.warning("DEMO catalogue evidence unavailable (%s)", type(exc).__name__)
+
     def _read_products(self) -> None:
         adapter = self.connection.adapter
         expected = set(self.epics)
@@ -244,6 +269,7 @@ class _FollowedDetailsJob(QtCore.QThread):
             batch = () if self.selection else adapter.get_markets_details(self.epics)
             for details in batch:
                 if details.epic in expected and _is_exact_market_details(details, details.epic):
+                    self._capture(details, "batch_v2")
                     self.details[details.epic] = details
         except (IGAPIError, OSError, ValueError) as exc:
             batch_internal_error = _is_http_500(exc)
@@ -259,9 +285,11 @@ class _FollowedDetailsJob(QtCore.QThread):
         # rules or point value needed for execution. Try /markets/{epic} v3 once
         # within the same bounded budget, prioritising genuinely missing EPICs.
         currency = _account_currency(self.connection)
+        environment = self.connection.environment
         incomplete = tuple(
             epic for epic, details in self.details.items()
-            if currency and epic in self.followed and _needs_cfd_detail(details, currency)
+            if currency and epic in self.followed
+            and _needs_cfd_detail(details, currency, environment)
         )
         for epic in (*missing, *incomplete)[:_FOLLOWED_INDIVIDUAL_LIMIT]:
             if not self._may_continue():
@@ -270,6 +298,8 @@ class _FollowedDetailsJob(QtCore.QThread):
             try:
                 details = adapter.get_market_details(epic)
             except (IGAPIError, OSError, ValueError) as exc:
+                if self.fx_only and not (isinstance(exc, IGHTTPError) and exc.status_code == 404):
+                    self.fx_blocker = "CFD_FX_QUOTE_MISSING"
                 isolated_500 = allow_individual_500 and _is_http_500(exc)
                 transient = (self.selection or epic in incomplete) and (
                     isinstance(exc, OSError)
@@ -281,13 +311,17 @@ class _FollowedDetailsJob(QtCore.QThread):
                 if isolated_500:
                     allow_individual_500 = False
                 continue
+            if self.fx_only and not _is_exact_market_details(details, epic):
+                self.fx_blocker = "CFD_FX_INCOMPATIBLE"
             if _is_exact_market_details(details, epic):
+                self._capture(details, "detail_v3")
                 if (
                     epic not in incomplete
-                    or _has_terms(details, currency) or _has_terms(details, None)
+                    or _has_terms(details, currency, environment)
+                    or _has_terms(details, None, environment)
                     # Preserve a usable native contract from the batch. Otherwise keep
                     # the exact v3 evidence, including why its price unit was rejected.
-                    or not _has_terms(self.details[epic], None)
+                    or not _has_terms(self.details[epic], None, environment)
                 ):
                     self.details[epic] = details
 
@@ -316,19 +350,23 @@ class _FollowedDetailsJob(QtCore.QThread):
         )
 
 
-def _has_terms(details: MarketDetails, currency: str | None) -> bool:
+def _has_terms(
+    details: MarketDetails, currency: str | None, environment: IGEnvironment,
+) -> bool:
     return cash_cfd_terms_from_market_details(
-        details.raw, expected_epic=details.epic, currency=currency,
+        details.raw, expected_epic=details.epic, currency=currency, environment=environment,
     ) is not None
 
 
-def _needs_cfd_detail(details: MarketDetails, currency: str) -> bool:
+def _needs_cfd_detail(
+    details: MarketDetails, currency: str, environment: IGEnvironment,
+) -> bool:
     instrument = details.raw["instrument"]
     kind = str(instrument.get("type") or "").upper()
     return (
         not kind.startswith(("OPT_", "KNOCKOUTS_", "OPTION"))
         # Dated CFD terms are also broker-verified. Don't prefilter them as cash.
-        and not _has_terms(details, currency)
+        and not _has_terms(details, currency, environment)
     )
 
 
@@ -378,9 +416,11 @@ class CatalogueSearchController(QtCore.QObject):
         runtime: TradingRuntime,
         *,
         cache_path_provider: Callable[[IGEnvironment], Path] | None = None,
+        evidence_journal: JournalEventRepository | None = None,
     ) -> None:
         super().__init__()
         self._runtime = runtime
+        self._evidence_journal = evidence_journal
         self._cache_path_provider = cache_path_provider or default_discovery_cache_path
         self._thread: QtCore.QThread | None = None
         self._worker: _CatalogueSearchWorker | None = None
@@ -476,6 +516,8 @@ class CatalogueSearchController(QtCore.QObject):
                         selection=True,
                     )
                     job.fx_only = True
+                    job.fx_requested_pair = pair
+                    self._runtime.record_cfd_fx_discovery(generation, connection, pair)
                     if not candidate:
                         job.fx_search = pair
                         self._fx_searched.add(pair)
@@ -501,6 +543,10 @@ class CatalogueSearchController(QtCore.QObject):
             self._retryable.difference_update(job.individual_reads)
             self._retryable.update(job.retryable)
             self._followed_blocked = job.blocked
+            if job.fx_requested_pair and not job.details:
+                self._runtime.record_cfd_fx_discovery(
+                    job.generation, job.connection, job.fx_requested_pair, job.fx_blocker,
+                )
             for epic in job.individual_reads.intersection(job.details):
                 if not fx_pair(epic):
                     continue
@@ -680,6 +726,7 @@ def _merge_followed_details(current: CatalogueVM, job: _FollowedDetailsJob) -> C
             demo_barrier=barrier if barrier is not None else existing_barrier,
             exact_product_identity=_has_exact_product_identity(details),
             account_currency=_account_currency(job.connection),
+            environment=job.connection.environment,
             market_status=market_status, status_received_at_utc=job.received_at,
         ) or current
     if not job.summaries:
