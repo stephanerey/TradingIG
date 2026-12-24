@@ -2,6 +2,8 @@
 
 ## TradingIG 2.0 · Windows
 
+[Bilan pour GPT · Nuit du 23 au 24 décembre 2026 · Aucun ordre et analyse des blocages](docs/codex/tasks/2026-12-24_bilan_nuit/rapport.md)
+
 [Version 2.0.0+20261223.2 · Refus des plans, historique horaire et préparation du compte](docs/codex/tasks/2026-12-23_conventions/findings.md)
 
 [Version 2.0.0+20261223.1 · Préparation et suivi des plans](docs/codex/tasks/2026-12-23_recette/installation.md) · [Recette hors ligne](docs/codex/tasks/2026-12-23_recette/rapport.md)

@@ -1,0 +1,9 @@
+method: "SR 4.1"
+objective: "Publier le code Windows actuel et le bilan anonymisé de la nuit du 23 au 24 décembre pour examen par GPT."
+skills: [aurora-diagnose, codex-tradingig-storage-audit]
+authority: "Publication demandée sur la branche de développement existante. Aucune action sur le compte."
+window_utc: ["2026-12-23T19:55:09Z", "2026-12-24T08:00:00Z"]
+source: "Journaux locaux en lecture seule et code V2 2.0.0+20261223.2"
+constraints: "Ne publier ni profil, ni secrets, ni identifiants de compte, ni base ni ordres bruts. Ne changer aucun seuil."
+verification: "Contrôle de la sélection Git, tests isolés sans réseau, relecture des agrégats, vérification de la référence distante."
+report: rapport.md
