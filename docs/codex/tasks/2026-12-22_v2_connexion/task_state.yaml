@@ -1,0 +1,6 @@
+method: SR-4.1
+scope: E:/PLDesign/IG_trading
+release: 2.0.0+20261222.3
+status: validated_offline
+evidence: [findings.md, tests/unit/test_v2_scanner_start.py, tests/unit/test_v2_guard_start.py, tests/unit/test_v2_archive_start.py]
+next: vérification utilisateur de la connexion DÉMO lors de la prochaine relance

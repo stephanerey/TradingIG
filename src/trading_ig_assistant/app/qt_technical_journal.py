@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from queue import SimpleQueue
 
 from PyQt5 import QtCore
 
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.journal import JournalEvent
-from trading_ig_assistant.persistence.repositories import JournalEventRepository
+from trading_ig_assistant.persistence.repositories import (
+    DuplicateJournalEventError,
+    JournalEventRepository,
+    UnsafeJournalPayloadError,
+)
+from trading_ig_assistant.persistence.sqlite_store import (
+    MigrationError,
+    StoreNotInitializedError,
+    UnsupportedSchemaError,
+)
 from trading_ig_assistant.services.price_minute_archive import decode_demo_price
 from trading_ig_assistant.services.scanner_runtime_batch_service import ScannerRuntimeBatchResult
 from trading_ig_assistant.services.technical_research_journal import (
@@ -19,6 +29,38 @@ from trading_ig_assistant.services.technical_research_journal import (
 
 LOGGER = logging.getLogger(__name__)
 _Job = tuple[ScannerRuntimeBatchResult, IGEnvironment, str | None] | JournalEvent
+
+
+def _failure_kind(error: BaseException) -> tuple[str, int | None]:
+    """Unwrap explicit recorder causes without logging messages, paths or class names."""
+    category = "unknown"
+    for _ in range(5):  # Bounded even if two exceptions reference each other.
+        if isinstance(error, sqlite3.Error):
+            code = getattr(error, "sqlite_errorcode", None)
+            if type(code) is not int or not 0 <= code <= 65535:
+                return "sqlite", None
+            return {
+                sqlite3.SQLITE_BUSY: "sqlite_busy",
+                sqlite3.SQLITE_LOCKED: "sqlite_locked",
+                sqlite3.SQLITE_READONLY: "sqlite_readonly",
+                sqlite3.SQLITE_CONSTRAINT: "sqlite_constraint",
+                sqlite3.SQLITE_FULL: "sqlite_full",
+                sqlite3.SQLITE_IOERR: "sqlite_io",
+            }.get(code & 255, "sqlite"), code
+        if isinstance(error, DuplicateJournalEventError):
+            category = "duplicate_event"
+        elif isinstance(error, UnsafeJournalPayloadError):
+            category = "unsafe_payload"
+        elif isinstance(error, (StoreNotInitializedError, UnsupportedSchemaError, MigrationError)):
+            category = "store_schema"
+        elif isinstance(error, OSError):
+            category = "filesystem"
+        elif isinstance(error, (TypeError, ValueError)):
+            category = "invalid_data"
+        if error.__cause__ is None:
+            break
+        error = error.__cause__
+    return category, None
 
 
 class TechnicalJournalWriter(QtCore.QThread):
@@ -64,6 +106,7 @@ class TechnicalJournalWriter(QtCore.QThread):
         self._jobs.put(job)
 
     def run(self) -> None:
+        failures = {"price_m1": 0, "scanner_batch": 0}
         while (job := self._jobs.get()) is not None:
             try:
                 if isinstance(job, JournalEvent):
@@ -73,8 +116,14 @@ class TechnicalJournalWriter(QtCore.QThread):
                 else:
                     self._recorder.record(job[0], environment=job[1], account_id=job[2])
             except Exception as exc:
-                # The UI must learn of failures. Never log the account or the payload.
-                LOGGER.error("Technical journal write failed (%s)", type(exc).__name__)
+                operation = "price_m1" if isinstance(job, JournalEvent) else "scanner_batch"
+                failures[operation] += 1
+                category, code = _failure_kind(exc)
+                LOGGER.error(
+                    "Technical journal write failed operation=%s category=%s sqlite_code=%s "
+                    "failed_writes=%d",
+                    operation, category, code if code is not None else "-", failures[operation],
+                )
                 self.failed.emit()
             finally:
                 del job

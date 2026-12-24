@@ -11,6 +11,7 @@ class StreamingEventBridge(QtCore.QObject):
     quote_received = QtCore.pyqtSignal(int, object)
     chart_received = QtCore.pyqtSignal(int, object)
     account_metrics_received = QtCore.pyqtSignal(int, object)
+    positions_changed = QtCore.pyqtSignal(int)
     status_changed = QtCore.pyqtSignal(int, str)
     error_received = QtCore.pyqtSignal(int, str)
 
@@ -29,6 +30,9 @@ class StreamingEventBridge(QtCore.QObject):
 
     def on_account_metrics(self, update: AccountMetricsUpdate) -> None:
         self.account_metrics_received.emit(self._generation, update)
+
+    def on_positions_changed(self) -> None:
+        self.positions_changed.emit(self._generation)
 
     def on_stream_error(self, message: str) -> None:
         self.error_received.emit(self._generation, message)

@@ -1,8 +1,10 @@
 """An instrument history lookup must never be awaited by a navigation click."""
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 from PyQt5 import QtCore, QtTest, QtWidgets
@@ -13,6 +15,7 @@ from trading_ig_assistant.app.qt_technical_journal import TechnicalJournalWriter
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.app.ui_facade import RuntimeUIFacade
+from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.technical_research_journal import (
@@ -109,4 +112,40 @@ def test_writer_error_is_reported_without_stopping_or_replaying_the_next_batch()
     app.processEvents()
     assert len(done) == len(errors) == 1 and calls == ["first", "next"]
     assert writer.close() and TechnicalJournalWriter(Recorder()).close()
+
+
+def test_writer_distinguishes_failed_batch_price_and_sqlite_without_logging_data(tmp_path, caplog):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = SQLiteStore(tmp_path / "confidential-name.sqlite")
+    store.initialize()
+    with store.connection() as connection:
+        connection.execute(
+            """CREATE TRIGGER reject_fixture BEFORE INSERT ON strategy_evaluations
+               BEGIN SELECT RAISE(ABORT, 'confidential diagnostic'); END"""
+        )
+    repository = JournalEventRepository(store)
+    writer = TechnicalJournalWriter(
+        TechnicalResearchRecorder(store, store_initialized=True), price_journal=repository,
+    )
+    errors = QtTest.QSignalSpy(writer.failed)
+    result = _runtime_result()
+    duplicate = replace(result, batch=replace(result.batch, items=result.batch.items * 2))
+    writer.record(duplicate, environment=IGEnvironment.DEMO, account_id="confidential-account")
+    writer.record_price(JournalEvent(
+        "confidential-id", result.batch.evaluated_at_utc, "invalid", "ref", "confidential-owner",
+        payload={"confidential": "example"},
+    ))
+    writer.record(result, environment=IGEnvironment.DEMO, account_id="confidential-account")
+    writer.close()
+    assert writer.wait(5000)
+    app.processEvents()
+    assert len(errors) == 3 and not repository.list_events()
+    prefix = "Technical journal write failed operation="
+    assert [m for m in caplog.messages if m.startswith(prefix)] == [
+        prefix + "scanner_batch category=duplicate_event sqlite_code=- failed_writes=1",
+        prefix + "price_m1 category=invalid_data sqlite_code=- failed_writes=1",
+        prefix + "scanner_batch category=sqlite_constraint "
+        f"sqlite_code={sqlite3.SQLITE_CONSTRAINT_TRIGGER} failed_writes=2",
+    ]
+    assert "confidential" not in caplog.text and "IX.TEST.IP" not in caplog.text
 

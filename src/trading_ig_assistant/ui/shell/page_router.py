@@ -390,6 +390,14 @@ class PageRouter(QtCore.QObject):
                     save_scanner_execution_costs=self._save_scanner_execution_costs,
                 )
                 settings.locale_requested.connect(self.locale_requested)
+                binding = getattr(self._trading_workspace, "v2_binding", None)
+                if binding:
+                    shortcut = QtWidgets.QPushButton("Profil de risque et protections V2")
+                    def open_risk():
+                        self.open_page("dashboard")
+                        binding.tabs.setCurrentIndex(3)
+                    shortcut.clicked.connect(open_risk)
+                    settings.layout().insertWidget(1, shortcut)
                 if self._save_trading_preferences is not None:
                     settings.set_trading_account(*self._trading_account)
                     settings.trading_preferences_changed.connect(self.trading_preferences_changed)

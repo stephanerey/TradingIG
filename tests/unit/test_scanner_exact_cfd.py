@@ -161,24 +161,7 @@ class ReplayBroker(FakeDemoBroker):
         return deal_reference
 
 
-@pytest.mark.parametrize(("epic", "asset", "step", "fee", "scope", "revoke"), (
-    ("IX.TEST.OTHER.A", AssetClass.INDICES, 1, None, "", False),
-    ("SH.TEST.OTHER.A", AssetClass.SHARES, 1, D("0.01"), "", False),
-    ("CO.TEST.OTHER.USD", AssetClass.COMMODITIES, 1, None, "", False),
-    ("IX.D.NASDAQ.IEN.IP", AssetClass.INDICES, 1, None, "", False),
-    ("CS.D.CFEGOLD.CEF.IP", AssetClass.COMMODITIES, 1, None, "", False),
-    (PILOT_EPIC, AssetClass.INDICES, 1, D("0.01"), "", False),
-    ("EN.D.CL.FWE3.IP", AssetClass.COMMODITIES, -0.2, None, "", False),
-    ("IX.TEST.NOFX.USD", AssetClass.INDICES, 1, D("0.01"), "", False),
-    ("IX.TEST.STALE.USD", AssetClass.INDICES, 1, None, "", False),
-    ("CO.TEST.OTHER.A", AssetClass.COMMODITIES, -0.2, None, "", False),
-    ("IX.TEST.OTHER.B", AssetClass.INDICES, 1, D("0.01"), "GLOBAL-MARKET-CONTEXT", False),
-    ("CO.TEST.OTHER.B", AssetClass.COMMODITIES, 1, D("0.01"), "CO.TEST.OTHER.B", False),
-    ("IX.TEST.OTHER.C", AssetClass.INDICES, 1, None, "", True),
-))
-def test_exact_price_to_automatic_scanner_with_fake_broker(
-    tmp_path, monkeypatch, epic, asset, step, fee, scope, revoke,
-):
+def setup_contract_replay(tmp_path, monkeypatch, epic, asset, fee, scope, *, with_watch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     monkeypatch.setattr(workspace, "datetime", Clock)
     monkeypatch.setattr(manual_demo_execution, "datetime", Clock)
@@ -193,7 +176,7 @@ def test_exact_price_to_automatic_scanner_with_fake_broker(
         "CS.D.CFEGOLD.CEF.IP": CanonicalUnderlyingId.SPOT_GOLD,
     }
     reference = epic in ("CS.D.CFEGOLD.CEF.IP", PILOT_EPIC)
-    account_currency = "USD" if epic == PILOT_EPIC else "EUR"
+    account_currency = "USD" if epic == PILOT_EPIC and with_watch else "EUR"
     broker.account = replace(broker.account, currency=account_currency)
     native = "USD" if epic.endswith("USD") or familiar.get(epic) in (
         CanonicalUnderlyingId.US_TECH_100, CanonicalUnderlyingId.SPOT_GOLD,
@@ -279,15 +262,16 @@ def test_exact_price_to_automatic_scanner_with_fake_broker(
         reference_epics=(epic,) if reference else (),
         now_provider=lambda: NOW,
     )
-    watch = _watch()
-    if familiar.get(epic) is CanonicalUnderlyingId.US_CRUDE:
+    watch = _watch() if with_watch else None
+    if with_watch and familiar.get(epic) is CanonicalUnderlyingId.US_CRUDE:
         collected = MarketWatchService((oil_calendar(),), journal, now=lambda: NOW)
         collected.collect(discovery_enabled=False, cancelled=lambda: False)
         snapshot = collected.snapshot(running=True, busy=False, discovery_enabled=False)
         watch = replace(snapshot, sources=(*snapshot.sources, *watch.sources))
         oil = next(row for row in watch.sentiments if row.market is CanonicalUnderlyingId.US_CRUDE)
         assert oil.calendar_covered and oil.next_event.source == "EIA"
-    scanner.set_market_watch_snapshot(watch)
+    if watch is not None:
+        scanner.set_market_watch_snapshot(watch)
     errors = []
     scanner.error.connect(errors.append)
     config.set_followed_epics(IGEnvironment.DEMO, ACCOUNT, (epic,))
@@ -301,6 +285,32 @@ def test_exact_price_to_automatic_scanner_with_fake_broker(
             ),
         )
 
+    return (app, runtime, scanner, broker, journal, header, quote, reference, familiar, watch,
+            errors, native, config)
+
+
+@pytest.mark.parametrize(("epic", "asset", "step", "fee", "scope", "revoke"), (
+    ("IX.TEST.OTHER.A", AssetClass.INDICES, 1, None, "", False),
+    ("SH.TEST.OTHER.A", AssetClass.SHARES, 1, D("0.01"), "", False),
+    ("CO.TEST.OTHER.USD", AssetClass.COMMODITIES, 1, None, "", False),
+    ("IX.D.NASDAQ.IEN.IP", AssetClass.INDICES, 1, None, "", False),
+    ("CS.D.CFEGOLD.CEF.IP", AssetClass.COMMODITIES, 1, None, "", False),
+    (PILOT_EPIC, AssetClass.INDICES, 1, D("0.01"), "", False),
+    ("EN.D.CL.FWE3.IP", AssetClass.COMMODITIES, -0.2, None, "", False),
+    ("IX.TEST.NOFX.USD", AssetClass.INDICES, 1, D("0.01"), "", False),
+    ("IX.TEST.STALE.USD", AssetClass.INDICES, 1, None, "", False),
+    ("CO.TEST.OTHER.A", AssetClass.COMMODITIES, -0.2, None, "", False),
+    ("IX.TEST.OTHER.B", AssetClass.INDICES, 1, D("0.01"), "GLOBAL-MARKET-CONTEXT", False),
+    ("CO.TEST.OTHER.B", AssetClass.COMMODITIES, 1, D("0.01"), "CO.TEST.OTHER.B", False),
+    ("IX.TEST.OTHER.C", AssetClass.INDICES, 1, None, "", True),
+))
+def test_exact_price_to_automatic_scanner_with_fake_broker(
+    tmp_path, monkeypatch, epic, asset, step, fee, scope, revoke,
+):
+    (app, runtime, scanner, broker, journal, header, quote, reference, familiar, watch,
+     errors, native, config) = setup_contract_replay(
+        tmp_path, monkeypatch, epic, asset, fee, scope, with_watch=True,
+    )
     quote(D(8000), D("8000.1"))
     ingest = scanner.ingest_chart_update if reference else scanner.ingest_product_chart_update
     for index in range(31):

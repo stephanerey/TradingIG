@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -126,6 +127,7 @@ from trading_ig_assistant.ui.pages.order_ticket import OrderTicket
 from trading_ig_assistant.ui.pages.trading_workspace import TradingWorkspace
 from trading_ig_assistant.ui.shell.account_header import AccountHeader
 from trading_ig_assistant.ui.shell.gui_responsiveness_monitor import GuiResponsivenessMonitor
+from trading_ig_assistant.ui.shell.intraday_binding import IntradayBinding
 from trading_ig_assistant.ui.shell.macro_compact_bar import MacroCompactBar
 from trading_ig_assistant.ui.shell.nav_sidebar import NavSidebar
 from trading_ig_assistant.ui.shell.page_router import PageRouter
@@ -134,6 +136,9 @@ from trading_ig_assistant.ui.shell.trading_workspace_binding import TradingWorks
 from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
 from trading_ig_assistant.utils.logging_config import configure_logging, emit_session_banner
 from trading_ig_assistant.utils.money import format_money
+
+if TYPE_CHECKING:
+    from trading_ig_assistant.app.intraday_monitor import IntradayMonitor
 
 LOGGER = logging.getLogger(__name__)
 
@@ -164,6 +169,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         trading_runtime: TradingRuntime | None = None,
         trading_controller: TradingWorkspaceController | None = None,
         market_plans_controller: MarketPlansController | None = None,
+        intraday_monitor: IntradayMonitor | None = None,
     ) -> None:
         super().__init__()
         self._config = config or AppConfig()
@@ -172,6 +178,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._trading_runtime = trading_runtime
         self._trading_controller = trading_controller
         self._market_plans = market_plans_controller
+        self._intraday: IntradayBinding | None = None
         self._market_plans_tray: QtWidgets.QSystemTrayIcon | None = None
         self._trading_binding: TradingWorkspaceBinding | None = None
         self._facade = facade or build_empty_ui_facade()
@@ -180,6 +187,12 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._market_stream_controller = market_stream_controller
         self._scanner_session_controller = scanner_session_controller
         self._scan_queue = scan_queue
+        self._scanner_history = getattr(scanner_session_controller, "history_queue", None)
+        if self._scanner_history is not None:
+            self._scanner_history.ready_to_close.connect(
+                self.close, type=QtCore.Qt.QueuedConnection,
+            )
+            self._scanner_history.failed.connect(self._report_scan_failure)
         if scan_queue is not None:
             scan_queue.ready_to_close.connect(self.close)
             scan_queue.failed.connect(self._report_scan_failure)
@@ -225,6 +238,12 @@ class MainWindowV2(QtWidgets.QMainWindow):
 
         self.resize(1280, 820)
         self._build_layout()
+        if (intraday_monitor is not None and self.daily is not None
+                and trading_controller is not None and trading_runtime is not None):
+            self._intraday = IntradayBinding(
+                self.daily, intraday_monitor, trading_runtime, self._config,
+                trading_controller.demo_guard, self._market_plans,
+            )
         if self._trading_binding is not None and trading_controller is not None:
             trading_controller.busy_changed.connect(self._sync_connection_control_busy)
             trading_controller.ready_to_close.connect(self.close)
@@ -349,11 +368,25 @@ class MainWindowV2(QtWidgets.QMainWindow):
         if self._trading_controller is not None:
             self.router.set_archived_technical(self._trading_controller.archived_technical)
 
+    def _sync_position_prices(self, *_: object) -> None:
+        if self._trading_controller is None or self._market_stream_controller is None:
+            return
+        ledger = self._trading_controller.snapshot.ledger
+        self._market_stream_controller.set_position_epics(
+            tuple(p.epic for p in ledger.positions) if ledger else (),
+        )
+
     def _bind_market_stream_controller(self) -> None:
         controller = self._market_stream_controller
         if controller is None:
             return
         self.router.catalogue_stream_scope_changed.connect(controller.sync_scope)
+        if self._trading_controller is not None:
+            if hasattr(controller, "positions_changed"):
+                controller.positions_changed.connect(self._trading_controller.positions_changed)
+            if hasattr(controller, "set_position_epics"):
+                self._trading_controller.changed.connect(self._sync_position_prices)
+                self._sync_position_prices()
         if self.daily is not None and hasattr(controller, "focus_contract"):
             self.daily.contract_focused.connect(controller.focus_contract)
         controller.coverage_changed.connect(self.router.set_catalogue_stream_coverage)
@@ -368,6 +401,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self._scanner_session_controller.error.connect(self._on_connection_error)
         controller.chart_update_received.connect(self.router.apply_chart_update)
         controller.quote_received.connect(self._on_market_quote)
+        if self._intraday is not None:
+            controller.intraday_observation.connect(self._intraday.observe)
         if self._market_plans is not None:
             minutes = getattr(self._scanner_session_controller, "contract_minutes", None)
             if minutes is not None:
@@ -576,6 +611,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self.language, self._config, self._manual_demo_controller,
         ) if compact else None
         self.daily = workspace
+        if workspace is not None:
+            workspace.ledger_changed.connect(self._sync_positions_badge)
         self.router = PageRouter(
             self.stack,
             self.language,
@@ -594,6 +631,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
             and self._trading_runtime is not None
         ):
             self.router.integrate_workspace()
+            workspace.chart_page.studies.restore(self._config.workspace.chart_studies)
             workspace.install_ticket(OrderTicket(self.language, self._manual_demo_controller))
             workspace.mode_changed.connect(self.account_header.set_trading_mode)
             self._trading_binding = TradingWorkspaceBinding(
@@ -619,10 +657,23 @@ class MainWindowV2(QtWidgets.QMainWindow):
         root_layout.addWidget(body, stretch=1)
         self.setCentralWidget(root)
 
+    def _sync_positions_badge(self) -> None:
+        workspace = self.daily
+        if workspace is None or not workspace.session.connected:
+            self.sidebar.set_open_positions_count(0)
+            return
+        rows, _ = workspace.ledger_snapshot()
+        self.sidebar.set_open_positions_count(sum(row.group == "open" for row in rows))
+
     def _install_market_plans(
         self, workspace: TradingWorkspace, controller: MarketPlansController,
     ) -> None:
         controller.setParent(self)
+        if self._trading_controller is not None:
+            controller.advice_changed.connect(self._trading_controller.set_decision_advice)
+            controller.changed.connect(lambda: setattr(
+                self._trading_controller, "advice_issue", controller.advice_issue,
+            ))
         panel = MarketPlansPanel()
         def quote_for_session(session, epic):
             if (controller._stream_live and controller._session == (
@@ -692,6 +743,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 if snapshot.generation_id < self.daily.session.generation:
                     return
                 self.daily.set_session(snapshot)
+            if self._intraday is not None:
+                self._intraday.account_changed(snapshot)
             self.account_header.set_snapshot(snapshot)
             if self._market_plans is not None:
                 self._market_plans.set_session(snapshot)
@@ -989,6 +1042,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
             window_geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"),
             active_page=self.router.current_key or "dashboard",
             active_subtabs=previous.active_subtabs,
+            chart_studies=(
+                self.daily.chart_page.studies.preferences()
+                if self.daily and self.daily.chart_page else previous.chart_studies
+            ),
             sidebar_collapsed=self.sidebar.collapsed,
             theme="dark",
             locale=self.language.locale,
@@ -997,6 +1054,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
     def closeEvent(self, event: QtCore.QEvent) -> None:
         if self.daily is not None and not self.daily.can_leave():
             event.ignore()
+            return
+        if hasattr(self, "decisions") and not self.decisions.close():
+            event.ignore()
+            QtCore.QTimer.singleShot(200, self.close)
             return
         if self._market_plans is not None and not self._market_plans.close():
             event.ignore()
@@ -1030,6 +1091,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
             return
         if self._market_stream_controller is not None:
             self._market_stream_controller.stop()
+        if self._scanner_history is not None and not self._scanner_history.close():
+            self.statusBar().showMessage(self.language.text("technical_journal.closing"), 0)
+            event.ignore()
+            return
         if self._scanner_session_controller is not None and (
             self._scan_queue is not None or self._technical_writer is not None
         ):
@@ -1054,6 +1119,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self.statusBar().showMessage(self.language.text("connection.closing"), 0)
             event.ignore()
             return
+        if self._intraday is not None:
+            self._intraday.close()
         self._bridge.close()
         if self._workspace_persistence:
             self._config.workspace = self._capture_workspace_state()
@@ -1121,7 +1188,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
     )
     if manual_live_enabled:
         LOGGER.debug("The GUI V2 workspace uses trading permissions from Settings.")
-    runtime = TradingRuntime(manual_live_enabled=True)
+    runtime = TradingRuntime(manual_live_enabled=manual_live_enabled)
     facade = RuntimeUIFacade(runtime)
     ig_store = KeyringCredentialStore()
     ig_profiles_controller = IGProfilesController(
@@ -1164,7 +1231,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         chart_epics=initial_ig_reference_epics(),
         plan_price_epics=initial_ig_reference_epics(),
         manual_demo_enabled=True,
-        manual_live_enabled=True,
+        manual_live_enabled=manual_live_enabled,
     )
     ai_activity = OpenAIActivityJournal(JournalEventRepository(candle_store))
 
@@ -1212,6 +1279,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         key_reader=lambda: enabled_api_key("openai"), analyzer=plans_analyzer,
         activity_journal=ai_activity, eur_usd_reader=read_plan_fx,
     )
+    market_plans.seance.attach_history(runtime)
     trading_controller = TradingWorkspaceController(
         runtime, JournalEventRepository(candle_store),
         candle_repository=MarketCandleRepository(candle_store),
@@ -1280,6 +1348,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
                 ),
             ),
             JournalEventRepository(candle_store),
+            on_facts=trading_controller.demo_guard.receive,
         ),
         openai_key_reader=lambda: enabled_api_key("openai"),
         news_transport_factory=news_transport,
@@ -1326,8 +1395,12 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             SQLiteStore(default_paper_database_path())
         ),
     )
+    from trading_ig_assistant.app.intraday_monitor import IntradayMonitor
+
     ThemeManager().apply(application)
+    intraday = IntradayMonitor(default_paper_database_path())
     window = MainWindowV2(
+        intraday_monitor=intraday,
         config=config,
         config_path=config_path,
         facade=facade,
@@ -1361,6 +1434,13 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         strategy_lab_ai_key_reader=lambda: enabled_api_key("openai"),
         workspace_persistence=True,
     )
+    from trading_ig_assistant.ui.shell.decision_v2 import DecisionBinding
+
+    window.decisions = DecisionBinding(
+        window, default_paper_database_path().parent / "tradingig-v2",
+        JournalEventRepository(candle_store),
+    )
+    window.decisions.service.enable_reference_lookup = True
     window.show()
     responsiveness = GuiResponsivenessMonitor()
     try:
@@ -1368,6 +1448,10 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
     finally:
         responsiveness.stop()
         # Covers an application-wide quit that bypasses the window close event.
+        window.decisions.close()
+        intraday.close()
+        if scanner_session_controller.history_queue is not None:
+            scanner_session_controller.history_queue.finish_after_event_loop()
         scanner_session_controller.flush_pending_analysis()
         scan_queue.finish_after_event_loop()
         technical_writer.close()

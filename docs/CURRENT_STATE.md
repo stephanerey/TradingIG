@@ -1,5 +1,50 @@
 # CURRENT_STATE.md — TradingIG
 
+## TradingIG 2.0 · 23 décembre 2026 · construction 20261223.2
+
+[Diagnostic et prise en main](codex/tasks/2026-12-23_conventions/findings.md) · [Contrôles](codex/tasks/2026-12-23_conventions/verification.md)
+
+Le moteur vérifie la fraîcheur des données avant envoi, précise les conditions d’un plan et explique les rejets. L’aide financière distingue une journée vérifiable, une semaine incomplète et un sommet à justifier. Les seuils et l’autorisation explicite sont inchangés.
+
+## TradingIG 2.0 · 23 décembre 2026 · construction 20261223.1
+
+[Installation dans le projet courant](codex/tasks/2026-12-23_recette/installation.md) · [Preuves de recette](codex/tasks/2026-12-23_recette/verification.md)
+
+Le bureau V2 inclut désormais Préparation, le détail des références financières et le réexamen informatif des demandes de niveau. Les entrées commencent en Observation. La limite de sortie de la synthèse IA reste inchangée.
+
+## TradingIG 2.0 · 22 décembre 2026 · construction 20261222.3
+
+[Correction du gel à la connexion et rejeu Qt](codex/tasks/2026-12-22_v2_connexion/findings.md) · Chargement et conservation des bougies M1 hors du fil graphique. Aucun changement de stratégie, de schéma SQLite ou d’autorisation.
+
+[Correctif de séance et recette hors ligne](codex/tasks/2026-12-22_v2_session/bilan.md) · Délai de synthèse et reprise IA, historiques H1/H4, pétrole par échéance, valorisation DÉMO et aide à la saisie des hypothèses vérifiées.
+
+Le bureau `gui --ui v2` démarre en observation. L'autorité de séance V2 remplace la voie autonome M1 pour les nouvelles entrées. Le ticket DÉMO est raccordé à l'adaptateur et testé exclusivement hors ligne. Les relevés V1 et les contrôles d'accès existants sont conservés. Une reconnexion exige un nouveau choix de mode. Les résultats d'expérimentation restent synthétiques.
+
+[Livraison et preuves](codex/tasks/2026-12-22_v2/livraison.md) · [Décision d'architecture](adr/ADR-20261222-autorite-seance-v2.md) · [Retour arrière](codex/tasks/2026-12-22_v2/restauration.md)
+
+Les sections suivantes décrivent les versions antérieures.
+
+## Validation intraday 1.1 · 18 décembre 2026
+
+Le bureau V2 observe en parallèle les quatre CFD DÉMO exacts dans « Intraday simulé ».
+Le parcours ne dispose d’aucune fonction de transmission. Les décisions actives sont inchangées.
+Le comparateur 1.0 différé est reproduit avant la règle de réentrée 1.1. Départ prospectif
+le 19 décembre à minuit à Paris, point descriptif après 20 séances complètes attestées.
+Les preuves de risque en euros, les horaires et la couverture des avis restent à documenter.
+Voir le [rapport et les commandes](codex/tasks/2026-12-18_intraday_1_1/rapport.md).
+
+## Reprise locale du 18 décembre 2026 · DÉMO et graphique
+
+Le bureau V2 utilise désormais le profil `demo-m1-bid:1` pour les CFD suivis en DÉMO.
+Les prix du contrat exact déclenchent une hypothèse et les confirmations techniques ou
+un avis qualifié des Plans v4 permettent de la retenir. Une donnée macro absente laisse
+la technique autonome exploitable. Les contrôles financiers et la protection événementielle
+restent obligatoires. Les droits par compte et le parcours LIVE sont conservés.
+La comparaison sans et avec avis est enregistrée dans `demo_decision_v1`.
+
+[Recette hors ligne, captures Windows et résultats du rejeu](codex/tasks/2026-12-18_reprise/verification.md).
+Les constats plus anciens ci-dessous décrivent les versions antérieures.
+
 ## Scanner DÉMO après relance · 18 décembre 2026
 
 - [Diagnostic, tests et relevés par contrat](TradingIG_Diagnostic_20261218.md).

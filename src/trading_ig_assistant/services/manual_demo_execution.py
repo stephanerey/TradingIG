@@ -55,6 +55,7 @@ from trading_ig_assistant.persistence.repositories import (
 )
 from trading_ig_assistant.services.cfd_commission import CashCfdFee, resolve_cash_cfd_fee
 from trading_ig_assistant.services.cfd_fx import CfdFxRate, cfd_fx_rate
+from trading_ig_assistant.services.market_plan_service import cfd_entry_and_exits
 from trading_ig_assistant.services.portfolio_exposure import (
     ExposureValuation,
     check_opening_exposure,
@@ -68,6 +69,8 @@ CONFIRMATION_LIFETIME = timedelta(seconds=60)
 QUOTE_LIFETIME = timedelta(seconds=QUOTE_FRESHNESS_SECONDS)
 SCANNER_WORKSPACE_ORIGIN = "scanner_workspace"
 DEMO_ASSISTED_SCANNER_ORIGIN = "scanner_workspace_demo_assisted_news"
+DEMO_DECISION_ORIGIN = "scanner_workspace_demo_v2"
+_DEMO_REVISION = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _NUMBER = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,6})?")
 _NEWS_PROOF = re.compile(r"[0-9a-f]{64}")
 _READ_ERRORS = (IGAPIError, DemoScopeError, OSError)
@@ -154,6 +157,20 @@ class ManualDemoTicket:
     manual_cfd: bool = False
     account_currency: str | None = None
     fx_rate: CfdFxRate | None = None
+    demo_revision: str | None = None
+    minimum_net_ratio: Decimal = Decimal("1")
+    entry_bid: Decimal | None = None
+    entry_ask: Decimal | None = None
+    spread_reserve: Decimal | None = None
+    slippage_reserve: Decimal | None = None
+    commission_cost: Decimal | None = None
+
+    @property
+    def estimated_net_ratio(self) -> Decimal | None:
+        loss, gain = self.estimated_loss_at_stop, self.estimated_net_target_gain
+        if loss is None or gain is None or not _positive(loss) or not gain.is_finite():
+            return None
+        return gain / loss
 
 
 class ManualDemoExecution:
@@ -360,6 +377,7 @@ class ManualDemoExecution:
         self, reference: str, direction: str, *, signal_id: str,
         entry_band: tuple[Decimal, Decimal], stop_level: Decimal, target_level: Decimal,
         assisted_news_proof: str | None = None,
+        demo_revision: str | None = None, minimum_net_ratio: Decimal = Decimal("1"),
     ) -> ManualDemoTicket:
         if (
             self._manual_cfd or self._portfolio_preferences is None
@@ -376,6 +394,10 @@ class ManualDemoExecution:
                 for value in (*entry_band, stop_level, target_level)
             )
             or entry_band[0] > entry_band[1]
+            or demo_revision is not None and (
+                self._live or not _valid_demo_profile(demo_revision, minimum_net_ratio)
+                or assisted_news_proof is not None
+            )
             or assisted_news_proof is not None and (
                 self._live or not isinstance(assisted_news_proof, str)
                 or not _NEWS_PROOF.fullmatch(assisted_news_proof)
@@ -388,11 +410,19 @@ class ManualDemoExecution:
             reference, OrderDirection(direction), self._contract.minimum_size, None,
             entry_band=entry_band,
             scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
+            demo_revision=demo_revision, minimum_net_ratio=minimum_net_ratio,
         )
-        return replace(
+        ticket = replace(
             ticket, assisted_news_proof=assisted_news_proof,
             scanner_levels=(stop_level, target_level),
         )
+        if demo_revision is not None:
+            self._require_scanner_authorization(ticket)
+        return ticket
+
+    def _require_scanner_authorization(self, ticket: ManualDemoTicket) -> None:
+        if self._scanner_authorized is None or self._scanner_authorized(ticket) is not True:
+            raise ManualDemoError("proposal_changed")
 
     def prepare_stop(self, position_id: str, stop_level: str) -> ManualDemoTicket:
         self._require_clear()
@@ -480,7 +510,8 @@ class ManualDemoExecution:
         )
 
     def submit(
-        self, ticket: ManualDemoTicket, *, openings_blocked: bool
+        self, ticket: ManualDemoTicket, *, openings_blocked: bool,
+        before_send: Callable[[], None] | None = None,
     ) -> tuple[DemoPosition, ...]:
         if not isinstance(ticket.action, DemoAction):
             raise ManualDemoNotSentError("invalid_input")
@@ -517,6 +548,22 @@ class ManualDemoExecution:
             or not _NEWS_PROOF.fullmatch(ticket.assisted_news_proof)
         ):
             raise ManualDemoNotSentError("invalid_input")
+        if ticket.demo_revision is not None and (
+            self._live or ticket.action is not DemoAction.OPEN or ticket.manual_cfd
+            or self._portfolio_preferences is None or not ticket.scanner_signal_id
+            or ticket.assisted_news_proof is not None
+            or not _valid_demo_profile(ticket.demo_revision, ticket.minimum_net_ratio)
+            or ticket.entry_band is None or ticket.scanner_levels is None
+            or ticket.entry_bid is None or ticket.entry_ask is None
+            or ticket.stop_distance is None or ticket.limit_distance is None
+            or ticket.estimated_net_ratio is None
+            or ticket.estimated_net_ratio < ticket.minimum_net_ratio
+        ):
+            raise ManualDemoNotSentError("invalid_input")
+        if ticket.demo_revision is None and (
+            ticket.entry_bid is not None or ticket.entry_ask is not None
+        ):
+            raise ManualDemoNotSentError("invalid_input")
         if ticket.action in _EXPOSURE_ACTIONS and openings_blocked:
             raise ManualDemoNotSentError("blocked")
         try:
@@ -538,7 +585,13 @@ class ManualDemoExecution:
             raise ManualDemoNotSentError("pending")
         try:
             market = self._revalidate(ticket)
-            acknowledged = self._send(ticket, lambda: self._check_before_send(ticket, market))
+
+            def final_guard() -> None:
+                self._check_before_send(ticket, market)
+                if before_send is not None:
+                    before_send()
+
+            acknowledged = self._send(ticket, final_guard)
         except DemoPreflightError as exc:
             self._finish(started, "cancelled", reason="session_attestation")
             raise ManualDemoNotSentError("session_attestation") from exc
@@ -556,6 +609,11 @@ class ManualDemoExecution:
         if outcome != "confirmed":
             raise ManualDemoError(outcome)
         return positions
+
+    def terminal_event(self, reference: str) -> JournalEvent | None:
+        """Only return the durable result for this execution account and environment."""
+        key = self._scoped_id(reference)
+        return self._journal.event(self._account_ref, f"{key}:terminal")
 
     def reconcile(self) -> bool:
         event = self._pending_event()
@@ -696,6 +754,8 @@ class ManualDemoExecution:
         entry_band: tuple[Decimal, Decimal] | None = None,
         scanner_signal_id: str | None = None,
         scanner_levels: tuple[Decimal, Decimal] | None = None,
+        demo_revision: str | None = None,
+        minimum_net_ratio: Decimal = Decimal("1"),
     ) -> ManualDemoTicket:
         action = DemoAction.OPEN
         if order_type is not None:
@@ -758,9 +818,14 @@ class ManualDemoExecution:
             raise ManualDemoError("market")
         quote = self._live_quote()
         entry = quote.offer if direction == OrderDirection.BUY else quote.bid
-        if entry_band is not None and not entry_band[0] <= entry <= entry_band[1]:
+        trigger = quote.bid if demo_revision is not None else entry
+        if entry_band is not None and not entry_band[0] <= trigger <= entry_band[1]:
             raise ManualDemoError("outside_entry")
-        if scanner_levels is not None:
+        if demo_revision is not None and scanner_levels is not None:
+            stop_distance, limit_distance = _bid_distances(
+                direction, quote.bid, quote.offer, scanner_levels, market.decimal_places,
+            )
+        elif scanner_levels is not None:
             stop_level, target_level = scanner_levels
             sign = 1 if direction is OrderDirection.BUY else -1
             step = Decimal(1).scaleb(-market.decimal_places)
@@ -797,6 +862,16 @@ class ManualDemoExecution:
         gross_target = (
             fx.gain(self._amount(size, limit_distance)) if limit_distance is not None else None
         )
+        if demo_revision is not None:
+            if commission is None or gross_target is None:
+                raise ManualDemoError("costs_unavailable")
+            assert scanner_levels is not None
+            self._check_bid_economics(
+                quote, direction, size, scanner_levels, fx, fees, minimum_net_ratio,
+            )
+            _require_net_gain(stop_loss, gross_target, fees, minimum_net_ratio)
+        spread_reserve = fx.loss(self._amount(size, quote.offer - quote.bid))
+        slippage_reserve = fx.loss(self._amount(size, SLIPPAGE_POINTS))
         reference = AccountRef("ig", self._environment.value, self._account_ref)
         current_equity = min(balance + latent, available)
         snapshot = PortfolioRiskSnapshot(
@@ -820,8 +895,8 @@ class ManualDemoExecution:
                 RiskAction.OPEN,
                 estimated_stop_loss=stop_loss,
                 # The extra spread here is a conservative reserve beyond the scenario P&L.
-                anticipated_costs=fx.loss(self._amount(size, quote.offer - quote.bid)) + fees,
-                scenario_slippage=fx.loss(self._amount(size, SLIPPAGE_POINTS)),
+                anticipated_costs=spread_reserve + fees,
+                scenario_slippage=slippage_reserve,
             ),
             snapshot,
         )
@@ -861,10 +936,27 @@ class ManualDemoExecution:
             manual_cfd=self._manual_cfd,
             account_currency=self._account_currency,
             fx_rate=fx if contract.currency != self._account_currency else None,
+            demo_revision=demo_revision, minimum_net_ratio=minimum_net_ratio,
+            entry_bid=quote.bid if demo_revision is not None else None,
+            entry_ask=quote.offer if demo_revision is not None else None,
+            spread_reserve=spread_reserve if demo_revision is not None else None,
+            slippage_reserve=slippage_reserve if demo_revision is not None else None,
+            commission_cost=fees if demo_revision is not None else None,
         )
 
     def _amount(self, size: Decimal, points: Decimal) -> Decimal:
         return size * points * self._contract.point_value
+
+    def _check_bid_economics(
+        self, quote: DemoQuote, direction: OrderDirection, size: Decimal,
+        levels: tuple[Decimal, Decimal], fx: CfdFxRate, fees: Decimal, minimum: Decimal,
+    ) -> None:
+        # A favourable rounding or fixed relative broker distance must never make
+        # the original technical stop/target executable beyond its economic bound.
+        risk, reward = _bid_distances(direction, quote.bid, quote.offer, levels)
+        _require_net_gain(
+            fx.loss(self._amount(size, risk)), fx.gain(self._amount(size, reward)), fees, minimum,
+        )
 
     def _resolve_commission(
         self, quote: DemoQuote, direction: OrderDirection,
@@ -1036,6 +1128,14 @@ class ManualDemoExecution:
         market = self._market(ticket.action)
         if ticket.action in _EXPOSURE_ACTIONS:
             assert ticket.stop_distance is not None
+            if ticket.demo_revision is not None:
+                assert ticket.entry_bid is not None and ticket.entry_ask is not None
+                assert ticket.scanner_levels is not None
+                if _bid_distances(
+                    ticket.direction, ticket.entry_bid, ticket.entry_ask,
+                    ticket.scanner_levels, market.decimal_places,
+                ) != (ticket.stop_distance, ticket.limit_distance):
+                    raise ManualDemoError("proposal_changed")
             latest = self._opening_ticket(
                 ticket.ticket_id,
                 ticket.direction,
@@ -1049,6 +1149,9 @@ class ManualDemoExecution:
                 working_order=ticket.working_order,
                 entry_band=ticket.entry_band,
                 scanner_signal_id=ticket.scanner_signal_id,
+                scanner_levels=ticket.scanner_levels if ticket.demo_revision is not None else None,
+                demo_revision=ticket.demo_revision,
+                minimum_net_ratio=ticket.minimum_net_ratio,
             )
             assert latest.budget is not None and ticket.estimated_loss is not None
             if ticket.fx_rate is not None and (
@@ -1114,7 +1217,8 @@ class ManualDemoExecution:
                 raise ManualDemoError("fx_changed")
             entry = quote.offer if ticket.direction == OrderDirection.BUY else quote.bid
             band = ticket.entry_band
-            if band is not None and not band[0] <= entry <= band[1]:
+            trigger = quote.bid if ticket.demo_revision is not None else entry
+            if band is not None and not band[0] <= trigger <= band[1]:
                 raise ManualDemoError("outside_entry")
             # A market order has relative protections. A move in both sides of the
             # quote changes the indicative entry, while the spread affects risk.
@@ -1135,6 +1239,19 @@ class ManualDemoExecution:
             )
             if loss > ticket.estimated_loss:
                 raise ManualDemoError("spread_changed")
+            if ticket.demo_revision is not None:
+                if commission is None:
+                    raise ManualDemoError("costs_unavailable")
+                assert ticket.scanner_levels is not None and ticket.limit_distance is not None
+                self._check_bid_economics(
+                    quote, ticket.direction, ticket.size, ticket.scanner_levels, fx, fees,
+                    ticket.minimum_net_ratio,
+                )
+                _require_net_gain(
+                    fx.loss(self._amount(ticket.size, ticket.stop_distance)),
+                    fx.gain(self._amount(ticket.size, ticket.limit_distance)),
+                    fees, ticket.minimum_net_ratio,
+                )
             if ticket.action in _PENDING_ACTIONS:
                 _validate_pending_geometry(
                     ticket.order_type, ticket.direction, ticket.entry_level,
@@ -1145,16 +1262,19 @@ class ManualDemoExecution:
             ) or not _valid_limit_distance(ticket.limit_distance, ticket.direction, market, quote):
                 raise ManualDemoError("dealing_rules_changed")
             self._require_live_opening_arm()
-            if ticket.scanner_signal_id is not None and (
-                self._scanner_authorized is None or self._scanner_authorized(ticket) is not True
-            ):
-                raise ManualDemoError("proposal_changed")
+            if ticket.scanner_signal_id is not None and ticket.demo_revision is None:
+                self._require_scanner_authorization(ticket)
             if ticket.fx_rate is not None:
                 final_fx = self._fx_rate(self._contract.currency)
                 if final_fx.bid < fx.bid or final_fx.offer > fx.offer:
                     raise ManualDemoError("fx_changed")
                 self._require_valid_age(ticket)
             self._require_mutation_authorized()
+            if ticket.demo_revision is not None:
+                # Final cancellable point after account attestation and every broker read.
+                # The controller compares and grants this single reserved reference
+                # under the same lock as publication of material context changes.
+                self._require_scanner_authorization(ticket)
             return
 
         position = ticket.position
@@ -1221,7 +1341,18 @@ class ManualDemoExecution:
             })
         if ticket.entry_band is not None:
             payload["origin"] = SCANNER_WORKSPACE_ORIGIN
-            if ticket.assisted_news_proof is not None:
+            if ticket.demo_revision is not None:
+                payload["origin"] = DEMO_DECISION_ORIGIN
+                payload["demo_revision"] = ticket.demo_revision
+                payload["minimum_net_ratio"] = str(ticket.minimum_net_ratio)
+                payload["net_ratio"] = str(ticket.estimated_net_ratio)
+                payload["entry_bid"] = str(ticket.entry_bid)
+                payload["entry_ask"] = str(ticket.entry_ask)
+                payload["technical_basis"] = "BID"
+                payload["exit_basis"] = "BID" if ticket.direction == OrderDirection.BUY else "ASK"
+                payload["spread_reserve"] = str(ticket.spread_reserve)
+                payload["slippage_reserve"] = str(ticket.slippage_reserve)
+            elif ticket.assisted_news_proof is not None:
                 payload["origin"] = DEMO_ASSISTED_SCANNER_ORIGIN
                 payload["assisted_news_proof"] = ticket.assisted_news_proof
             payload["signal"] = ticket.scanner_signal_id
@@ -1486,6 +1617,37 @@ class ManualDemoExecution:
         except DuplicateJournalEventError:
             pass
         self._references.pop(self._scoped_id(event.correlation_id), None)
+
+
+def _valid_demo_profile(revision: str, minimum: Decimal) -> bool:
+    return (
+        isinstance(revision, str) and _DEMO_REVISION.fullmatch(revision) is not None
+        and isinstance(minimum, Decimal) and minimum.is_finite() and minimum >= 1
+    )
+
+
+def _require_net_gain(
+    stop_loss: Decimal, gross_target: Decimal, fees: Decimal, minimum: Decimal,
+) -> None:
+    loss, gain = stop_loss + fees, gross_target - fees
+    if not _positive(stop_loss) or not _positive(gain) or gain < minimum * loss:
+        raise ManualDemoError("net_ratio")
+
+
+def _bid_distances(
+    direction: OrderDirection, bid: Decimal, ask: Decimal, levels: tuple[Decimal, Decimal],
+    places: int | None = None,
+) -> tuple[Decimal, Decimal]:
+    buy = direction == OrderDirection.BUY
+    entry, stop, target = cfd_entry_and_exits(
+        buy=buy, bid=bid, ask=ask, signal_price=bid, invalidation=levels[0], target=levels[1],
+    )
+    sign = 1 if buy else -1
+    risk, reward = (entry - stop) * sign, (target - entry) * sign
+    if places is None:
+        return risk, reward
+    step = Decimal(1).scaleb(-places)
+    return risk.quantize(step, rounding=ROUND_DOWN), reward.quantize(step, rounding=ROUND_DOWN)
 
 
 def _matches_manual_route(ticket: ManualDemoTicket, contract: VerifiedCfdContract) -> bool:

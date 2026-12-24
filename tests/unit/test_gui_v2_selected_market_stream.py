@@ -73,6 +73,7 @@ class FakeStreamAdapter:
         self.subscriptions: list[list[str]] = []
         self.individual_market_subscriptions: list[list[str]] = []
         self.account_subscriptions = 0
+        self.position_subscriptions = 0
         self.chart_subscriptions: list[tuple[list[str], str]] = []
         self.individual_chart_subscriptions: list[tuple[list[str], str]] = []
         self.stopped = 0
@@ -88,6 +89,9 @@ class FakeStreamAdapter:
 
     def subscribe_account(self) -> None:
         self.account_subscriptions += 1
+
+    def subscribe_positions(self) -> None:
+        self.position_subscriptions += 1
 
     def subscribe_charts(self, epics: list[str], scale: str = "1MINUTE") -> None:
         self.chart_subscriptions.append((epics, scale))
@@ -389,8 +393,85 @@ def test_catalogue_stream_caps_scope_at_ig_default_and_ignores_unknown_epics() -
     controller.sync_scope(requested, len(requested))
 
     assert len(adapters) == 1
-    assert len(adapters[0].subscriptions[-1]) == 39
+    assert adapters[0].account_subscriptions == adapters[0].position_subscriptions == 1
+    assert len(adapters[0].subscriptions[-1]) == 38
     assert "UNKNOWN" not in adapters[0].subscriptions[-1]
+
+
+def test_position_notifications_only_reach_current_stream_on_gui_thread() -> None:
+    from test_ig_streaming_adapter import FakeLightstreamerClient, FakeUpdate
+
+    from trading_ig_assistant.adapters.ig_streaming import IGStreamingAdapter
+
+    app = _application()
+    runtime = _runtime_with_catalogue()
+    clients = []
+
+    def factory(session, account, sink):
+        client = FakeLightstreamerClient("https://stream.example", "DEFAULT")
+        clients.append(client)
+        return IGStreamingAdapter(
+            session=session, account_id=account, event_sink=sink, client_factory=lambda *_: client,
+        )
+
+    def send_update(client):
+        trade, = (s for s in client.subscriptions if s.getItems() == ["TRADE:DEMO-A"])
+        update = FakeUpdate(
+            {"OPU": '{"status":"DELETED","dealId":"fixture","dealStatus":"ACCEPTED"}'},
+            item_name="TRADE:DEMO-A",
+        )
+        sender = Thread(target=trade.getListeners()[0].onItemUpdate, args=(update,))
+        sender.start()
+        sender.join()
+
+    controller = CatalogueMarketStreamController(runtime, adapter_factory=factory)
+    seen = []
+    controller.positions_changed.connect(lambda: seen.append(QtCore.QThread.currentThread()))
+    epics = tuple(row.epic for row in runtime.read_catalogue().rows)
+    controller.sync_scope(epics, len(epics))
+    controller.sync_scope(epics[:1], 1)
+    assert len(clients) == 1
+    send_update(clients[0])
+    assert not seen
+    # Reconnect to the same account and generation before the event is delivered.
+    controller.stop()
+    controller.sync_scope(epics, len(epics))
+    app.processEvents()
+    assert not seen and len(clients) == 2
+    send_update(clients[-1])
+    app.processEvents()
+    assert seen == [app.thread()]
+    runtime.begin_generation()
+    send_update(clients[-1])
+    app.processEvents()
+    assert len(seen) == 1
+    controller.stop()
+
+
+def test_unavailable_positions_stream_keeps_account_charts_and_prices(caplog) -> None:
+    _application()
+    runtime = _runtime_with_catalogue()
+    adapters = []
+
+    class Denied(FakeStreamAdapter):
+        def subscribe_positions(self):
+            raise RuntimeError("private-trade")
+
+    controller = CatalogueMarketStreamController(
+        runtime, adapter_factory=lambda session, account, sink: (
+            adapters.append(Denied(sink)) or adapters[-1]
+        ),
+        chart_epics=("CHART.EPIC",),
+    )
+    errors = []
+    controller.error.connect(errors.append)
+    epics = tuple(row.epic for row in runtime.read_catalogue().rows)
+    controller.sync_scope(epics, len(epics))
+    active, = adapters
+    assert active.account_subscriptions == 1 and active.chart_subscriptions
+    assert active.subscriptions == [list(epics)] and not active.stopped
+    assert not errors and "private-trade" not in caplog.text
+    controller.stop()
 
 
 def test_stream_controller_rejects_chart_scope_that_would_exceed_global_cap() -> None:
@@ -537,6 +618,27 @@ def _plans_stream(
     return runtime, controller, adapters, coverage
 
 
+def test_broker_positions_keep_exact_price_after_unfollowing_without_restarting():
+    _application()
+    products = (_NASDAQ_FOLLOWED, _NASDAQ_REFERENCE)
+    _, controller, adapters, _ = _plans_stream(products=products)
+    exact, advisory = [], []
+    controller.quote_received.connect(exact.append)
+    controller.reference_price.connect(advisory.append)
+    controller.track_epics(products)
+    controller.set_position_epics((_NASDAQ_REFERENCE,))
+    controller.track_epics((_NASDAQ_FOLLOWED,))
+    assert adapters[0].subscriptions == [list(products)]
+    tick = Quote(_NASDAQ_REFERENCE, 123, 124, timestamp_ms=int(_PRICE_TIME.timestamp() * 1000))
+    adapters[0].sink.on_quote(tick)
+    assert exact == [tick] and not advisory
+    controller.set_position_epics(())
+    adapters[0].sink.on_quote(tick)
+    assert exact == [tick] and advisory == [tick]
+    assert adapters[0].subscriptions == [list(products)]
+    controller.stop()
+
+
 @pytest.mark.parametrize("include_ifd", [False, True])
 def test_plans_nasdaq_ien_and_ifd_have_separate_price_and_chart_routes(include_ifd) -> None:
     app = _application()
@@ -600,8 +702,9 @@ def test_plans_stream_caps_shared_account_price_chart_budget_and_reports_missing
     prices = adapters[0].subscriptions[-1]
     charts, scale = adapters[0].chart_subscriptions[-1]
     assert charts == list(refs) and scale == "1MINUTE"
-    assert 1 + len(prices) + len(charts) <= 40
-    assert len(set(prices)) == len(prices) == min(capacity, 39 - len(refs))
+    assert adapters[0].position_subscriptions == 1
+    assert 2 + len(prices) + len(charts) <= 40
+    assert len(set(prices)) == len(prices) == min(capacity, 38 - len(refs))
     assert prices[:requested] == [_NASDAQ_FOLLOWED, *refs[:requested - 1]]
     assert coverage[-1] == {
         epic: ("demandé" if epic in prices else "hors abonnement", "demandé")

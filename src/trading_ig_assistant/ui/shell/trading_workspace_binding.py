@@ -47,9 +47,13 @@ from trading_ig_assistant.domain.trading_preferences import (
     TradingMode,
     TradingPreferences,
 )
+from trading_ig_assistant.services.manual_demo_execution import DemoQuote
+from trading_ig_assistant.services.trading_workflow import WorkspaceLedger
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.demo_review import card, ticket_text
 from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow, TradingWorkspace
 from trading_ig_assistant.ui.pages.trading_workspace_presenter import (
+    open_position_rows,
     render_scanner_readiness,
     render_workflow,
     workflow_status,
@@ -92,6 +96,11 @@ class TradingWorkspaceBinding(QtCore.QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(200)
         self._timer.timeout.connect(self._render)
+        # Read the latest in-memory PRICE ticks in a bounded batch. No broker calls,
+        # no Scanner evaluation and no order preparation on this path.
+        self._mark_timer = QtCore.QTimer(self)
+        self._mark_timer.setInterval(250)
+        self._mark_timer.timeout.connect(self._refresh_marks)
         self._by_epic = {
             binding.product_epic: binding.canonical_underlying_id
             for binding in config.product_market_bindings
@@ -110,6 +119,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
         self.account_changed()
 
     def account_changed(self) -> None:
+        self._mark_timer.stop()
         connection = self.runtime.active_ig_connection
         scope = (
             f"{connection.environment.value}:{opaque_ig_account_ref(connection.current_account_id)}"
@@ -240,6 +250,64 @@ class TradingWorkspaceBinding(QtCore.QObject):
             self.controller.set_scope(account, explicitly_saved=True)
         self._preferences_changed()
 
+    def _position_quotes(
+        self, ledger: WorkspaceLedger | None, header: AccountHeaderVM,
+    ) -> dict[str, DemoQuote]:
+        connection = self.runtime.active_ig_connection
+        if (
+            not ledger or not ledger.positions or not connection or not header.account_id
+            or header.account_id != connection.current_account_id
+            or header.ig_rest_status != "connected" or header.ig_stream_status != "live"
+        ):
+            return {}
+        return {
+            p.deal_id: quote for p in ledger.positions
+            if (quote := self.runtime.read_position_quote(
+                header.generation_id, connection, p.epic, p.currency, p.expiry,
+            )) is not None
+        }
+
+    def _refresh_marks(self) -> None:
+        snapshot = self.controller.snapshot
+        ledger = snapshot.ledger
+        if ledger is None or not ledger.positions:
+            self._mark_timer.stop()
+            return
+        header = self.runtime.read_account_header()
+        catalogue = self.runtime.read_catalogue()
+        epics = {p.epic for p in ledger.positions}
+        self.workspace.set_position_marks(open_position_rows(
+            ledger, None, self.language, self._mode().mode is not TradingMode.READ_ONLY,
+            datetime.now(UTC),
+            {p.reference: p for p in snapshot.history if p.idea.state == "sent"},
+            self._position_quotes(ledger, header),
+            {r.epic: r for r in catalogue.rows if r.epic in epics}
+            if catalogue.generation_id == header.generation_id else {},
+        ))
+
+    def _session_evidence(self, epic, market, now, scope):
+        """Read-only projection. Neither the connection nor the guard leaves this thread."""
+        from trading_ig_assistant.app.projections.intraday_money import money_evidence
+
+        conn = self.runtime.active_ig_connection
+        if not conn or (self.runtime.generation_id, conn.environment.value,
+                        opaque_ig_account_ref(conn.current_account_id)) != scope:
+            return None, None, "Session de cotation modifiée"
+        guard = self.controller.demo_guard
+        if not guard.lock.acquire(blocking=False):
+            return None, None, "Vérification du contexte en cours"
+        try:
+            protections = guard.context(market, now)[0]
+        finally:
+            guard.lock.release()
+        fee = self.config.scanner_execution_costs.cash_or_dfb_fee_per_unit_per_side
+        terms = money_evidence(self.runtime, epic, now, preferences=self._mode(), fee_per_side=fee)
+        # Use only an explicit estimate saved for this underlying, never D's fixed reserve.
+        estimate = next((p for key, p in self.config.trading_preferences.plan_estimates
+                         if key.value == market), None)
+        slip = 2 * estimate.slippage_points_per_side if estimate is not None else None
+        return replace(terms, slippage_points=slip), protections, ""
+
     def _render(self) -> None:
         now = datetime.now(UTC)
         header = self.runtime.read_account_header()
@@ -269,6 +337,37 @@ class TradingWorkspaceBinding(QtCore.QObject):
             )
             quote = read_quote(header.generation_id)
         self.workspace.set_pilot_quote(quote, header.generation_id)
+        reviews = self.controller.demo_reviews(now)
+        decisions = {epic: card(r, snapshot, now, lambda reason: workflow_status(
+            reason, language=self.language, environment=env,
+        )) for epic, r in reviews.items()}
+        if hasattr(self.workspace, "set_demo_cards"):
+            feed = getattr(getattr(self.workspace, "plans", None), "session_feed", None)
+            if feed:
+                from trading_ig_assistant.ui.pages.session_detail import session_card
+
+                if (not feed.reader and connection and header.account_id
+                        and header.account_id == connection.current_account_id
+                        and header.generation_id == self.runtime.generation_id):
+                    feed.attach(self._session_evidence)
+                    feed.changed.connect(self._queue_render)
+                same = bool(header.account_id and feed._scope == (
+                    header.generation_id, env.lower(), opaque_ig_account_ref(header.account_id),
+                ))
+                if same and not hasattr(self.workspace, "v2_binding"):
+                    decisions.update({
+                        key: session_card(view, decisions.get(key))
+                        for key, view in feed.views.items() if key not in feed.issues
+                    })
+                chart = self.workspace.chart_page
+                if (chart and hasattr(chart, "set_session_levels")
+                        and not hasattr(self.workspace, "v2_binding")):
+                    chart.set_session_levels({
+                        key: v.watch.thesis for key, v in feed.views.items()
+                        if same and key in decisions and v.watch and not v.watch.terminal and
+                        not v.data.interrupted and key not in feed.issues
+                    })
+            self.workspace.set_demo_cards(decisions)
         notes = {}
         for epic, market in self._by_epic.items():
             result = self._ai.get(market)
@@ -276,8 +375,27 @@ class TradingWorkspaceBinding(QtCore.QObject):
             if assessment is not None and now < assessment.expires_at_utc:
                 score = f"{assessment.score:+d}" if assessment.score is not None else "—"
                 notes[epic] = f"{score} · {assessment.model}"
+        for epic, decision in decisions.items():
+            notes[epic] = decision.opinion
+        # Hide superseded local tickets immediately, including while a worker is still running.
+        if env.lower() == "demo":
+            snapshot = replace(snapshot, opportunities=tuple(
+                p for p in snapshot.opportunities if not p.idea.demo_revision or (
+                    (r := reviews.get(p.idea.epic)) and r.assessment.decision.eligible
+                    and r.assessment.decision.revision == p.idea.demo_revision
+                )
+            ))
+        if snapshot.ledger and snapshot.ledger.positions:
+            if not self._mark_timer.isActive():
+                self._mark_timer.start()
+        else:
+            self._mark_timer.stop()
         render_workflow(
             self.workspace, snapshot, language=self.language, followed_epics=self._followed,
+            position_quotes=self._position_quotes(snapshot.ledger, header),
+            position_products={r.epic: r for r in catalogue.rows}
+            if snapshot.ledger and snapshot.ledger.positions
+            and catalogue.generation_id == header.generation_id else {},
             quote=quote, ai_notes=notes, can_manage=mode is not TradingMode.READ_ONLY,
             environment=env, now=now,
         )
@@ -299,6 +417,7 @@ class TradingWorkspaceBinding(QtCore.QObject):
             self.workspace, scanner, catalogue, header, language=self.language, now=now,
             sentiments=sentiments, followed_epics=frozenset(self._followed),
             candidate_threshold=self.config.scanner_scoring.candidate_threshold,
+            decisions=decisions,
         )
 
     def _render_market(
@@ -570,6 +689,13 @@ class TradingWorkspaceBinding(QtCore.QObject):
         for proposal in proposals:
             ticket = proposal.ticket
             assert ticket is not None
+            if ticket.demo_revision:
+                review = self.controller.demo_reviews(datetime.now(UTC)).get(ticket.epic)
+                if (not review or not review.assessment.decision.eligible
+                        or review.assessment.decision.revision != ticket.demo_revision):
+                    return
+                details.append(proposal.idea.label + "\n" + ticket_text(ticket))
+                continue
             currency = (
                 ticket.fx_rate.account_currency if ticket.fx_rate else ticket.account_currency
                 or (ticket.cfd_contract.currency if ticket.cfd_contract else "EUR")

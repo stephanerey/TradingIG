@@ -52,6 +52,16 @@ def message(text, annotations=()):
     ]}
 
 
+def _neutral_advice():
+    return {
+        "bias": "UNKNOWN", "view": "NO_EDGE", "strength": "UNKNOWN", "horizon_minutes": 15,
+        "event_status": "NONE", "impact": "UNKNOWN", "fact": None, "source_ids": [],
+        "published_at_utc": None, "available_at_utc": None, "event_id": None,
+        "reason": "Contexte absent", "counter_case": "Couverture incomplète",
+        "review_when": "Au prochain fait disponible",
+    }
+
+
 def waiting_analysis(rows):
     scenario = {
         "decision": "WAIT", "bias": "UNKNOWN", "scenario": "Attendre la cotation",
@@ -65,7 +75,8 @@ def waiting_analysis(rows):
     return {
         "summary": "Couverture partielle", "priority_market": None,
         "plans": [
-            {"market": row["market"], "narrative": "Réexaminer le prix", "scenarios": [scenario]}
+            {"market": row["market"], "narrative": "Réexaminer le prix",
+             "scenarios": [scenario], "advice": _neutral_advice()}
             for row in rows
         ],
     }

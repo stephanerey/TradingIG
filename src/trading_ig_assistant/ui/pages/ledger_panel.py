@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import UTC
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from trading_ig_assistant.domain.market_navigation import INITIAL_IG_REFERENCE_EPICS
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
 from trading_ig_assistant.ui.pages.trading_workspace import (
+    STATUS_COLORS,
     LedgerRow,
     TradingWorkspace,
     _label,
@@ -20,13 +22,25 @@ from trading_ig_assistant.ui.pages.trading_workspace import (
 from trading_ig_assistant.utils.money import format_money
 
 _MARKETS_BY_EPIC = {epic: market.value for market, epic in INITIAL_IG_REFERENCE_EPICS}
+_PARIS = ZoneInfo("Europe/Paris")
 _COLUMNS = {
-    "open": ("instrument", "side", "quantity", "entry", "stop_limit", "pnl", "time"),
+    "open": (
+        "instrument", "side", "quantity", "entry", "exit_price", "pnl",
+        "stop", "limit", "knock_out", "time", "mark_status",
+    ),
     "pending": ("instrument", "side", "quantity", "entry", "stop_limit", "status", "time"),
-    "closed": ("instrument", "entry", "pnl", "time"),
+    "closed": ("instrument", "quantity", "entry", "exit_price", "pnl", "time"),
     "missed": ("instrument", "side", "status", "time"),
     "submission": ("instrument", "side", "status"),
     "reconcile": ("instrument", "side", "status"),
+}
+_OPEN_HEADERS = {
+    "exit_price": ("Cours de sortie", "Exit price"),
+    "stop": ("Stop", "Stop"),
+    "limit": ("Limite", "Limit"),
+    "knock_out": ("KO", "KO"),
+    "time": ("Heure (Paris)", "Time (Paris)"),
+    "mark_status": ("Valorisation", "Valuation"),
 }
 
 
@@ -42,8 +56,12 @@ class _LedgerModel(_RowsModel):
         ):
             fr = self._language.locale == "fr_FR"
             field = self._columns[section]
+            if self.group == "open" and field in _OPEN_HEADERS:
+                return _OPEN_HEADERS[field][0 if fr else 1]
             if field == "time" and self.group in {"pending", "missed"}:
                 return "Validité" if fr else "Valid until"
+            if field == "exit_price" and self.group == "closed":
+                return "Sortie" if fr else "Exit"
             if field == "time" and self.group == "closed":
                 return "Clôture" if fr else "Closed"
             if field == "status" and self.group == "pending":
@@ -53,6 +71,49 @@ class _LedgerModel(_RowsModel):
             if field == "pnl":
                 return "Gains / pertes" if fr else "Profit / loss"
         return super().headerData(section, orientation, role)
+
+    def data(self, index, role=QtCore.Qt.DisplayRole):
+        if self.group == "open" and index.isValid():
+            field = self._columns[index.column()]
+            if role == QtCore.Qt.TextAlignmentRole and field not in {
+                "instrument", "side", "mark_status",
+            }:
+                return QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter
+            if role == QtCore.Qt.ForegroundRole:
+                tone = self.rows[index.row()].situation_tone
+                if field == "pnl" and tone in {"ready", "blocked"}:
+                    return QtGui.QColor(STATUS_COLORS[tone][0])
+                if field == "mark_status" and tone == "waiting":
+                    return QtGui.QColor(STATUS_COLORS[tone][0])
+        return super().data(index, role)
+
+
+def _basket_summary(positions: tuple[LedgerRow, ...], fr: bool) -> str:
+    """Keep contracts in their settlement currency, with explicit missing marks."""
+    totals: dict[str, Decimal] = {}
+    estimated: set[str] = set()
+    marked = 0
+    for row in positions:
+        if row.pnl is None or not row.currency:
+            continue
+        marked += 1
+        totals[row.currency] = totals.get(row.currency, Decimal(0)) + row.pnl
+        if row.pnl_estimate:
+            estimated.add(row.currency)
+    if fr:
+        label = "Panier" if marked == len(positions) else "Panier partiel"
+        count = "positions valorisées" if len(positions) > 1 else "position valorisée"
+    else:
+        label = "Basket" if marked == len(positions) else "Partial basket"
+        count = "positions valued" if len(positions) > 1 else "position valued"
+    parts = [label, f"{marked}/{len(positions)} {count}"]
+    if marked:
+        parts.append("Gains / pertes latents" if fr else "Unrealised P/L")
+    for currency, total in sorted(totals.items()):
+        amount = format_money(total, decimal_point="," if fr else ".", signed=True)
+        prefix = "≈ " if currency in estimated else ""
+        parts.append(f"{prefix}{amount} {currency}")
+    return "  ·  ".join(parts)
 
 
 def _belongs(row: LedgerRow, group: str) -> bool:
@@ -77,9 +138,22 @@ class LedgerPanel(QtWidgets.QWidget):
         self._instructions = ""
         self.table = _table(self.model, f"accountLedger_{group}")
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        self.table.horizontalHeader().setMinimumSectionSize(82)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(False)
+        if group == "open":
+            # Keep columns steady while the closing quote and the P/L change.
+            header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+            samples = (
+                "", "Vente", "999,99", "99999,99", "99999,99 ASK", "≈ +9999,99 USD",
+                "99999,99", "99999,99", "Sans objet", "00:00:00", "Cours IG indisponible",
+            )
+            size = self.table.fontMetrics().horizontalAdvance
+            for index, sample in enumerate(samples):
+                title = self.model.headerData(index, QtCore.Qt.Horizontal)
+                self.table.setColumnWidth(index, max(size(sample) + 12, size(title) + 20))
+        else:
+            header.setMinimumSectionSize(82)
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         self.status = _label()
         self.detail = QtWidgets.QPlainTextEdit()
         self.detail.setReadOnly(True)
@@ -91,6 +165,10 @@ class LedgerPanel(QtWidgets.QWidget):
         self.splitter.setStretchFactor(0, 3)
         self.splitter.setStretchFactor(1, 1)
         layout = QtWidgets.QVBoxLayout(self)
+        if group == "open":
+            self.basket = _label()
+            self.basket.setProperty("role", "accountIdentity")
+            layout.addWidget(self.basket)
         layout.addWidget(self.status)
         layout.addWidget(self.splitter, 1)
         self.actions = QtWidgets.QHBoxLayout()
@@ -104,6 +182,8 @@ class LedgerPanel(QtWidgets.QWidget):
         self.exit_position.clicked.connect(lambda: self._manage(stop=False))
         self.table.selectionModel().selectionChanged.connect(self._selection_changed)
         workspace.ledger_changed.connect(self.refresh)
+        if group == "open":
+            workspace.position_marks_changed.connect(self.refresh)
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
@@ -119,6 +199,10 @@ class LedgerPanel(QtWidgets.QWidget):
         tr = self._language.text
 
         def number(value: Decimal | None) -> str:
+            if self.group == "open" and value is not None:
+                # Keep sub-cent increments and fractional quantities intact.
+                whole, _, digits = format(value, "f").partition(".")
+                return whole + point + digits.rstrip("0").ljust(2, "0")
             return format(value, "f").replace(".", point) if value is not None else "—"
 
         def protection(level: Decimal | None, distance: Decimal | None) -> str:
@@ -149,21 +233,52 @@ class LedgerPanel(QtWidgets.QWidget):
         values = {
             "instrument": instrument,
             "side": tr(f"workspace.{side}") if side in {"buy", "sell"} else row.side or "—",
-            "entry": number(row.entry),
+            "entry": number(row.entry), "exit_price": number(row.exit_price),
             "quantity": number(row.quantity),
             "stop_limit": f"{stop} / {limit}",
             "status": status, "time": timestamp or "—", "pnl": pnl,
         }
+        tone = ""
         utc = ""
-        if row.observed_utc is not None:
+        if self.group == "open":
+            if row.pnl is None:
+                tone = "waiting"
+            elif row.pnl != 0:
+                tone = "ready" if row.pnl > 0 else "blocked"
+            if row.observed_utc is not None:
+                values["time"] = row.observed_utc.astimezone(_PARIS).strftime("%H:%M:%S")
+            exit_price = number(row.exit_price)
+            if row.exit_price is not None and side in {"buy", "sell"}:
+                exit_price += " BID" if side == "buy" else " ASK"
+            if row.is_barrier is False:
+                ko = "Sans objet" if fr else "N/A"
+            elif row.is_barrier and row.knock_out is None:
+                ko = "Inconnu" if fr else "Unknown"
+            else:
+                ko = number(row.knock_out)
+            mark = row.mark_status
+            if not mark:
+                if row.pnl is None:
+                    mark = "Indisponible" if fr else "Unavailable"
+                elif row.pnl_estimate:
+                    mark = "Estimée" if fr else "Estimated"
+                else:
+                    mark = "Valorisée" if fr else "Valued"
+            values.update(
+                exit_price=exit_price, stop=stop, limit=limit, knock_out=ko, mark_status=mark,
+            )
+        elif row.observed_utc is not None:
             utc = row.observed_utc.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         detail = "\n".join(filter(None, (row.label if market else "", row.detail, utc)))
-        return _TableRow(row.id, tuple(values[key] for key in _COLUMNS[self.group]), detail)
+        return _TableRow(
+            row.id, tuple(values[key] for key in _COLUMNS[self.group]), detail, situation_tone=tone,
+        )
 
     def refresh(self) -> None:
         rows, summary = self._workspace.ledger_snapshot()
         selected = self._selected_key()
-        values = tuple(self._value(item) for item in rows if _belongs(item, self.group))
+        items = tuple(item for item in rows if _belongs(item, self.group))
+        values = tuple(self._value(item) for item in items)
         self.model.set_rows(values)
         if selected and selected != self._selected_key():
             for index, row in enumerate(values):
@@ -172,6 +287,9 @@ class LedgerPanel(QtWidgets.QWidget):
                     break
         fr = self._language.locale == "fr_FR"
         tr = self._language.text
+        if self.group == "open":
+            self.basket.setText(_basket_summary(items, fr) if items else "")
+            self.basket.setVisible(bool(items))
         label = "reconcile" if self.group == "submission" else self.group
         message = ""
         if self.group == "closed":

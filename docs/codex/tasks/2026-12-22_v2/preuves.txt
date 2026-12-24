@@ -1,0 +1,107 @@
+TradingIG 2.0.0+20261222.1 · 22 décembre 2026 · essais Windows hors réseau
+Les ordres et comptes mentionnés ci-dessous sont fictifs. Jeux de données indépendants.
+
+python -B scripts/validate_v2.py --captures --details
+...France 40 · 0/2 → 0/2 → 1/2 → doublon 1/2 → 2/2 → 1 ouverture factice
+exécuté
+2 clôture(s) M5 BID > 8315 2/2
+Borne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00
+Invalidation · 1 clôture(s) M5 BID < 8298
+Entrée avant 14h15 Paris · Horizon 120 min
+Réexamen 10h30 · IX.D.FRANCE40.TEST.IP · -
+Ticket archivé
+ASK maximal après frais et risque 8 319 · Prix de calcul 8 319,00
+Quantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR
+Gain brut 31,25 EUR · Coûts cible 1,25 EUR (4,00 %)
+Perte au stop 15,00 EUR · Gain net 30,00 EUR
+Gain / risque 2,000000 · Équilibre binaire 33,33 %
+Spread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR
+Commissions entrée / sortie 0,00 EUR / 0,00 EUR
+Financement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR
+Supplément de change cible / stop 0,00 EUR / 0,00 EUR
+Coûts au stop 1,25 EUR · Perte défavorable 15,50 EUR
+Un stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.
+Profil 2d33443efa · Conditions 1
+Cassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.
+Révision f29aec14b98d112ae520fd32
+Références · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z
+............................Navigation Qt sur 15 changements en ms [8.3, 16.6, 8.1, 1.9, 26.9, 6.3, 8.9, 9.2, 1.4, 25.2, 6.0, 7.7, 9.0, 1.8, 26.3]
+Cycle cinq favoris en ms, maximum 459.3
+Transports factices GPT 2 ouverture IG 1
+....................................................................................................................................
+163 passed in 10.65s
+
+python -B scripts/validate_v2.py --all
+........................................................................ [  2%]
+........................................................................ [  5%]
+........................................................................ [  7%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 15%]
+........................................................................ [ 18%]
+........................................................................ [ 21%]
+........................................................................ [ 23%]
+........................................................................ [ 26%]
+........................................................................ [ 29%]
+........................................................................ [ 31%]
+........................................................................ [ 34%]
+........................................................................ [ 37%]
+........................................................................ [ 39%]
+........................................................................ [ 42%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 50%]
+........................................................................ [ 52%]
+........................................................................ [ 55%]
+........................................................................ [ 58%]
+........................................................................ [ 60%]
+........................................................................ [ 63%]
+........................................................................ [ 66%]
+........................................................................ [ 68%]
+........................................................................ [ 71%]
+........................................................................ [ 74%]
+........................................................................ [ 76%]
+........................................................................ [ 79%]
+........................................................................ [ 82%]
+........................................................................ [ 84%]
+........................................................................ [ 87%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 95%]
+........................................................................ [ 98%]
+......................................................                   [100%]
+2718 passed in 226.15s (0:03:46)
+
+ruff check . --exclude scripts/codex
+All checks passed!
+
+python -B scripts/replay_v2_health.py
+EXEMPLE SYNTHÉTIQUE · 25 séances fictives · aucune connexion
+
+Coûts unitaires et glissement × 1
+VIRTUEL · SYNTHÉTIQUE · •••25bf8e · Rejeu / Avec GPT · Échantillon insuffisant · Expérimental · protocole hors échantillon non validé
+19/19 résultats rapprochés · 19 séances de clôture · 0 en cours · 0 dossiers incomplets
+Brut 182,00 € · net 163,00 € · espérance 8,58 € · réussite 63,16 % · profit factor 2,92
+Compte 3 363,00 € · rendement 5,09 % · recul maximal 0,88 % · flux externes 0,00 €
+API 0,23 € · 23 estimés, 0 inconnus · après API 162,77 €
+Comparaison virtuelle · 25 séances appariées · avec GPT 163,00 € · technique seule 195,00 € · écart -32,00 €
+Veto admissibles 3 · gains manqués 58,00 € · pertes évitées 13,00 € · estimations hors résultat
+Sans avis archivé à temps, aucune preuve sur l’effet de GPT. Un écart observé ne démontre ni causalité ni rentabilité future.
+Écart après API -32,23 €
+Intervalle descriptif de l’écart moyen par séance -4,64 € à 2,08 €
+Avec GPT · 19 positions · recul 0,88 % · rendement 5,09 %
+Témoin technique · 23 positions · recul 0,78 % · rendement 6,09 %
+
+Coûts unitaires et glissement × 1.5
+VIRTUEL · SYNTHÉTIQUE · •••25bf8e · Rejeu / Avec GPT · Échantillon insuffisant · Expérimental · protocole hors échantillon non validé
+19/19 résultats rapprochés · 19 séances de clôture · 0 en cours · 0 dossiers incomplets
+Brut 182,00 € · net 153,50 € · espérance 8,08 € · réussite 63,16 % · profit factor 2,73
+Compte 3 353,50 € · rendement 4,80 % · recul maximal 0,96 % · flux externes 0,00 €
+API 0,23 € · 23 estimés, 0 inconnus · après API 153,27 €
+Comparaison virtuelle · 25 séances appariées · avec GPT 153,50 € · technique seule 183,50 € · écart -30,00 €
+Veto admissibles 3 · gains manqués 57,00 € · pertes évitées 13,50 € · estimations hors résultat
+Sans avis archivé à temps, aucune preuve sur l’effet de GPT. Un écart observé ne démontre ni causalité ni rentabilité future.
+Écart après API -30,23 €
+Intervalle descriptif de l’écart moyen par séance -4,56 € à 2,16 €
+Avec GPT · 19 positions · recul 0,96 % · rendement 4,80 %
+Témoin technique · 23 positions · recul 0,83 % · rendement 5,73 %

@@ -116,7 +116,12 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
         self._sync_controls()
 
     def show_ticket(self, ticket: ManualDemoConfirmation) -> None:
-        if ticket.environment is not self._environment:
+        economics = ticket.economics
+        if ticket.environment is not self._environment or (
+            economics is not None and (
+                not economics.ok or economics.epic != ticket.epic or economics.size != ticket.size
+            )
+        ):
             self.confirmation_cancelled.emit(ticket.ticket_id)
             return
         text = self._text
@@ -167,7 +172,7 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
         for field, amount in (
             ("at_stop", ticket.estimated_loss_at_stop),
             ("after_fees", ticket.estimated_net_target_gain),
-            ("loss", ticket.estimated_loss),
+            ("loss", None if economics else ticket.estimated_loss),
             ("gain", ticket.estimated_target_gain if not fx or not fx.fee_rate else None),
             ("budget", ticket.budget),
         ):
@@ -176,11 +181,23 @@ class ManualDemoConfirmationPanel(QtWidgets.QWidget):
                 lines.append(text(f"manual_demo.confirm.{field}").format(
                     value=value, currency=currency,
                 ))
+        if economics:
+            ratio = f"{economics.ratio:.6f}".replace(".", decimal_point)
+            fees = format_money(economics.cost, decimal_point=decimal_point)
+            lines.append(
+                f"Gain / risque net {ratio} · Frais à la cible {fees} {currency}"
+                if self._language.locale.startswith("fr")
+                else f"Net reward / risk {ratio} · Target costs {fees} {currency}"
+            )
         if ticket.action in {"open", "pending_create", "pending_edit"}:
             lines.append(text("manual_demo.confirm.slippage"))
         if ticket.action in {"pending_create", "pending_edit"}:
             lines.append(text("manual_demo.pending.native"))
         self.present_confirmation(ticket.ticket_id, "\n".join(lines))
+        if economics and self._confirmation is not None:
+            from trading_ig_assistant.ui.pages.session_v2 import ticket_text
+
+            self._confirmation.setDetailedText(ticket_text(economics, ticket.direction))
 
     def present_confirmation(self, ticket_id: str, summary: str) -> None:
         if not self._can_mutate() or not self.isVisible() or self._confirmation is not None:

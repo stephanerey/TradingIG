@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from PyQt5 import QtCore
@@ -42,6 +43,9 @@ from trading_ig_assistant.services.manual_demo_execution import (
     is_pilot_working_order,
     matches_cfd_position,
 )
+
+if TYPE_CHECKING:
+    from trading_ig_assistant.v2.risk import Ticket
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,7 @@ class ManualDemoConfirmation:
     fx_rate: CfdFxRate | None = None
     estimated_loss_at_stop: Decimal | None = None
     estimated_net_target_gain: Decimal | None = None
+    economics: Ticket | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +163,7 @@ class _Outcome:
     history: ManualDemoHistorySnapshot | None = None
     working_orders: tuple[DemoWorkingOrder, ...] | None = None
     working_orders_unavailable: bool = False
+    economics: Ticket | None = None
 
 
 _ERROR_CODES = frozenset({
@@ -554,6 +560,9 @@ class ManualDemoController(QtCore.QObject):
         openings_blocked = self._are_openings_blocked()
 
         def submit(execution: ManualDemoExecution) -> tuple[DemoPosition, ...]:
+            guard = getattr(self, "v2_guard", None)
+            if guard and pending.environment is IGEnvironment.DEMO:
+                return guard.submit(execution, pending, openings_blocked=openings_blocked)
             return execution.submit(pending, openings_blocked=openings_blocked)
 
         action = "submit_pending" if pending.action.startswith("pending_") else "submit"
@@ -712,6 +721,15 @@ class ManualDemoController(QtCore.QObject):
                         if expected is not None and execution.verified_contract != expected:
                             raise ManualDemoError("dealing_rules_changed")
                     result = operation(execution)
+                    preview = None
+                    guard = getattr(self, "v2_guard", None)
+                    if (guard and isinstance(result, ManualDemoTicket)
+                            and result.environment is IGEnvironment.DEMO
+                            and result.action in (DemoAction.OPEN, DemoAction.PENDING_CREATE,
+                                                  DemoAction.PENDING_EDIT)):
+                        preview = guard.preview(result)
+                        if not preview.ok:
+                            raise ManualDemoNotSentError("blocked")
                 except ManualDemoError as exc:
                     code = exc.code if exc.code in _ERROR_CODES else "unavailable"
                     required = (
@@ -741,7 +759,9 @@ class ManualDemoController(QtCore.QObject):
                 if action == "prepare":
                     if not isinstance(result, ManualDemoTicket):
                         return _Outcome("manual_demo.error.unavailable")
-                    return _Outcome("manual_demo.prepared", required, ticket=result)
+                    return _Outcome(
+                        "manual_demo.prepared", required, ticket=result, economics=preview,
+                    )
                 if not isinstance(result, tuple):
                     return _Outcome("manual_demo.error.unavailable")
                 if action == "working_orders":
@@ -855,7 +875,7 @@ class ManualDemoController(QtCore.QObject):
         self.busy_changed.emit(False)
         if outcome.ticket is not None and not outcome.reconciliation_required:
             self._pending = outcome.ticket
-            self.confirmation_ready.emit(_confirmation(outcome.ticket, scope))
+            self.confirmation_ready.emit(_confirmation(outcome.ticket, scope, outcome.economics))
 
     def _set_status(self, key: str) -> None:
         self._status_key = key
@@ -1021,7 +1041,11 @@ def _stop_editable(position: DemoPosition) -> bool:
     )
 
 
-def _confirmation(ticket: ManualDemoTicket, scope: _Scope) -> ManualDemoConfirmation:
+def _confirmation(
+    ticket: ManualDemoTicket, scope: _Scope, economics: Ticket | None = None,
+) -> ManualDemoConfirmation:
+    # Keep the original broker ticket for revalidation. Only project the accepted
+    # economics of the independent check into the user's confirmation.
     return ManualDemoConfirmation(
         ticket_id=ticket.ticket_id,
         action=ticket.action,
@@ -1033,10 +1057,10 @@ def _confirmation(ticket: ManualDemoTicket, scope: _Scope) -> ManualDemoConfirma
         stop_distance=ticket.stop_distance,
         previous_stop_level=ticket.position.stop_level if ticket.position is not None else None,
         stop_level=ticket.stop_level,
-        estimated_loss=ticket.estimated_loss,
-        budget=ticket.budget,
+        estimated_loss=economics.risk if economics else ticket.estimated_loss,
+        budget=economics.budget if economics else ticket.budget,
         limit_distance=ticket.limit_distance,
-        estimated_target_gain=ticket.estimated_target_gain,
+        estimated_target_gain=economics.gross if economics else ticket.estimated_target_gain,
         order_type=ticket.order_type,
         entry_level=ticket.entry_level,
         good_till_date_utc=ticket.good_till_date_utc,
@@ -1046,8 +1070,9 @@ def _confirmation(ticket: ManualDemoTicket, scope: _Scope) -> ManualDemoConfirma
         environment=scope.connection.environment,
         currency=ticket.cfd_contract.currency if ticket.cfd_contract else PILOT_CURRENCY,
         contract=ticket.cfd_contract, fx_rate=ticket.fx_rate,
-        estimated_loss_at_stop=ticket.estimated_loss_at_stop,
-        estimated_net_target_gain=ticket.estimated_net_target_gain,
+        estimated_loss_at_stop=economics.risk if economics else ticket.estimated_loss_at_stop,
+        estimated_net_target_gain=economics.net if economics else ticket.estimated_net_target_gain,
+        economics=economics,
         account_label=(
             f"…{scope.account_id[-2:]}"
             if scope.connection.environment is IGEnvironment.LIVE and len(scope.account_id) >= 4

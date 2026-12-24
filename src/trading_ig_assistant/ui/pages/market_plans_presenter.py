@@ -542,6 +542,7 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
     english = panel.english
     now = controller._now()
     if panel.integrated:
+        panel.session_feed = getattr(controller, "seance", None)
         active_scope = tuple(
             plan for group in (controller.assisted, controller.plans)
             for market, plans in group.items()
@@ -947,7 +948,10 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
         if controller.enabled:
             coverage = len(markets.keys() & {row.market for row in rows})
             scope = f"{coverage}/{len(rows)}" if analysis else "—"
-            scope = ("AI coverage " if english else "Portée IA ") + scope
+            if getattr(getattr(controller, "seance", None), "v2_monitoring", False):
+                scope = ("Last report " if english else "Dernier bilan ") + scope
+            else:
+                scope = ("AI coverage " if english else "Portée IA ") + scope
             last = (("Last result " if english else "Dernier résultat ")
                     + local_stamp(controller.last_success)) if controller.last_success else ""
             favorites = len(getattr(controller, "followed", ()))
@@ -960,6 +964,21 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
                 "API fees possible" if english else "Frais API possibles",
             )))
             status = " · ".join(filter(None, (_status_text(status, english), scope, last)))
+    feed = getattr(panel, "session_feed", None)
+    if feed and (feed.views or feed.issues):
+        from trading_ig_assistant.ui.pages.session_detail import at
+        from trading_ig_assistant.ui.pages.session_detail import priority as session_priority
+
+        priority = session_priority(feed.views)
+        units = "—" if feed.last_units is None else str(feed.last_units)
+        due = controller.next_automatic
+        cycle = f"Dernier cycle {units} requête(s) · coût en € non fourni"
+        if due:
+            cycle += f" · prochain contrôle {at(due)} Paris"
+        quota = next((p for p in controller.analysis_status.split(" · ")
+                      if p.startswith("Quota auto restant")), "")
+        compact = " · ".join(filter(None, (quota, cycle, feed.wait_reason, controller.status)))
+        status = cycle + " · " + status + " · Limites fournisseur selon la réponse API"
     panel.set_view(
         tuple(rows), priority=priority, status=status, can_analyze=controller.can_analyze,
         compact=compact, retry="Relance disponible" in controller.status,

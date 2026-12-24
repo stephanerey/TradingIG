@@ -38,6 +38,17 @@ class NavSidebar(QtWidgets.QWidget):
             self._group.addButton(button)
             self._buttons[key] = button
             layout.addWidget(button)
+        positions = self._buttons["positions"]
+        self.positions_badge = QtWidgets.QLabel(positions)
+        self.positions_badge.setObjectName("openPositionsBadge")
+        self.positions_badge.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.positions_badge.setAlignment(QtCore.Qt.AlignCenter)
+        self.positions_badge.setFixedHeight(18)
+        self.positions_badge.hide()
+        badge_layout = QtWidgets.QHBoxLayout(positions)
+        badge_layout.setContentsMargins(0, 0, 6, 0)
+        badge_layout.addStretch()
+        badge_layout.addWidget(self.positions_badge)
         if not compact:
             layout.addStretch(1)
         self.collapse_button = QtWidgets.QPushButton()
@@ -64,6 +75,26 @@ class NavSidebar(QtWidgets.QWidget):
         if emit:
             self.collapsed_changed.emit(self._collapsed)
 
+    def set_open_positions_count(self, count: int) -> None:
+        text = str(count) if count > 0 else ""
+        if self.positions_badge.text() == text:
+            return
+        self.positions_badge.setText(text)
+        self.positions_badge.setVisible(bool(text))
+        self._describe_positions()
+
+    def _describe_positions(self) -> None:
+        button = self._buttons["positions"]
+        count = self.positions_badge.text()
+        description = (
+            f"{self._language.text('tab.open_positions')} · {count}" if count
+            else self._language.text(self._titles["positions"])
+        )
+        button.setAccessibleName(description)
+        button.setToolTip(description)
+        if self._collapsed:
+            self.setFixedWidth(max(64, self.positions_badge.sizeHint().width() + 42))
+
     def retranslate_ui(self) -> None:
         collapse_key = "nav.expand" if self._collapsed else "nav.collapse"
         collapse_label = self._language.text(collapse_key)
@@ -77,6 +108,6 @@ class NavSidebar(QtWidgets.QWidget):
             button.setAccessibleName(label)
             button.setToolTip(label)
             width = max(width, button.fontMetrics().horizontalAdvance(label))
-        self.setFixedWidth(
-            64 if self._collapsed else max(152, width + 44) if self._compact else 216
-        )
+        if not self._collapsed:
+            self.setFixedWidth(max(152, width + 44) if self._compact else 216)
+        self._describe_positions()

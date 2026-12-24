@@ -191,6 +191,12 @@ def _demo_unit_profile(
     if environment is not IGEnvironment.DEMO:
         return None
     profile = _DEMO_UNIT_PROFILES.get(terms.epic)
+    # The same EPIC was reassigned. The 21/22 Dec DEMO v2 and v3 snapshots
+    # attest the same unit on APR-27 only. This never certifies tradability.
+    if terms.epic == "EN.D.CL.FWE3.IP" and terms.expiry == "APR-27":
+        profile = _DemoUnitProfile(
+            "COMMODITIES", "APR-27", "EUR", Decimal(1), 1, "1 cent per barrel", "oil_future",
+        )
     if (
         profile is None or terms.instrument_type != profile.instrument_type
         or terms.expiry != profile.expiry or terms.decimal_places != profile.decimal_places
@@ -575,6 +581,7 @@ class IGManualDemoAdapter:
 
     def closed_trades(
         self, *, starts_at_utc: datetime, ends_at_utc: datetime, currency: str | None = None,
+        position_fills: bool = False,
     ) -> IGClosedTrades:
         """Read one bounded, currency-qualified page of realized broker records."""
         _require_utc_range(starts_at_utc, ends_at_utc, maximum=timedelta(days=30))
@@ -621,9 +628,12 @@ class IGManualDemoAdapter:
                 raise DemoProtocolError("The account currency cannot consolidate this transaction.")
             closed = _utc_datetime(row.get("dateUtc"))
             reference = _identifier(row.get("reference"), _IDENTIFIER)
-            if reference in seen or not starts_at_utc <= closed <= ends_at_utc:
+            # An individual position may be reduced at distinct timestamps. A repeated
+            # timestamp remains ambiguous. V1 keeps its unique-reference contract.
+            identity = f"{reference}|{closed.isoformat()}" if position_fills else reference
+            if identity in seen or not starts_at_utc <= closed <= ends_at_utc:
                 raise DemoProtocolError("IG returned duplicate or out-of-period trade references.")
-            seen.add(reference)
+            seen.add(identity)
             opened_at = row.get("openDateUtc")
             opened = _utc_datetime(opened_at) if opened_at is not None else None
             if opened is not None and opened > closed:
@@ -648,6 +658,7 @@ class IGManualDemoAdapter:
         deal_reference: str,
         limit_distance: Decimal | None = None,
         before_send: Callable[[], None] | None = None,
+        fixed_levels: tuple[Decimal, Decimal] | None = None,
     ) -> str:
         if not isinstance(direction, OrderDirection):
             raise DemoScopeError("Manual IG requires a recognized order direction.")
@@ -684,6 +695,22 @@ class IGManualDemoAdapter:
         }
         if limit_distance is not None:
             body["limitDistance"] = _outbound_decimal(limit_distance)
+        if fixed_levels is not None:
+            if (
+                self.environment is not IGEnvironment.DEMO or contract is None
+                or not self._manual_cfd or before_send is None or limit_distance is None
+            ):
+                raise DemoScopeError("Fixed levels require a scoped DEMO contract and guard.")
+            stop, target = fixed_levels
+            sign = 1 if direction is OrderDirection.BUY else -1
+            if (
+                stop_distance <= 0 or limit_distance <= 0
+                or (target - stop) * sign != stop_distance + limit_distance
+            ):
+                raise DemoScopeError("Inconsistent absolute protection levels.")
+            del body["stopDistance"], body["limitDistance"]
+            body["stopLevel"] = _outbound_decimal(stop)
+            body["limitLevel"] = _outbound_decimal(target)
         ack = self._mutation(
             "POST", "/positions/otc", version="2", body=body, before_send=before_send
         )

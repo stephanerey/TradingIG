@@ -59,6 +59,9 @@ class DiagnosticsPage(QtWidgets.QWidget):
         font.setBold(True)
         self.title.setFont(font)
         layout.addWidget(self.title)
+        from trading_ig_assistant import __version__
+
+        layout.addWidget(QtWidgets.QLabel(f"TradingIG v{__version__}"))
         self.tabs = QtWidgets.QTabWidget()
         health_panel = QtWidgets.QWidget()
         health_layout = QtWidgets.QVBoxLayout(health_panel)

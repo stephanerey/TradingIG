@@ -73,6 +73,16 @@ class TimeAxisMode(StrEnum):
     REAL = "real"
 
 
+@dataclass(frozen=True)
+class ChartViewport:
+    """Time anchor for a manually panned or zoomed workspace chart."""
+
+    mode: TimeAxisMode
+    timestamp: int
+    center_offset: float
+    span: float
+
+
 class ChartDataModel:
     def __init__(
         self,
@@ -142,7 +152,7 @@ class ChartAxisItem(pg.AxisItem):
             if timestamp_ms is None:
                 labels.append("")
                 continue
-            timestamp = datetime.fromtimestamp(timestamp_ms / 1000.0).astimezone()
+            timestamp = datetime.fromtimestamp(timestamp_ms / 1000.0, UTC).astimezone()
             label = _format_axis_timestamp(timestamp, interval_seconds)
             labels.append("" if label == previous_label else label)
             previous_label = label
@@ -256,6 +266,23 @@ class ChartPlotWidget(pg.PlotWidget):
         super().mouseReleaseEvent(event)
 
 
+class ChartCombo(QtWidgets.QComboBox):
+    """Keep the arrow visible on Windows when dark QSS replaces the native button."""
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if self.property("chartMenu") and self.testAttribute(QtCore.Qt.WA_StyleSheet):
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setPen(QtGui.QPen(self.palette().color(QtGui.QPalette.Text), 1.6))
+            x, y = self.width() - 12, self.height() // 2
+            painter.drawPolyline(QtGui.QPolygon([
+                QtCore.QPoint(x - 4, y - 2), QtCore.QPoint(x, y + 2),
+                QtCore.QPoint(x + 4, y - 2),
+            ]))
+            painter.end()
+
+
 class ChartView(QtWidgets.QWidget):
     resolution_changed = QtCore.pyqtSignal(int)
     history_range_changed = QtCore.pyqtSignal(str)
@@ -331,7 +358,7 @@ class ChartView(QtWidgets.QWidget):
         self.change_label = _chip_label("Variation", "-")
         self.percent_change_label = _chip_label("% Variation", "-")
 
-        self.resolution_combo = QtWidgets.QComboBox()
+        self.resolution_combo = ChartCombo()
         for label, interval_seconds in CHART_RESOLUTIONS:
             self.resolution_combo.addItem(label, interval_seconds)
         default_resolution_index = self.resolution_combo.findData(300)
@@ -340,7 +367,7 @@ class ChartView(QtWidgets.QWidget):
         self.resolution_combo.currentIndexChanged.connect(self._on_resolution_changed)
         self.resolution_combo.setMinimumWidth(70)
 
-        self.range_combo = QtWidgets.QComboBox()
+        self.range_combo = ChartCombo()
         for label in HISTORY_RANGE_KEYS:
             self.range_combo.addItem(label, label)
         default_range_index = self.range_combo.findData("1M")
@@ -349,7 +376,7 @@ class ChartView(QtWidgets.QWidget):
         self.range_combo.currentIndexChanged.connect(self._on_range_changed)
         self.range_combo.setMinimumWidth(60)
 
-        self.price_basis_combo = QtWidgets.QComboBox()
+        self.price_basis_combo = ChartCombo()
         self.price_basis_combo.addItem("Bid", ChartPriceBasis.BID)
         self.price_basis_combo.addItem("Mid", ChartPriceBasis.MID)
         self.price_basis_combo.addItem("Ask", ChartPriceBasis.ASK)
@@ -359,7 +386,7 @@ class ChartView(QtWidgets.QWidget):
         self.price_basis_combo.currentIndexChanged.connect(self._on_price_basis_changed)
         self.price_basis_combo.setMinimumWidth(70)
 
-        self.axis_mode_combo = QtWidgets.QComboBox()
+        self.axis_mode_combo = ChartCombo()
         self.axis_mode_combo.addItem("Compressed", TimeAxisMode.COMPRESSED)
         self.axis_mode_combo.addItem("Real", TimeAxisMode.REAL)
         self.axis_mode_combo.currentIndexChanged.connect(self._on_axis_mode_changed)
@@ -418,35 +445,54 @@ class ChartView(QtWidgets.QWidget):
         self._plot.pan_requested.connect(self._on_pan_requested)
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
 
+        self._indicator_panels: tuple[ChartIndicatorPanel, ...] = ()
+        self._rendered_panels: tuple | None = None
+        self._indicator_plot, self._indicator_legend = self._new_indicator_plot()
+        self._indicator_widgets = [(self._indicator_plot, self._indicator_legend)]
+        self._plots = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self._plots.setObjectName("chartSplitter")
+        self._plots.setHandleWidth(5)
+        self._plots.addWidget(self._plot)
+        self._plots.setCollapsible(0, False)
+        self._plots.setStretchFactor(0, 1)
+        self._plots.addWidget(self._indicator_plot)
+        layout.addLayout(header)
+        layout.addWidget(self._plots, stretch=1)
+        self._refresh_data_context_label()
+
+    def _new_indicator_plot(self):
         indicator_axis = ChartAxisItem(
             timestamp_lookup=self._timestamp_ms_for_x,
             mode_getter=self.current_time_axis_mode,
             interval_getter=self.current_interval_seconds,
         )
-        self._indicator_plot = pg.PlotWidget(axisItems={"bottom": indicator_axis})
-        self._indicator_plot.setBackground("#0C1627")
-        self._indicator_plot.showGrid(x=True, y=True, alpha=0.2)
-        self._indicator_plot.setLabel("bottom", "Time")
-        self._indicator_plot.setMinimumHeight(120)
-        self._indicator_plot.setMaximumHeight(180)
-        self._indicator_plot.setMouseEnabled(x=False, y=False)
-        self._indicator_plot.hideButtons()
-        self._indicator_plot.setMenuEnabled(False)
-        self._indicator_plot.getAxis("left").setWidth(112)
-        self._indicator_legend = self._indicator_plot.addLegend(offset=(10, 10))
-        self._indicator_legend.setBrush(pg.mkBrush("#101E33E6"))
-        self._indicator_legend.setPen(pg.mkPen("#526784"))
-        self._indicator_legend.hide()
+        plot = pg.PlotWidget(axisItems={"bottom": indicator_axis})
+        plot.setBackground("#0C1627")
+        plot.showGrid(x=True, y=True, alpha=0.2)
+        plot.setLabel("bottom", "Time")
+        plot.setMinimumHeight(120)
+        plot.setMaximumHeight(180)
+        plot.setMouseEnabled(x=False, y=False)
+        plot.hideButtons()
+        plot.setMenuEnabled(False)
+        plot.getAxis("left").setWidth(112)
+        legend = plot.addLegend(offset=(10, 10))
+        legend.setBrush(pg.mkBrush("#101E33E6"))
+        legend.setPen(pg.mkPen("#526784"))
+        legend.hide()
         for axis_name in ("left", "bottom"):
-            axis = self._indicator_plot.getAxis(axis_name)
+            axis = plot.getAxis(axis_name)
             axis.setPen(pg.mkPen("#526784"))
             axis.setTextPen(pg.mkPen("#D7E5F8"))
-        self._indicator_plot.hide()
+        plot.hide()
 
-        layout.addLayout(header)
-        layout.addWidget(self._plot, stretch=1)
-        layout.addWidget(self._indicator_plot)
-        self._refresh_data_context_label()
+        return plot, legend
+
+    def _compact_indicator_plot(self, plot):
+        plot.setMinimumHeight(61)
+        plot.setMaximumHeight(16777215)
+        plot.hideAxis("bottom")
+        plot.getAxis("left").setWidth(85)
 
     def current_interval_seconds(self) -> int:
         return self._current_interval_seconds
@@ -462,6 +508,42 @@ class ChartView(QtWidgets.QWidget):
 
     def display_bar_count(self) -> int:
         return len(self._display_bars)
+
+    def viewport_anchor(self) -> ChartViewport | None:
+        if not self._manual_zoom or self._view_span_x is None or self._view_center_x is None:
+            return None
+        stamp = self._timestamp_ms_for_x(self._view_center_x)
+        if stamp is None:
+            return None
+        x = (
+            self._compressed_index_by_timestamp[stamp]
+            if self._time_axis_mode == TimeAxisMode.COMPRESSED
+            else stamp / 1000
+        )
+        return ChartViewport(
+            self._time_axis_mode, stamp, self._view_center_x - x, self._view_span_x
+        )
+
+    def restore_viewport(self, viewport: ChartViewport | None) -> None:
+        if viewport is None or viewport.mode != self._time_axis_mode or not self._display_bars:
+            return
+        x = (
+            self._compressed_index_by_timestamp.get(viewport.timestamp)
+            if viewport.mode == TimeAxisMode.COMPRESSED
+            else viewport.timestamp / 1000
+        )
+        if x is None:
+            return
+        if (
+            self._manual_zoom
+            and self._view_center_x == x + viewport.center_offset
+            and self._view_span_x == viewport.span
+        ):
+            return
+        self._view_center_x = x + viewport.center_offset
+        self._view_span_x = viewport.span
+        self._manual_zoom = True
+        self._apply_view_range()
 
     def set_bars(self, bars: list[OhlcBar]) -> None:
         self._source_model.set_bars(bars, placeholder=False)
@@ -496,17 +578,23 @@ class ChartView(QtWidgets.QWidget):
                 )
             bar = _bar_from_chart_update(
                 update,
-                interval_seconds=self._current_interval_seconds,
+                interval_seconds=1,
                 price_basis=self._current_price_basis,
             )
             if bar is not None:
                 bars_by_timestamp[bar.timestamp_ms] = bar
-        bars = [bars_by_timestamp[key] for key in sorted(bars_by_timestamp)]
+        # Merge all constituent minutes instead of overwriting M5 with the last M1.
+        bars = _resample_bars(
+            [bars_by_timestamp[key] for key in sorted(bars_by_timestamp)],
+            self._current_interval_seconds,
+        )
         if not preserve_view:
             self.set_bars(bars)
         elif bars != self._source_model.bars:
+            anchor = self.viewport_anchor()
             self._source_model.set_bars(bars, placeholder=False)
             self._render_display_bars(bars)
+            self.restore_viewport(anchor)
         self._refresh_data_context_label()
 
     def set_data_context(self, environment: str, source_epic: str) -> None:
@@ -526,7 +614,9 @@ class ChartView(QtWidgets.QWidget):
         """Render only explicitly projected strategy levels, never synthetic defaults."""
 
         self.set_analysis_overlays(
-            levels, self._analysis_series, self._indicator_panel, source_label=source_label
+            levels, self._analysis_series, self._indicator_panel,
+            extra_panels=self._indicator_panels[1:],
+            source_label=source_label,
         )
 
     def set_analysis_series(
@@ -541,6 +631,7 @@ class ChartView(QtWidgets.QWidget):
             self._analysis_levels,
             series,
             self._indicator_panel,
+            extra_panels=self._indicator_panels[1:],
             source_label=source_label.strip() or self._analysis_source_label,
         )
 
@@ -560,20 +651,23 @@ class ChartView(QtWidgets.QWidget):
         series: tuple[ChartOverlaySeries, ...],
         panel: ChartIndicatorPanel | None,
         *,
+        extra_panels: tuple[ChartIndicatorPanel, ...] = (),
         source_label: str = "",
     ) -> None:
         """Apply one analysis snapshot in a single render when its geometry changes."""
 
         source_label = source_label.strip()
+        panels = (panel, *extra_panels) if panel is not None else ()
         geometry_changed = (
             levels != self._analysis_levels
             or series != self._analysis_series
-            or panel != self._indicator_panel
+            or panels != self._indicator_panels
         )
         if geometry_changed:
             self._analysis_levels = levels
             self._analysis_series = series
             self._indicator_panel = panel
+            self._indicator_panels = panels
             bars = self._source_model.bars
             if bars:
                 self._render_display_bars(bars)
@@ -595,12 +689,18 @@ class ChartView(QtWidgets.QWidget):
             header.addLayout(prices, 3, 0, 1, 5)
             header.setHorizontalSpacing(4)
             self.axis_mode_combo.setMinimumWidth(94)
+            self._plot.getAxis("left").setWidth(85)
+            self._compact_indicator_plot(self._indicator_plot)
+            for box in (self.axis_mode_combo, self.price_basis_combo,
+                        self.resolution_combo, self.range_combo):
+                box.setProperty("chartMenu", True)
         self._workspace_locale = locale
         self.set_stream_status(self._stream_status)
         fr = locale == "fr_FR"
         self._plot.setLabel("left", "Cours" if fr else "Price")
         self._plot.setLabel("bottom", "Heure" if fr else "Time")
-        self._indicator_plot.setLabel("bottom", "Heure" if fr else "Time")
+        # All lower plots use the horizontal scale shown once under the price.
+        self._indicator_plot.hideAxis("bottom")
         self.axis_mode_combo.setItemText(0, "Compact" if fr else "Compressed")
         self.axis_mode_combo.setItemText(1, "Réel" if fr else "Real")
         self._refresh_data_context_label()
@@ -624,7 +724,8 @@ class ChartView(QtWidgets.QWidget):
         direction = getattr(getattr(product, "direction", None), "value", "")
         label_parts = [name]
         if epic:
-            label_parts.append(f"({epic})")
+            if epic != name:
+                label_parts.append(f"({epic})")
             if not self._data_source_epic:
                 self._data_source_epic = str(epic)
         if (product_type or direction) and not self._workspace_locale:
@@ -644,6 +745,7 @@ class ChartView(QtWidgets.QWidget):
 
     def clear_selected_product(self, label: str = "No product selected") -> None:
         self._option_change_unverified = False
+        self._hide_hover_state()
         self._selected_anchor_price = None
         self._data_source_epic = ""
         self._last_data_timestamp_ms = None
@@ -687,6 +789,8 @@ class ChartView(QtWidgets.QWidget):
             fr = self._workspace_locale == "fr_FR"
             def local(value):
                 text = str(value) if value is not None else "—"
+                if isinstance(value, (int, float)) and round(value, 2) == value:
+                    text = f"{value:.2f}"
                 return text.replace(".", ",") if fr else text
 
             self.bid_label.setText(("Vente" if fr else "Sell") + " · " + local(quote.bid))
@@ -829,7 +933,12 @@ class ChartView(QtWidgets.QWidget):
         )
 
     def _on_axis_mode_changed(self, _index: int) -> None:
-        self._time_axis_mode = self.axis_mode_combo.currentData() or TimeAxisMode.COMPRESSED
+        mode = self.axis_mode_combo.currentData() or TimeAxisMode.COMPRESSED
+        # A compact candle index and an epoch timestamp are different x coordinates.
+        if mode != self._time_axis_mode:
+            self._manual_zoom = False
+            self._hide_hover_state()
+        self._time_axis_mode = mode
         self._render_display_bars(self._source_model.bars)
 
     def _apply_resolution(self) -> None:
@@ -983,15 +1092,34 @@ class ChartView(QtWidgets.QWidget):
         self._apply_view_range()
         self._position_live_price_label()
         self._restore_hover_state()
+        if self._workspace_locale and self._last_quote is not None:
+            self.set_live_quote(self._last_quote)
 
     def _render_indicator_panel(self) -> None:
-        self._indicator_plot.clear()
-        self._indicator_legend.hide()
-        self._indicator_curve_items = ()
-        panel = self._indicator_panel
-        if panel is None or not self._display_bars:
-            self._indicator_plot.hide()
+        # A tick in the open candle does not change oscillators or their time map.
+        signature = (
+            self._indicator_panels, self._time_axis_mode, self._current_interval_seconds,
+            self._compressed_timestamps,
+        )
+        if signature == self._rendered_panels:
             return
+        self._rendered_panels = signature
+        while len(self._indicator_widgets) < len(self._indicator_panels):
+            plot, legend = self._new_indicator_plot()
+            self._compact_indicator_plot(plot)
+            self._indicator_widgets.append((plot, legend))
+            self._plots.addWidget(plot)
+        curve_items = []
+        for i, (plot, legend) in enumerate(self._indicator_widgets):
+            plot.clear()
+            legend.hide()
+            if i >= len(self._indicator_panels) or not self._display_bars:
+                plot.hide()
+                continue
+            curve_items.extend(self._draw_oscillator(plot, legend, self._indicator_panels[i]))
+        self._indicator_curve_items = tuple(curve_items)
+
+    def _draw_oscillator(self, plot, legend, panel: ChartIndicatorPanel):
         curve_items: list[pg.PlotDataItem] = []
         for series in panel.series:
             mapped_points = _map_overlay_series_points(
@@ -1008,27 +1136,28 @@ class ChartView(QtWidgets.QWidget):
                 connect="finite",
                 name=series.label,
             )
-            self._indicator_plot.addItem(item)
+            plot.addItem(item)
             curve_items.append(item)
         if not curve_items:
-            self._indicator_plot.hide()
-            return
+            plot.hide()
+            return ()
         for value, label, color in panel.reference_levels:
-            self._indicator_plot.addItem(
+            plot.addItem(
                 pg.InfiniteLine(
                     pos=value,
                     angle=0,
                     pen=pg.mkPen(color, width=1, style=QtCore.Qt.DashLine),
-                    label=label,
+                    label=None if self._workspace_locale else label,
                     labelOpts={"position": 0.96, "color": color},
                 )
             )
-        self._indicator_curve_items = tuple(curve_items)
-        if len(curve_items) > 1:
-            self._indicator_legend.show()
-        self._indicator_plot.setLabel("left", panel.label)
-        self._indicator_plot.setYRange(panel.minimum, panel.maximum, padding=0)
-        self._indicator_plot.show()
+        if len(curve_items) > 1 and not self._workspace_locale:
+            legend.show()
+        plot.setToolTip(panel.label + " · " + " / ".join(s.label for s in panel.series))
+        plot.setLabel("left", panel.label.split()[0] if self._workspace_locale else panel.label)
+        plot.setYRange(panel.minimum, panel.maximum, padding=0)
+        plot.show()
+        return tuple(curve_items)
 
     def _apply_view_range(self) -> None:
         if not self._display_bars:
@@ -1047,11 +1176,9 @@ class ChartView(QtWidgets.QWidget):
             self._view_center_x - half_span - left_padding,
             self._view_center_x + half_span + right_padding,
         )
-        if self._indicator_panel is not None and self._indicator_plot.isVisible():
-            self._indicator_plot.setXRange(
-                self._view_center_x - half_span - left_padding,
-                self._view_center_x + half_span + right_padding,
-            )
+        for plot, _legend in self._indicator_widgets:
+            if not plot.isHidden():
+                plot.setXRange(*self._plot.viewRange()[0], padding=0)
         lows = [bar.low for bar in self._display_bars]
         highs = [bar.high for bar in self._display_bars]
         lows.extend(level.value for level in self._analysis_levels)
@@ -1378,7 +1505,7 @@ def _build_hover_label() -> pg.TextItem:
 
 
 def _hover_label_html(bar: OhlcBar) -> str:
-    timestamp = datetime.fromtimestamp(bar.timestamp_ms / 1000.0).astimezone()
+    timestamp = datetime.fromtimestamp(bar.timestamp_ms / 1000.0, UTC).astimezone()
     gap_html = ""
     if bar.previous_close is not None and not isclose(
         bar.previous_close,

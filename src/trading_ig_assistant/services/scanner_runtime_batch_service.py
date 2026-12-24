@@ -11,11 +11,13 @@ from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.ai_context import MarketContextSnapshot
 from trading_ig_assistant.domain.analysis import ScoreComponentName
 from trading_ig_assistant.domain.macro_context import MacroRibbonState
-from trading_ig_assistant.domain.market_data import ChartPriceBasis
+from trading_ig_assistant.domain.market_data import ChartPriceBasis, opaque_ig_account_ref
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
 from trading_ig_assistant.domain.products import AssetClass, ProductType, TradableProduct
 from trading_ig_assistant.domain.scanner_profiles import ScannerProfileCatalog
 from trading_ig_assistant.services.cfd_fx import CfdFxRate
+from trading_ig_assistant.services.demo_decision import Frame
+from trading_ig_assistant.services.demo_technical import build_frame
 from trading_ig_assistant.services.macro_context_service import MacroContextService
 from trading_ig_assistant.services.market_navigation_catalog_service import (
     IGProductMarketBindingRegistry,
@@ -89,6 +91,8 @@ class ScannerRuntimeBatchResult:
     contexts: tuple[tuple[str, ProductContextProjection], ...]
     configured_product_epics: tuple[str, ...]
     input_audit: tuple[tuple[str, ScannerInputAudit], ...] = ()
+
+    demo_frames: tuple[Frame, ...] = ()
 
     def context_for(
         self, product_epic: str, signal_id: str | None = None,
@@ -252,6 +256,15 @@ class ScannerRuntimeBatchService:
                 ranked_results=batch.ranked_results,
                 failures=combined_failures,
                 evaluated_at_utc=batch.evaluated_at_utc,
+            ),
+            demo_frames=tuple(
+                replace(frame, account_ref=opaque_ig_account_ref(account_id))
+                for item in inputs if environment is IGEnvironment.DEMO and account_id
+                and item.product.product_type is ProductType.CASH_OR_DFB
+                and (frame := build_frame(
+                    item.candle_series, tuple(p.profile for p in item.resolved_strategy_profiles),
+                    evaluated_at_utc,
+                )) is not None
             ),
             contexts=tuple(sorted(contexts, key=lambda item: item[0])),
             configured_product_epics=tuple(binding.product_epic for binding in bindings),

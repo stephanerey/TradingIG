@@ -28,6 +28,7 @@ from trading_ig_assistant.app.projections.scanner_context import scanner_watch_e
 from trading_ig_assistant.app.projections.scanner_exact_cfd import exact_cfd_context
 from trading_ig_assistant.app.qt_market_watch_controller import AutomaticMarketNewsResult
 from trading_ig_assistant.app.qt_scan_queue import ScanQueue
+from trading_ig_assistant.app.qt_scanner_history import ScannerHistoryQueue
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
 from trading_ig_assistant.domain.analysis import ScoreComponentName
@@ -118,7 +119,7 @@ class _ChartBatch:
 
 
 class ScannerSessionController(QtCore.QObject):
-    """Ingest chart ticks only; never loads history and never creates an order."""
+    """Publish scanner progress on Qt without waiting for the desktop M1 archive."""
 
     error = QtCore.pyqtSignal(str)
     _chart_batch_ready = QtCore.pyqtSignal(object)
@@ -151,9 +152,14 @@ class ScannerSessionController(QtCore.QObject):
         self._scan_queue = scan_queue
         self._market_candle_repository = market_candle_repository
         self._market_data_event_repository = market_data_event_repository
+        self.history_queue = (
+            ScannerHistoryQueue(runtime, self._new_candle_history_service, self._on_series)
+            if scan_queue is not None and market_candle_repository is not None else None
+        )
+        self._reference_history = self._new_candle_history_service()
         self._candles = MultiMarketSessionCandleService(
             self._bindings,
-            candle_history_service=self._new_candle_history_service(),
+            candle_history_service=self._reference_history,
             reference_epics=reference_epics,
         )
         self._scanner = ScannerRuntimeBatchService(self._bindings, self._candles)
@@ -184,9 +190,12 @@ class ScannerSessionController(QtCore.QObject):
         self._pending_chart = None
         if self._scan_queue is not None:
             self._scan_queue.reset()
+        if self.history_queue is not None:
+            self.history_queue.reset()
+        self._reference_history = self._new_candle_history_service()
         self._candles = MultiMarketSessionCandleService(
             self._bindings,
-            candle_history_service=self._new_candle_history_service(),
+            candle_history_service=self._reference_history,
             reference_epics=tuple(self._reference_epics),
         )
         self._scanner = ScannerRuntimeBatchService(self._bindings, self._candles)
@@ -222,12 +231,26 @@ class ScannerSessionController(QtCore.QObject):
         if normalized:
             self._unavailable_reference_epics.add(normalized)
 
+    def _on_series(
+        self, update: ChartCandleUpdate, series: ChartCandleSeries, product: bool,
+    ) -> None:
+        if product:
+            self._product_update(update, series)
+        else:
+            self._chart_update(update, series)
+
     @QtCore.pyqtSlot(object)
     def ingest_chart_update(self, value: object) -> None:
+        self._chart_update(value, None)
+
+    def _chart_update(self, value: object, series: ChartCandleSeries | None) -> None:
         if not isinstance(value, ChartCandleUpdate) or value.epic not in self._reference_epics:
             return
         connection = self._runtime.active_ig_connection
         if connection is None:
+            return
+        if series is None and self.history_queue is not None:
+            self.history_queue.submit(value, product=False)
             return
         generation = self._runtime.generation_id
         environment = connection.environment
@@ -242,24 +265,30 @@ class ScannerSessionController(QtCore.QObject):
                 self._flush_chart_batch(pending)
                 if not pending.current(self._runtime):
                     return
-        try:
-            self._candles.ingest_m1_update(
-                environment=environment,
-                account_id=account_id,
-                chart_update=value,
-                resolution_seconds=60,
-                price_basis=ChartPriceBasis.BID,
+        if series is not None:
+            self._reference_history.adopt_scanner_series(
+                series, environment=connection.environment,
+                account_id=connection.current_account_id,
             )
-            series = self._candles.reference_series(
-                environment=environment,
-                account_id=account_id,
-                reference_epic=value.epic,
-                resolution_seconds=60,
-                price_basis=ChartPriceBasis.BID,
-            )
-        except (MarketNavigationCatalogError, ValueError) as exc:
-            self.error.emit(str(exc))
-            return
+        else:
+            try:
+                self._candles.ingest_m1_update(
+                    environment=environment,
+                    account_id=account_id,
+                    chart_update=value,
+                    resolution_seconds=60,
+                    price_basis=ChartPriceBasis.BID,
+                )
+                series = self._candles.reference_series(
+                    environment=environment,
+                    account_id=account_id,
+                    reference_epic=value.epic,
+                    resolution_seconds=60,
+                    price_basis=ChartPriceBasis.BID,
+                )
+            except (MarketNavigationCatalogError, ValueError) as exc:
+                self.error.emit(str(exc))
+                return
         observed = self._changed_closed_candle_count(
             series, value, environment, account_id,
             product_fallback=False,
@@ -323,7 +352,9 @@ class ScannerSessionController(QtCore.QObject):
     @QtCore.pyqtSlot(object)
     def ingest_product_chart_update(self, value: object) -> None:
         """Keep levels on the followed CFD's own series, with a fallback for denied CHARTs."""
+        self._product_update(value, None)
 
+    def _product_update(self, value: object, series: ChartCandleSeries | None) -> None:
         if not isinstance(value, ChartCandleUpdate):
             return
         connection = self._runtime.active_ig_connection
@@ -360,24 +391,33 @@ class ScannerSessionController(QtCore.QObject):
         )
         if not (fallback or exact_variant):
             return
-        try:
-            self._product_fallback_candles.ingest_m1_update(
-                environment=connection.environment,
-                account_id=connection.current_account_id,
-                chart_update=value,
-                resolution_seconds=60,
-                price_basis=ChartPriceBasis.BID,
-            )
-            series = self._product_fallback_candles.reference_series(
-                environment=connection.environment,
-                account_id=connection.current_account_id,
-                reference_epic=value.epic,
-                resolution_seconds=60,
-                price_basis=ChartPriceBasis.BID,
-            )
-        except (MarketNavigationCatalogError, ValueError) as exc:
-            self.error.emit(str(exc))
+        if series is None and self.history_queue is not None:
+            self.history_queue.submit(value, product=True)
             return
+        if series is not None:
+            self._price_history.adopt_scanner_series(
+                series, environment=connection.environment,
+                account_id=connection.current_account_id,
+            )
+        else:
+            try:
+                self._product_fallback_candles.ingest_m1_update(
+                    environment=connection.environment,
+                    account_id=connection.current_account_id,
+                    chart_update=value,
+                    resolution_seconds=60,
+                    price_basis=ChartPriceBasis.BID,
+                )
+                series = self._product_fallback_candles.reference_series(
+                    environment=connection.environment,
+                    account_id=connection.current_account_id,
+                    reference_epic=value.epic,
+                    resolution_seconds=60,
+                    price_basis=ChartPriceBasis.BID,
+                )
+            except (MarketNavigationCatalogError, ValueError) as exc:
+                self.error.emit(str(exc))
+                return
         observed = self._changed_closed_candle_count(
             series, value, connection.environment, connection.current_account_id,
             product_fallback=True,

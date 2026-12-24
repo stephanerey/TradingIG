@@ -2,6 +2,7 @@ import json
 import socket
 import ssl
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 
@@ -94,6 +95,10 @@ def test_dispatch_tracks_both_times_and_only_keeps_sanitized_bodies_in_memory(re
     assert (restored.kind, restored.markets) == ("plans_structured", ("FRANCE_40", "SPOT_GOLD"))
     assert restored.status == "response" and restored.finished_at_utc == last.finished_at_utc
     assert restored.request_text == restored.response_text == ""
+    assert restored.request_bytes == len(body)
+    assert restored.request_sha256 == sha256(body).hexdigest()
+    assert restored.response_bytes == len(result.body)
+    assert restored.response_sha256 == sha256(result.body).hexdigest()
     records = json.dumps([event.payload for event in repository.list_events()])
     assert len(repository.list_events()) == 2
     assert all(value not in records for value in (_FIXTURE_KEY, _FIXTURE_ACCOUNT, "Revoir", "8232"))
@@ -122,6 +127,7 @@ def test_failed_transport_has_safe_status_and_propagates_original_error(reposito
     assert seen[-1].detail == detail and seen[-1].response_text == ""
     (stored,) = activity.recent()
     assert stored.detail == detail and stored.status == "failed"
+    assert stored.response_bytes is None and not stored.response_sha256
     assert "fixture-private" not in repr(stored)
 
 

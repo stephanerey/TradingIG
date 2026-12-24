@@ -820,6 +820,148 @@ def test_managed_scanner_authorization_revoked_during_broker_attestation(
     assert not execution.reconciliation_required()
 
 
+def _decision_execution(
+    state: ExecutionHarness, *, authorize=lambda _ticket: True, fee=Decimal(0),
+) -> ManualDemoExecution:
+    return ManualDemoExecution(
+        cast(IGManualDemoAdapter, state.broker), ACCOUNT, state.journal, state.clock.quote,
+        now=lambda: state.clock.now, sleep=lambda _delay: None,
+        portfolio_preferences=AccountTradingPreferences(mode=TradingMode.MANUAL),
+        scanner_authorized=authorize, opening_authorized=lambda: True, fee_per_side=fee,
+    )
+
+
+def _decision_ticket(
+    execution: ManualDemoExecution, side: str = "BUY", *, minimum=Decimal(1),
+    band=(BID, BID), revision="v2:1",
+) -> ManualDemoTicket:
+    sign = 1 if side == "BUY" else -1
+    return execution.prepare_scanner_open(
+        "TIGD" + "c" * 24, side, signal_id="scanner:trend:1",
+        entry_band=band, stop_level=BID - sign * 5, target_level=BID + sign * 10,
+        demo_revision=revision, minimum_net_ratio=minimum,
+    )
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_decision_demo_bid_zone_and_correct_exit_side(
+    setup_execution: ExecutionHarness, side: str,
+) -> None:
+    state = setup_execution
+    execution = _decision_execution(state)
+    ticket = _decision_ticket(execution, side)
+    assert ticket.entry_band == (BID, BID)
+    assert (ticket.entry_bid, ticket.entry_ask) == (BID, OFFER)
+    assert ticket.quote_price == (OFFER if side == "BUY" else BID)
+    assert ticket.stop_distance == 6 and ticket.limit_distance == 9
+    assert ticket.estimated_loss_at_stop == Decimal("3")
+    assert ticket.estimated_net_target_gain == Decimal("4.5")
+    assert ticket.estimated_net_ratio == Decimal("1.5")
+    assert ticket.estimated_loss == 4  # independent risk reserves, not deducted twice in P&L
+    assert ticket.spread_reserve == ticket.slippage_reserve == Decimal("0.5")
+    (position,) = execution.submit(ticket, openings_blocked=False)
+    assert (position.stop_level, position.limit_level) == (
+        (7995, 8010) if side == "BUY" else (8006, 7991)
+    )
+    assert len(state.broker.writes) == 1
+    started = next(e for e in state.journal.list_events() if e.event_type == "ig_demo_started")
+    assert started.payload["origin"] == "scanner_workspace_demo_v2"
+    assert started.payload["demo_revision"] == "v2:1"
+    assert Decimal(started.payload["net_ratio"]) == Decimal("1.5")
+    assert not state.journal.has_confirmed_demo_scanner_open()
+
+
+@pytest.mark.parametrize(
+    ("minimum", "fee", "reason"),
+    [(Decimal("1.51"), Decimal(0), "net_ratio"),
+     (Decimal(1), Decimal("0.8"), "net_ratio"),
+     (Decimal("0.9"), Decimal(0), "invalid_input")],
+)
+def test_decision_demo_only_net_gain_can_confirm(
+    setup_execution: ExecutionHarness, minimum: Decimal, fee: Decimal, reason: str,
+) -> None:
+    state = setup_execution
+    with pytest.raises(ManualDemoError) as err:
+        _decision_ticket(_decision_execution(state, fee=fee), minimum=minimum)
+    assert err.value.code == reason
+    assert not state.broker.writes and not state.journal.list_events()
+
+
+@pytest.mark.parametrize("stage", ["prepare", "prepared", "attestation"])
+def test_decision_demo_alert_revokes_before_write(
+    setup_execution: ExecutionHarness, stage: str,
+) -> None:
+    state = setup_execution
+    revision = "v2:1"
+
+    def revoke() -> None:
+        nonlocal revision
+        revision = "v2:2"
+
+    execution = _decision_execution(state, authorize=lambda t: t.demo_revision == revision)
+    if stage == "prepare":
+        revoke()
+        with pytest.raises(ManualDemoError) as err:
+            _decision_ticket(execution)
+        assert err.value.code == "proposal_changed"
+        assert not state.journal.list_events() and not state.broker.writes
+        return
+    ticket = _decision_ticket(execution)
+    if stage == "prepared":
+        revoke()
+    else:
+        state.broker.after_session_attestation = revoke
+    with pytest.raises(ManualDemoNotSentError) as err:
+        execution.submit(ticket, openings_blocked=False)
+    assert err.value.code == "proposal_changed"
+    assert [row.event_type for row in state.journal.list_events()] == [
+        "ig_demo_started", "ig_demo_cancelled",
+    ]
+    assert state.journal.list_events()[-1].payload["reason"] == "proposal_changed"
+    assert not execution.reconciliation_required()
+    with pytest.raises(ManualDemoNotSentError):
+        _decision_execution(state).submit(ticket, openings_blocked=False)
+    assert not state.broker.writes
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_decision_demo_last_economic_bound_can_revoke_despite_bid_in_zone(
+    setup_execution: ExecutionHarness, side: str,
+) -> None:
+    state = setup_execution
+    execution = _decision_execution(state)
+    ticket = _decision_ticket(execution, side, band=(BID - 3, BID + 3))
+
+    def move_inside_zone() -> None:
+        delta = 2 if side == "BUY" else -2
+        state.clock.bid += delta
+        state.clock.offer += delta
+
+    state.broker.after_session_attestation = move_inside_zone
+    with pytest.raises(ManualDemoNotSentError) as err:
+        execution.submit(ticket, openings_blocked=False)
+    assert err.value.code == "net_ratio"
+    assert not state.broker.writes and not execution.reconciliation_required()
+
+
+def test_decision_demo_lost_confirmation_recovers_without_resubmitting(
+    setup_execution: ExecutionHarness,
+) -> None:
+    state = setup_execution
+    execution = _decision_execution(state)
+    ticket = _decision_ticket(execution)
+    state.broker.timeout_after_write = True
+    with pytest.raises(ManualDemoError) as err:
+        execution.submit(ticket, openings_blocked=False)
+    assert err.value.code == "uncertain" and len(state.broker.writes) == 1
+    recovered = state.reopen()
+    assert recovered.reconciliation_required()
+    assert recovered.reconcile()
+    assert not recovered.reconciliation_required()
+    assert not state.journal.has_confirmed_demo_scanner_open()
+    assert len(state.broker.writes) == 1
+
+
 def test_managed_scanner_preparation_uses_one_quote_for_entry_and_protections(
     setup_execution: ExecutionHarness, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1344,6 +1344,7 @@ class MainWindow(QtWidgets.QMainWindow):
             window_width=self.width(),
             window_height=self.height(),
             splitter_sizes=tuple(self.body_splitter.sizes()),
+            chart_studies=self._config.workspace.chart_studies,
         )
 
     @staticmethod

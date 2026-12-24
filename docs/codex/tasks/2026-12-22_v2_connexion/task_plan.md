@@ -1,0 +1,3 @@
+# TradingIG · Gel à la connexion IG
+
+SR 4.1, python-diagnose, python-tdd, python-review-diff, codex-tradingig-analysis-scanner, codex-tradingig-storage-audit. Symptôme confirmé dans la surveillance Qt du 22 décembre à 21 h 23. Limiter le patch au démarrage du scanner et aux lectures inutiles. Ne pas modifier le schéma SQLite, les décisions, les seuils, la session active ou les autorisations. Tester le chemin graphique de production avec connexion et transport synthétiques, historique ralenti volontairement, changement de portée, clôture, correction et drainage. Aucune connexion au courtier ou à l’IA.

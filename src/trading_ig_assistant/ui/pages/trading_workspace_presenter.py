@@ -14,7 +14,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import (
     DemoWorkingOrder,
 )
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
-from trading_ig_assistant.app.projections.catalogue import CatalogueVM
+from trading_ig_assistant.app.projections.catalogue import CatalogueVM, ProductRowVM
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
     ScannerReadiness,
@@ -22,6 +22,7 @@ from trading_ig_assistant.app.projections.workspace_scanner_readiness import (
 )
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
+from trading_ig_assistant.domain.products import ProductType
 from trading_ig_assistant.services.manual_demo_execution import (
     CONFIRMATION_LIFETIME,
     PILOT_EUROS_PER_POINT,
@@ -29,6 +30,7 @@ from trading_ig_assistant.services.manual_demo_execution import (
     DemoQuote,
     is_pilot_position,
     is_pilot_working_order,
+    matches_cfd_position,
 )
 from trading_ig_assistant.services.trading_workflow import (
     WorkflowSnapshot,
@@ -36,6 +38,7 @@ from trading_ig_assistant.services.trading_workflow import (
     WorkspaceProposal,
 )
 from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+from trading_ig_assistant.ui.pages.demo_review import Card, levels, ticket_text
 from trading_ig_assistant.ui.pages.trading_workspace import (
     LedgerRow,
     OpportunityRow,
@@ -105,6 +108,7 @@ def render_scanner_readiness(
     sentiments: tuple[MarketSentiment, ...] = (),
     followed_epics: frozenset[str] = frozenset(),
     candidate_threshold: Decimal | None = None,
+    decisions: Mapping[str, Card] | None = None,
 ) -> None:
     rows = project_scanner_readiness(
         scanner, catalogue, header,
@@ -117,7 +121,13 @@ def render_scanner_readiness(
 
     summaries = {}
     blocked = set()
+    decisions = decisions or {}
     for row in rows:
+        if decision := decisions.get(row.reference_epic):
+            summaries[row.reference_epic] = decision.summary
+            if decision.tone == "blocked":
+                blocked.add(row.reference_epic)
+            continue
         if row.side is not None and row.blockers and row.ranking_score is None:
             prefix = "Scanner bloqué" if language.locale == "fr_FR" else "Scanner blocked"
             details = [language.text(f"monitor.scanner.reason.{code}") for code in row.blockers]
@@ -138,7 +148,10 @@ def render_scanner_readiness(
                 )
             summaries[row.reference_epic] = text
     workspace.set_scanner_readiness(
-        tuple(_scanner_status(row, language, candidate_threshold=candidate_threshold)
+        tuple((StatusPart(decisions[row.reference_epic].detail,
+                          decisions[row.reference_epic].tone),)
+              if row.reference_epic in decisions
+              else _scanner_status(row, language, candidate_threshold=candidate_threshold)
               for row in rows),
         references=tuple(row.reference_epic for row in rows), summaries=summaries,
         blocked=frozenset(blocked),
@@ -241,6 +254,8 @@ def render_workflow(
     language: LanguageManager,
     followed_epics: tuple[str, ...] = (),
     quote: DemoQuote | None = None,
+    position_quotes: Mapping[str, DemoQuote] | None = None,
+    position_products: Mapping[str, ProductRowVM] | None = None,
     ai_notes: Mapping[str, str] | None = None,
     can_manage: bool = False,
     environment: str = "DEMO",
@@ -256,7 +271,9 @@ def render_workflow(
     ledger = snapshot.ledger
     attested = {item.reference: item for item in snapshot.history if item.idea.state == "sent"}
     rows = (
-        list(_account_rows(ledger, quote, language, can_manage, at, attested))
+        list(_account_rows(
+            ledger, quote, language, can_manage, at, attested, position_quotes, position_products,
+        ))
         if ledger is not None else []
     )
     rows.extend(_history_row(item, language, environment) for item in snapshot.history)
@@ -275,6 +292,11 @@ def workflow_status(
     """Present workflow and safety reasons as text, independent of order controls."""
     if not code:
         return ""
+    if code in ("Technique seule", "Technique confortée par GPT", "Confirmation GPT"):
+        return code
+    if code == "net_ratio":
+        return ("Gain net / perte estimée insuffisant" if language.locale == "fr_FR"
+                else "Insufficient net reward to risk")
     if code in _WORKFLOW_REASONS:
         return language.text(f"workspace.workflow.{code}")
     if code in _MANUAL_ERRORS:
@@ -314,13 +336,16 @@ def _opportunity(
         ))))
     ai, _, model = ai_notes.get(idea.epic, "").partition(" · ")
     provenance = " · ".join(filter(None, (idea.provenance, model)))
+    stop, limit = levels(ticket) if ticket and ticket.demo_revision else (idea.stop, idea.limit)
     return OpportunityRow(
         proposal.reference, idea.label, idea.side, _state(state, language), reason,
         followed=idea.epic in followed, ready=ready,
-        quantity=ticket.size if ticket else None, stop=idea.stop, limit=idea.limit,
+        quantity=ticket.size if ticket else None, stop=stop, limit=limit,
         risk=ticket.estimated_loss if ticket else None,
         risk_percent=ticket.risk_percent if ticket else None,
-        gain=ticket.estimated_target_gain if ticket else None,
+        gain=(ticket.estimated_net_target_gain if ticket.demo_revision
+              else ticket.estimated_target_gain)
+        if ticket else None,
         currency=(
             ticket.fx_rate.account_currency if ticket.fx_rate else ticket.account_currency
             or (ticket.cfd_contract.currency if ticket.cfd_contract else "EUR")
@@ -332,6 +357,8 @@ def _opportunity(
 
 def _idea_detail(proposal: WorkspaceProposal, language: LanguageManager) -> str:
     idea = proposal.idea
+    if proposal.ticket and proposal.ticket.demo_revision:
+        return ticket_text(proposal.ticket)
     return language.text("workspace.idea_detail").format(
         strategy=idea.strategy.replace("_", " "),
         signal=_time(idea.signalled_at, language),
@@ -356,16 +383,10 @@ def _history_row(
 def _account_rows(
     ledger: WorkspaceLedger, quote: DemoQuote | None, language: LanguageManager,
     can_manage: bool, now: datetime, attested: Mapping[str, WorkspaceProposal],
+    quotes: Mapping[str, DemoQuote] | None, products: Mapping[str, ProductRowVM] | None,
 ) -> tuple[LedgerRow, ...]:
-    positions = tuple(
-        _position(
-            row, quote, language, can_manage, now, attested.get(row.deal_reference),
-            broker_verified=(
-                row.deal_id in ledger.scanner_position_ids
-                or row.deal_id in ledger.manual_position_ids
-            ),
-        )
-        for row in ledger.positions
+    positions = open_position_rows(
+        ledger, quote, language, can_manage, now, attested, quotes, products,
     )
     orders = tuple(_working_order(row, language) for row in ledger.orders)
     links = dict(ledger.proposal_links)
@@ -375,9 +396,18 @@ def _account_rows(
         detail = language.text("workspace.verified_closed").format(
             level=_score(row.exit, language) or "—"
         )
+        if row.opened_at_utc is not None and row.opened_at_utc <= row.closed_at_utc:
+            duration = int((row.closed_at_utc - row.opened_at_utc).total_seconds())
+            hours, seconds = divmod(duration, 3600)
+            minutes, seconds = divmod(seconds, 60)
+            label = "Durée" if language.locale == "fr_FR" else "Duration"
+            opened = row.opened_at_utc.astimezone(_PARIS).strftime("%d/%m/%Y %H:%M:%S")
+            end = row.closed_at_utc.astimezone(_PARIS).strftime("%d/%m/%Y %H:%M:%S")
+            detail += f"\n{opened} → {end} (Paris) · {label} {hours:02}:{minutes:02}:{seconds:02}"
         closed.append(LedgerRow(
             row.reference, row.name, "closed", language.text("workspace.state.closed"),
-            entry=row.entry, pnl=row.realized_pnl, currency=row.currency,
+            entry=row.entry, exit_price=row.exit, pnl=row.realized_pnl, currency=row.currency,
+            quantity=abs(row.signed_size) if row.signed_size is not None else None,
             timestamp=_time(row.closed_at_utc, language), observed_utc=row.closed_at_utc,
             detail=_with_link(
                 detail, proposal_id, language, attested.get(proposal_id) if proposal_id else None,
@@ -386,33 +416,101 @@ def _account_rows(
     return (*positions, *orders, *closed)
 
 
+def open_position_rows(
+    ledger: WorkspaceLedger, pilot: DemoQuote | None, language: LanguageManager,
+    can_manage: bool, now: datetime, attested: Mapping[str, WorkspaceProposal],
+    quotes: Mapping[str, DemoQuote] | None, products: Mapping[str, ProductRowVM] | None,
+) -> tuple[LedgerRow, ...]:
+    points = dict(ledger.position_point_values)
+    return tuple(
+        _position(
+            row, quotes.get(row.deal_id) if quotes is not None else (
+                pilot if is_pilot_position(row) else None
+            ),
+            language, can_manage, now, attested.get(row.deal_reference),
+            broker_verified=(
+                row.deal_id in ledger.scanner_position_ids
+                or row.deal_id in ledger.manual_position_ids
+            ),
+            point_value=points.get(row.deal_id),
+            product=products.get(row.epic) if products else None,
+        )
+        for row in ledger.positions
+    )
+
+
 def _position(
     row: DemoPosition, quote: DemoQuote | None, language: LanguageManager,
     can_manage: bool, now: datetime, matched: WorkspaceProposal | None, *,
-    broker_verified: bool = False,
+    broker_verified: bool = False, point_value: Decimal | None = None,
+    product: ProductRowVM | None = None,
 ) -> LedgerRow:
     qualifies = is_pilot_position(row)
-    pnl = None
-    if qualifies and quote is not None and _current(quote, now):
-        difference = (
-            quote.bid - row.level if row.direction is OrderDirection.BUY
-            else row.level - quote.offer
-        )
-        pnl = row.size * PILOT_EUROS_PER_POINT * difference
+    fr = language.locale == "fr_FR"
+    if qualifies:
+        point_value = PILOT_EUROS_PER_POINT
+    if product and (product.epic != row.epic or product.expiry != row.expiry):
+        product = None
+    barrier = row.instrument_type.upper().startswith("KNOCKOUTS_") or bool(
+        product and product.product_type == ProductType.BARRIER
+    )
+    ko = product.ko_level if barrier and product and product.exact_identity else None
+    if product and product.exact_identity and product.product_type == ProductType.CASH_OR_DFB:
+        candidates = [product.cfd_terms]
+        if product.cfd_native is not None:
+            candidates.append(product.cfd_native.terms)
+        for contract in candidates:
+            if contract and matches_cfd_position(row, contract):
+                point_value = contract.point_value
+                break
+    pnl = price = None
+    mark_status = ""
+    if quote is None:
+        mark_status = "Cours en attente" if fr else "Awaiting price"
+    elif not _current(quote, now):
+        mark_status = "Cours à vérifier" if fr else "Check price"
+    else:
+        buying = row.direction is OrderDirection.BUY
+        price = quote.bid if buying else quote.offer
+        if barrier or point_value is None or not point_value.is_finite() or point_value <= 0:
+            mark_status = "Unité à vérifier" if fr else "Check unit"
+        else:
+            difference = price - row.level if buying else row.level - price
+            pnl = row.size * point_value * difference
     key = "workspace.estimated_open" if pnl is not None else "workspace.open_mark_unavailable"
+    detail = language.text(key)
+    if point_value is not None and not barrier and point_value.is_finite() and point_value > 0:
+        scale = row.size * point_value * (1 if row.direction is OrderDirection.BUY else -1)
+        amounts = []
+        levels = (("Stop", row.stop_level), ("Limite" if fr else "Limit", row.limit_level))
+        for label, level in levels:
+            if level is not None:
+                gross = format_money(
+                    (level - row.level) * scale,
+                    decimal_point=_decimal_point(language), signed=True,
+                )
+                amounts.append(f"{label} {gross} {row.currency}")
+        if amounts:
+            title = "Résultat brut aux niveaux IG" if fr else "Gross P/L at IG levels"
+            detail += "\n" + " · ".join((title, *amounts))
+    detail = _with_link(detail, matched.reference if matched else None, language, matched)
+    if matched and matched.idea.provenance:
+        detail += "\n" + matched.idea.provenance
     return LedgerRow(
         row.deal_id, _market_name(row.epic, language), "open",
         language.text("workspace.state.open"), side=row.direction.value,
         quantity=row.size, entry=row.level, stop=row.stop_level, limit=row.limit_level,
         pnl=pnl, currency=row.currency,
-        timestamp=_time(quote.observed_at_utc, language) if pnl is not None and quote else "",
-        detail=_with_link(
-            language.text(key), matched.reference if matched else None, language, matched,
-        ),
+        exit_price=price, knock_out=ko, is_barrier=barrier, mark_status=mark_status,
+        timestamp=_time(quote.observed_at_utc, language) if price is not None and quote else "",
+        detail=detail,
         can_manage=can_manage and (qualifies or broker_verified),
         pnl_estimate=pnl is not None,
         can_edit_stop=row.stop_level is not None and not row.controlled_risk and not row.trailing,
-        observed_utc=quote.observed_at_utc if pnl is not None and quote else None,
+        observed_utc=(
+            quote.observed_at_utc if quote and quote.observed_at_utc.tzinfo is not None
+            and quote.observed_at_utc <= now else None
+        ),
     )
 
 

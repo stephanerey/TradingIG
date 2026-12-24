@@ -1,0 +1,75 @@
+{
+  "fixture": "France 40 fictif · horloge contrôlée · transports remplacés",
+  "initial_local_result": {
+    "as_of": "2026-12-22T09:00:00+00:00",
+    "basis": "BID",
+    "epic": "IX.D.CAC.IMF.IP",
+    "evidence": [
+      "upper_rejection:M15@20261222T0830Z"
+    ],
+    "expiry": "-",
+    "operation": "NEXT_RESISTANCE",
+    "request_id": "83258b3888f7dfd15c076095",
+    "result": {
+      "anchor": "8315",
+      "id": "week_high:H1@20261216T2300Z",
+      "price": "8380",
+      "reason": "Résistance à 8380 · week_high:H1@20261216T2300Z",
+      "review": "Vérifier cette zone au prochain dossier autorisé.",
+      "status": "FOUND"
+    },
+    "until": "2026-12-22T13:15:00+00:00"
+  },
+  "next_packet": {
+    "epic": "IX.D.CAC.IMF.IP",
+    "expiry": "-",
+    "basis": "BID",
+    "request_id": "83258b3888f7dfd15c076095",
+    "operation": "NEXT_RESISTANCE",
+    "evidence": [
+      "upper_rejection:M15@20261222T0830Z"
+    ],
+    "as_of": "2026-12-22T09:00:00+00:00",
+    "until": "2026-12-22T13:15:00+00:00",
+    "result": {
+      "status": "FOUND",
+      "anchor": "8315",
+      "id": "week_high:H1@20261216T2300Z",
+      "price": "8380",
+      "reason": "Résistance à 8380 · week_high:H1@20261216T2300Z",
+      "review": "Vérifier cette zone au prochain dossier autorisé."
+    },
+    "expired": false,
+    "current": {
+      "status": "FOUND",
+      "anchor": "8315",
+      "id": "week_high:H1@20261216T2300Z",
+      "price": "8380",
+      "reason": "Résistance à 8380 · week_high:H1@20261216T2300Z",
+      "review": "Vérifier cette zone au prochain dossier autorisé."
+    }
+  },
+  "additional_calls_after_10_ticks": 0,
+  "cycles": [
+    {
+      "trigger": "événement matériel à vérifier",
+      "scheduled_at_utc": "2026-12-22T09:00:00+00:00",
+      "started_at_utc": "2026-12-22T09:00:00+00:00",
+      "ended_at_utc": "2026-12-22T09:00:00+00:00",
+      "next_due_utc": "2026-12-22T09:15:00+00:00",
+      "duration_seconds": 0,
+      "sent": 2,
+      "retained": 0
+    },
+    {
+      "trigger": "événement · invalidation",
+      "scheduled_at_utc": "2026-12-22T09:05:00+00:00",
+      "started_at_utc": "2026-12-22T09:05:00+00:00",
+      "ended_at_utc": "2026-12-22T09:05:00+00:00",
+      "next_due_utc": "2026-12-22T09:20:00+00:00",
+      "duration_seconds": 0,
+      "sent": 1,
+      "retained": 0
+    }
+  ]
+}

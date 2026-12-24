@@ -92,6 +92,7 @@ class MarketPlansPanel(QtWidgets.QWidget):
         self._detailed_market: tuple[str, str] | None = None
         self._language: LanguageManager | None = None
         self._market = self._epic = ""
+        self.session_feed = None
         self._layout = QtWidgets.QVBoxLayout(self)
         self._toolbar = QtWidgets.QWidget()
         self._toolbar.setObjectName("marketPlansToolbar")
@@ -331,6 +332,18 @@ class MarketPlansPanel(QtWidgets.QWidget):
 
     def _display_selection(self, *_args: object) -> None:
         if self.integrated:
+            feed = self.session_feed
+            if feed and self._epic and (self._epic in feed.issues or self._epic in feed.views):
+                from trading_ig_assistant.ui.pages.session_detail import render
+
+                self.alert.hide()
+                self._detailed_market = None
+                if self._epic in feed.issues:
+                    self.detail.setProperty("planHtml", None)
+                    self.detail.setPlainText(feed.issues[self._epic])
+                else:
+                    render(self.detail, feed.views[self._epic])
+                return
             row = self.row_for(self._market)
             # No fallback to a different plan, even within the same underlying.
             primary = next((

@@ -46,13 +46,25 @@ def _scenario(**overrides: object) -> dict[str, object]:
     }
 
 
+def _neutral_advice():
+    return {
+        "bias": "UNKNOWN", "view": "NO_EDGE", "strength": "UNKNOWN", "horizon_minutes": 15,
+        "event_status": "NONE", "impact": "UNKNOWN", "fact": None, "source_ids": [],
+        "published_at_utc": None, "available_at_utc": None, "event_id": None,
+        "reason": "Contexte absent", "counter_case": "Couverture incomplète",
+        "review_when": "Au prochain fait disponible",
+    }
+
+
 def _plans(*, france: dict[str, object], gold: dict[str, object] | None = None):
     return {
         "summary": "Le France 40 mérite un suivi du repli",
         "priority_market": "FRANCE_40",
         "plans": [
-            {"market": "FRANCE_40", "narrative": "Achat écarté à ce prix", "scenarios": [france]},
-            {"market": "SPOT_GOLD", "narrative": "Attendre la cotation", "scenarios": [
+            {"market": "FRANCE_40", "narrative": "Achat écarté à ce prix",
+             "advice": _neutral_advice(), "scenarios": [france]},
+            {"market": "SPOT_GOLD", "narrative": "Attendre la cotation",
+             "advice": _neutral_advice(), "scenarios": [
                 gold or _scenario(),
             ]},
         ],

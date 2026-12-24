@@ -1,0 +1,7 @@
+method: SR-4.1
+scope: E:/PLDesign/IG_trading
+release: 2.0.0+20261222.2
+status: delivered_offline
+evidence: [bilan.md, captures/trace-france40.json, captures/trace-clotures.json]
+checks: [rejeu_archive_lecture_seule, tests_generaux, tests_v2_hors_ecran, ruff, git_diff_check]
+next: Relance par l'utilisateur en observation DÉMO, disponibilité des historiques et latences réelles à vérifier.

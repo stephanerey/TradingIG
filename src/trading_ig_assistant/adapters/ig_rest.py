@@ -540,6 +540,39 @@ class IGRestAdapter:
             by_epic[epic] = MarketDetails(epic, name if isinstance(name, str) else "", row)
         return tuple(by_epic[epic] for epic in epics if epic in by_epic)
 
+    def get_session_prices(
+        self, epic: str, *, resolution: str, points: int, expected_session: IGSession,
+    ) -> PriceSeries:
+        """One DEMO read. API v3 offers snapshotTimeUTC without guessing account time."""
+        if (
+            self.environment is not IGEnvironment.DEMO or self.read_only is not True
+            or self.session is not expected_session or not expected_session
+            or not expected_session.current_account_id
+        ):
+            raise AccountIsolationError("Session DÉMO historique différente")
+        if (
+            not isinstance(epic, str) or not _MARKETS_EPIC.fullmatch(epic)
+            or resolution not in ("HOUR", "MINUTE_5")
+            or type(points) is not int or not 1 <= points <= 192
+        ):
+            raise ValueError("Demande historique de séance invalide")
+        query = urllib.parse.urlencode(
+            {"resolution": resolution, "max": points, "pageSize": points, "pageNumber": 1}
+        )
+        response = self._request(
+            "GET", f"/prices/{epic}?{query}", version="3", historical_session=expected_session,
+        )
+        if self.session is not expected_session:
+            raise AccountIsolationError("Session modifiée pendant la lecture de séance")
+        body = response.body
+        if (
+            not isinstance(body, dict) or body.get("epic", epic) != epic
+            or body.get("resolution", resolution) != resolution
+            or not isinstance(body.get("prices"), list) or len(body["prices"]) > points
+        ):
+            raise IGMarketResponseError("Historique IG incompatible avec le contrat demandé")
+        return PriceSeries(epic=epic, prices=body["prices"], raw=body)
+
     def get_prices(
         self,
         epic: str,
@@ -652,9 +685,15 @@ class IGRestAdapter:
         include_session: bool = True,
         extra_headers: dict[str, str] | None = None,
         manual_scope: tuple[IGEnvironment, IGSession] | None = None,
+        historical_session: IGSession | None = None,
     ) -> HttpResponse:
         base_url = self.base_url
         session = self._session
+        if historical_session is not None and (
+            session is not historical_session or base_url != IG_DEMO_BASE_URL
+            or self.environment is not IGEnvironment.DEMO or method != "GET"
+        ):
+            raise AccountIsolationError("Session DÉMO historique différente")
         if manual_scope is not None:
             environment, expected_session = manual_scope
             if (

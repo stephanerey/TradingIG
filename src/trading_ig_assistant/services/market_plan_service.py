@@ -449,6 +449,15 @@ def _revise(plan: MarketPlan, snapshot: MarketSnapshot, **changes: object) -> Ma
                    evaluated_at_utc=snapshot.as_of_utc)
 
 
+def cfd_entry_and_exits(
+    *, buy: bool, bid: Decimal, ask: Decimal, signal_price: Decimal,
+    invalidation: Decimal, target: Decimal,
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Translate technical levels to the quoted liquidation side, once, at current spread."""
+    adjustment = (bid if buy else ask) - signal_price
+    return (ask if buy else bid), invalidation + adjustment, target + adjustment
+
+
 def _cfd_geometry(
     plan: MarketPlan, quote: MarketQuote, *, minimum_ratio: Decimal, additional_cost: Decimal,
 ) -> MarketEconomics:
@@ -456,9 +465,10 @@ def _cfd_geometry(
     buy = plan.side is SignalSide.BUY
     sign = Decimal(1 if buy else -1)
     exit_basis = ChartPriceBasis.BID if buy else ChartPriceBasis.ASK
-    adjustment = quote.price(exit_basis) - quote.price(plan.price_basis)
-    entry = quote.ask if buy else quote.bid
-    stop_exit, target_exit = plan.invalidation + adjustment, plan.target + adjustment
+    entry, stop_exit, target_exit = cfd_entry_and_exits(
+        buy=buy, bid=quote.bid, ask=quote.ask, signal_price=quote.price(plan.price_basis),
+        invalidation=plan.invalidation, target=plan.target,
+    )
     risk = sign * (entry - stop_exit) + additional_cost
     reward = sign * (target_exit - entry) - additional_cost
     threshold = (target_exit + minimum_ratio * stop_exit) / (Decimal(1) + minimum_ratio)

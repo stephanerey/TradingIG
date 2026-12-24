@@ -7,7 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from threading import RLock
 from time import monotonic
+from uuid import uuid4
 
 from PyQt5 import QtCore
 
@@ -15,6 +17,7 @@ from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC
 from trading_ig_assistant.adapters.ig_rest import IGAPIError
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
+from trading_ig_assistant.app.projections.demo_workspace import Review, assess_row
 from trading_ig_assistant.app.projections.scanner import ScannerVM
 from trading_ig_assistant.app.projections.scanner_assisted_news import (
     DEMO_ASSISTED_NEWS_PROVENANCE,
@@ -38,7 +41,10 @@ from trading_ig_assistant.app.projections.trading_market_brief import (
 from trading_ig_assistant.app.qt_market_watch_controller import AutomaticMarketNewsResult
 from trading_ig_assistant.app.runtime.ig_session_runtime import ActiveIGConnection
 from trading_ig_assistant.app.runtime.trading_runtime import TradingRuntime
+from trading_ig_assistant.domain.journal import JournalEvent
 from trading_ig_assistant.domain.macro_context import DirectionalBias, EventRisk
+from trading_ig_assistant.domain.market_advice import QualifiedAdvice
+from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.market_sentiment import MarketSentiment
 from trading_ig_assistant.domain.market_watch import MarketWatchSnapshot
 from trading_ig_assistant.domain.markets import CanonicalUnderlyingId, ExactCfdMarket
@@ -49,6 +55,8 @@ from trading_ig_assistant.persistence.repositories import (
     JournalEventRepository,
     MarketCandleRepository,
 )
+from trading_ig_assistant.services.demo_decision import PROFILE
+from trading_ig_assistant.services.demo_guard import DemoGuard
 from trading_ig_assistant.services.manual_demo_execution import (
     DemoAction,
     DemoQuote,
@@ -82,8 +90,10 @@ class _WorkspaceWorker(QtCore.QThread):
         positions_action: tuple[str, str, str] | None = None,
         submissions: tuple[WorkspaceProposal, ...] = (),
         refresh_ledger: bool = False, refresh_history: bool = False,
+        ledger_only: bool = False,
     ) -> None:
         super().__init__(owner)
+        self.ledger_only = ledger_only
         self.owner = owner
         self.scope = scope
         self.positions_action = positions_action
@@ -93,7 +103,7 @@ class _WorkspaceWorker(QtCore.QThread):
         self.result = WorkflowSnapshot(status="unavailable")
 
     def run(self) -> None:
-        if self.refresh_history:
+        if self.refresh_history and not self.ledger_only:
             self.archive_loaded.emit(self.scope, self.owner.read_technical_archive(self.scope))
         self.result = self.owner.run_operation(self)
 
@@ -112,6 +122,12 @@ class TradingWorkspaceController(QtCore.QObject):
         super().__init__()
         self._runtime = runtime
         self._journal = journal
+        self.demo_guard = DemoGuard(journal)
+        self._projection_lock = RLock()
+        self._advice: dict[str, QualifiedAdvice] = {}
+        self._lifted: dict[tuple[str, str], datetime] = {}
+        self.advice_issue = "ABSENT"
+        self._last_record: dict[str, tuple] = {}
         self._candle_repository = candle_repository
         self._profile_catalog = profile_catalog
         self._cfd_fee_reader = cfd_fee_reader or (lambda: None)
@@ -133,6 +149,10 @@ class TradingWorkspaceController(QtCore.QObject):
         self._next_history = 0.0
         self.snapshot = WorkflowSnapshot()
         self.archived_technical: tuple[ArchivedTechnicalNote, ...] = ()
+        self._position_timer = QtCore.QTimer(self)
+        self._position_timer.setSingleShot(True)
+        self._position_timer.timeout.connect(self._read_changed_positions)
+        self._next_position_read = 0.0
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
@@ -141,6 +161,15 @@ class TradingWorkspaceController(QtCore.QObject):
     @property
     def busy(self) -> bool:
         return self._worker is not None
+
+    @property
+    def _workspace_lock(self):
+        # With V2, Session owns entries and reads protections under DemoGuard.lock.
+        # Qt updates only the workspace projection and must not wait for journal I/O.
+        # Legacy decisions still share the guard with these updates through the final check.
+        if getattr(self, "session_decisions", False):
+            return self._projection_lock
+        return self.demo_guard.lock
 
     @property
     def paused(self) -> bool:
@@ -170,15 +199,27 @@ class TradingWorkspaceController(QtCore.QObject):
         ):
             if previous.preferences == current.preferences:
                 if explicitly_saved and preferences.mode is TradingMode.AUTOMATIC and self.paused:
-                    self._suspended_accounts.discard(self._account_key(current))
+                    with self._workspace_lock:
+                        self._suspended_accounts.discard(self._account_key(current))
                     self._next_refresh = 0
                     self.changed.emit(self.snapshot)
                 return
         elif previous is None and current is None:
             return
-        self._scope = current
-        if current is not None and explicitly_saved and preferences.mode is TradingMode.AUTOMATIC:
-            self._suspended_accounts.discard(self._account_key(current))
+        with self._workspace_lock:
+            if not previous or not current or previous.generation != current.generation or (
+                previous.account_id != current.account_id
+                or previous.connection is not current.connection
+            ):
+                self._advice.clear()
+                self.advice_issue = 'ABSENT'
+                self._lifted.clear()
+                self._last_record.clear()
+            self._scope = current
+            if current and explicitly_saved and preferences.mode is TradingMode.AUTOMATIC:
+                self._suspended_accounts.discard(self._account_key(current))
+        self._position_timer.stop()
+        self._next_position_read = 0.0
         self._next_refresh = self._next_ledger = self._next_history = 0
         self.snapshot = WorkflowSnapshot()
         self.archived_technical = ()
@@ -199,15 +240,18 @@ class TradingWorkspaceController(QtCore.QObject):
         *, automatic_news: tuple[AutomaticMarketNewsResult, ...] = (),
         market_watch: MarketWatchSnapshot | None = None,
     ) -> None:
-        self._header, self._scanner = header, scanner
-        self._news_context = sentiments, automatic_news, market_watch
+        with self._workspace_lock:
+            self._header, self._scanner = header, scanner
+            self._news_context = sentiments, automatic_news, market_watch
 
     def set_followed_epics(self, epics: tuple[str, ...]) -> None:
-        self._followed_epics = frozenset(epics)
+        with self._workspace_lock:
+            self._followed_epics = frozenset(epics)
 
     def suspend(self) -> None:
-        if self._scope is not None:
-            self._suspended_accounts.add(self._account_key(self._scope))
+        with self._workspace_lock:
+            if self._scope is not None:
+                self._suspended_accounts.add(self._account_key(self._scope))
         self.changed.emit(self.snapshot)
 
     def set_manual_tool_open(self, opened: bool) -> None:
@@ -218,6 +262,7 @@ class TradingWorkspaceController(QtCore.QObject):
     def close(self) -> bool:
         self._closing = True
         self._timer.stop()
+        self._position_timer.stop()
         return not self.busy
 
     def submit(self, proposals: tuple[WorkspaceProposal, ...]) -> None:
@@ -233,6 +278,20 @@ class TradingWorkspaceController(QtCore.QObject):
                 positions_action=(action, deal_id, level), refresh_ledger=True,
                 refresh_history=action == "close",
             )
+
+    @QtCore.pyqtSlot()
+    def positions_changed(self) -> None:
+        # Coalesce broker notifications. They must never initiate an execution cycle.
+        if self._scope and self._scope_current(self._scope) and not self._position_timer.isActive():
+            delay = int((self._next_position_read - monotonic()) * 1000)
+            self._position_timer.start(max(350, delay))
+
+    def _read_changed_positions(self) -> None:
+        if self.busy:
+            self.positions_changed()
+        elif self._scope and self._scope_current(self._scope):
+            self._next_position_read = monotonic() + 2
+            self._start(refresh_ledger=True, refresh_history=True, ledger_only=True)
 
     def _tick(self) -> None:
         automatic = self._scope and self._scope.preferences.mode is TradingMode.AUTOMATIC
@@ -250,6 +309,7 @@ class TradingWorkspaceController(QtCore.QObject):
         self, *, positions_action: tuple[str, str, str] | None = None,
         submissions: tuple[WorkspaceProposal, ...] = (),
         refresh_ledger: bool = False, refresh_history: bool = False,
+        ledger_only: bool = False,
     ) -> None:
         scope, header = self._scope, self._header
         if (
@@ -259,14 +319,15 @@ class TradingWorkspaceController(QtCore.QObject):
         ):
             return
         started = monotonic()
-        self._next_refresh = started + 12
-        if refresh_ledger:
-            self._next_ledger = started + 24
-        if refresh_history:
-            self._next_history = started + 90
+        if not ledger_only:
+            self._next_refresh = started + 12
+            if refresh_ledger:
+                self._next_ledger = started + 24
+            if refresh_history:
+                self._next_history = started + 90
         worker = _WorkspaceWorker(
             self, scope, positions_action=positions_action, submissions=submissions,
-            refresh_ledger=refresh_ledger, refresh_history=refresh_history,
+            refresh_ledger=refresh_ledger, refresh_history=refresh_history, ledger_only=ledger_only,
         )
         self._worker = worker
         worker.archive_loaded.connect(self._receive_archive, type=QtCore.Qt.QueuedConnection)
@@ -288,7 +349,12 @@ class TradingWorkspaceController(QtCore.QObject):
         self.busy_changed.emit(False)
         if worker.scope is self._scope:
             new = worker.result
-            if new.status == "busy":
+            if worker.ledger_only and (new.ledger is None or new.status == "busy"):
+                if new.status == "busy":
+                    self.positions_changed()
+                new = replace(self.snapshot, status=new.status)
+                self._next_ledger = 0
+            elif new.status == "busy":
                 # A concurrent manual ticket owns the session. Retry observation only.
                 self._next_refresh = self._next_ledger = self._next_history = 0
             if new.ledger is None and not worker.refresh_ledger and not worker.submissions:
@@ -322,7 +388,163 @@ class TradingWorkspaceController(QtCore.QObject):
             )
         )
 
+    def set_decision_advice(self, entries: tuple[QualifiedAdvice, ...]) -> None:
+        """A response updates evidence only. The existing worker owns all ticket actions."""
+        now = datetime.now(UTC)
+        with self._workspace_lock:
+            scope = self._scope
+            if scope is None or scope.connection.environment is not IGEnvironment.DEMO:
+                return
+            ref = opaque_ig_account_ref(scope.account_id)
+            fresh = {a.epic: a for a in entries if (
+                a.generation == scope.generation and a.environment == "demo"
+                and a.account_ref == ref and a.received_at_utc <= now
+            )}
+            if entries and not fresh:
+                return
+            for epic, old in tuple(self._advice.items()):
+                new = fresh.get(epic)
+                if new and (new.as_of_utc < old.as_of_utc or new.revision < old.revision):
+                    fresh[epic] = old
+                    continue
+                if (old.current_at(now) and new and new.status in {
+                    "ERROR", "QUOTA", "TIMEOUT", "REFUSED", "LATE", "INVALID", "UNCITED",
+                } and new.revision == old.revision):
+                    fresh[epic] = old
+                    continue
+                if old.status == "QUALIFIED" and new != old:
+                    for side in self._opposed_sides(old):
+                        self._lifted[(epic, side)] = min(now, old.expires_at_utc)
+            self._advice = fresh
+        self.changed.emit(self.snapshot)
+
+    @staticmethod
+    def _opposed_sides(advice):
+        return {"FAVOR_LONG": ("sell",), "FAVOR_SHORT": ("buy",),
+                "WAIT": ("buy", "sell")}.get(advice.view, ())
+
+    def demo_reviews(self, now: datetime, *, worker: bool = False) -> dict[str, Review]:
+        if getattr(self, "session_decisions", False):
+            return {}
+        scope = self._scope
+        if not scope or scope.connection.environment is not IGEnvironment.DEMO:
+            return {}
+        with self.demo_guard.lock:
+            scanner, header = self._scanner, self._header
+            if (
+                scanner is None or header is None or scope.generation != scanner.generation_id
+                or scope.account_id != header.account_id or header.generation_id != scope.generation
+                or not self._scope_current(scope) or header.ig_environment != "demo"
+            ):
+                return {}
+            ref = opaque_ig_account_ref(scope.account_id)
+            catalogue = self._runtime.read_catalogue()
+            products = {p.epic: p for p in catalogue.rows if p.epic in self._followed_epics}
+            watch = self._news_context[2]
+            reviews = {}
+            for row in scanner.execution_rows:
+                epic, market, frame = row.reference_epic, row.underlying_id, row.demo_frame
+                if (frame is None or frame.account_ref != ref
+                        or epic not in self._followed_epics):
+                    continue
+                product = products.get(epic)
+                checks = "OK"
+                quote = None
+                if self.paused and scope.preferences.mode is TradingMode.AUTOMATIC:
+                    checks = "SUSPENDED_ACCOUNT"
+                elif scanner.paused or header.ig_rest_status != "connected" or (
+                    header.ig_stream_status != "live"
+                ):
+                    checks = "STALE_QUOTE"
+                elif (
+                    catalogue.generation_id != scope.generation or not product
+                    or not product.exact_identity or not product.cfd_terms
+                    or product.cfd_terms.epic != epic or product.cfd_terms.expiry != product.expiry
+                    or product.product_type != ProductType.CASH_OR_DFB
+                ):
+                    checks = "CFD_IDENTITY_UNVERIFIED"
+                else:
+                    quote = self._runtime.read_scanner_cfd_quote(
+                        scope.generation, scope.connection, epic, product.cfd_terms.currency,
+                    )
+                    if quote is None or quote.spread_at(now) is None:
+                        checks = "STALE_QUOTE"
+                if worker:
+                    self.demo_guard.review(
+                        market, now, frame, quote.spread_at(now) if quote else None,
+                    )
+                holds, material, revision = self.demo_guard.context(market, now)
+                advice = self._advice.get(epic)
+                lifted = {side: t for (code, side), t in self._lifted.items() if code == epic}
+                if advice and advice.status == "QUALIFIED":
+                    ended = advice.expires_at_utc
+                    if material and advice.as_of_utc < material:
+                        ended = min(ended, material)
+                    if now >= ended:
+                        for side in self._opposed_sides(advice):
+                            lifted[side] = max(lifted.get(side, ended), ended)
+                coverage = "Veille indisponible"
+                if watch and watch.running and not watch.error:
+                    covered = any(s.market.value == market and s.calendar_covered
+                                  for s in watch.sentiments)
+                    coverage = "Veille active" if covered else "Calendrier incomplet"
+                    if not any(market in {m.value for m in event.markets}
+                               for event in watch.events):
+                        coverage += " · Aucun fait exploitable"
+                coverage = self.demo_guard.coverage(market, now, coverage)
+                reviews[epic] = assess_row(
+                    row, account_ref=ref, generation=scope.generation,
+                    now=now, preferences=scope.preferences, advice=advice,
+                    holds=holds, revision=revision, material_at=material, checks=checks,
+                    coverage=coverage, advisory_status=self.advice_issue,
+                    lifted=tuple(sorted(lifted.items())),
+                )
+            return reviews
+
+    def _record_reviews(self, now: datetime, reviews: dict[str, Review]) -> None:
+        for epic, review in reviews.items():
+            a, e = review.assessment, review.evidence
+            d = a.decision
+            marker = (d.revision, d.state, d.reason, e.coverage, a.advice)
+            if self._last_record.get(epic) == marker:
+                continue
+            self._journal.append(JournalEvent(
+                "demo-decision:" + uuid4().hex, now, "demo_decision_v1",
+                d.revision, e.account_ref, epic, {
+                    "version": PROFILE.version, "generation": e.generation, "mode": e.mode,
+                    "side": a.signal.side if a.signal else None,
+                    "strategy": a.signal.strategy if a.signal else None,
+                    "technical": a.technical, "confirmations": list(a.confirmations),
+                    "trends": list(e.frame.trends), "ema_periods": list(e.frame.periods),
+                    "closed": e.frame.closed.isoformat(), "coverage": e.coverage,
+                    "advice": a.advice, "without_advice": review.without_advice,
+                    "changed_by_advice": review.without_advice != d.state,
+                    "model": e.advice.model if e.advice else None,
+                    "prompt_version": e.advice.prompt_version if e.advice else None,
+                    "advice_fingerprint": e.advice.fingerprint if e.advice else None,
+                    "received": e.advice.received_at_utc.isoformat() if e.advice else None,
+                    "status": d.state, "reason": d.reason, "details": list(d.details),
+                    "fact": d.fact, "review": d.review, "revision": d.revision,
+                    "review_at": d.next_review.isoformat() if d.next_review else None,
+                    "until": d.valid_until.isoformat() if d.valid_until else None,
+                },
+            ))
+            self._last_record[epic] = marker
+
     def _scanner_allowed(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
+        with self.demo_guard.lock:
+            return self._check_ticket(scope, ticket)
+
+    def _check_ticket(self, scope: WorkspaceScope, ticket: ManualDemoTicket) -> bool:
+        if ticket.demo_revision is not None:
+            current = self._runtime.read_scanner()
+            if not self._scanner or current.generation_id != scope.generation or not any(
+                active.reference_epic == cached.reference_epic == ticket.epic
+                and active.demo_frame == cached.demo_frame
+                and active.strategy_signals == cached.strategy_signals
+                for active in current.execution_rows for cached in self._scanner.execution_rows
+            ):
+                return False
         return self._opening_allowed(scope) and ticket.action is DemoAction.OPEN and (
             ticket.epic in self._followed_epics or (
                 scope.preferences.mode is TradingMode.MANUAL and ticket.epic == PILOT_EPIC
@@ -333,15 +555,35 @@ class TradingWorkspaceController(QtCore.QObject):
             and (idea.entry_low, idea.entry_high) == ticket.entry_band
             and (idea.stop, idea.limit) == ticket.scanner_levels
             and idea.assisted_news_proof == ticket.assisted_news_proof
+            and idea.demo_revision == ticket.demo_revision
+            and idea.minimum_net_ratio == ticket.minimum_net_ratio
             for idea in self._ideas(scope, datetime.now(UTC))
         )
 
-    def _ideas(self, scope: WorkspaceScope, now: datetime) -> tuple[TradingIdea, ...]:
+    def _ideas(
+        self, scope: WorkspaceScope, now: datetime, *, worker: bool = False,
+    ) -> tuple[TradingIdea, ...]:
+        if getattr(self, "session_decisions", False):
+            return ()
         scanner, header = self._scanner, self._header
         if (
             not self._scope_current(scope) or scanner is None or header is None
             or scanner.generation_id != scope.generation or header.generation_id != scope.generation
         ):
+            return ()
+        if scope.connection.environment is IGEnvironment.DEMO:
+            if worker:
+                self.demo_guard.load(now)
+            reviews = self.demo_reviews(now, worker=worker)
+            if worker:
+                self._record_reviews(now, reviews)
+            return tuple(r.idea for r in reviews.values() if r.idea is not None)
+        return self._legacy_ideas(scope, now)
+
+    def _legacy_ideas(self, scope: WorkspaceScope, now: datetime) -> tuple[TradingIdea, ...]:
+        """V1 projection retained for LIVE and the comparison tests only."""
+        header, scanner = self._header, self._scanner
+        if not header or not scanner:
             return ()
         sentiments, automatic, market_watch = self._news_context
         account_scope = demo_news_scope(header)
@@ -420,6 +662,35 @@ class TradingWorkspaceController(QtCore.QObject):
                         native or denominations.get(exact_epic, currency),
                     )
 
+                workflow = TradingWorkflow(self._journal, connection.environment, account_id)
+
+                def with_ledger(result: WorkflowSnapshot) -> WorkflowSnapshot:
+                    now = datetime.now(UTC)
+                    try:
+                        ledger = read_workspace_ledger(
+                            broker, now=now, read_history=worker.refresh_history, currency=currency,
+                            verified_contracts=verified,
+                        )
+                    except (IGAPIError, OSError):
+                        if not worker.refresh_history:
+                            return replace(result, status="ledger_unavailable")
+                        try:
+                            ledger = read_workspace_ledger(
+                                broker, now=now, read_history=False, currency=currency,
+                                verified_contracts=verified,
+                            )
+                        except (IGAPIError, OSError):
+                            return replace(result, status="ledger_unavailable")
+                        result = replace(result, status="history_unavailable")
+                    return replace(result, ledger=workflow.correlate_closures(ledger))
+
+                if worker.ledger_only:
+                    # An earlier busy result belongs to a previous request. Only an
+                    # actual lock collision on this read should schedule another retry.
+                    previous = self.snapshot
+                    if previous.status in ("busy", "ledger_unavailable", "history_unavailable"):
+                        previous = replace(previous, status="")
+                    return with_ledger(previous)
                 execution = ManualDemoExecution(
                     broker, account_id, self._journal, lambda: read_quote(scope.generation),
                     environment=connection.environment, portfolio_preferences=scope.preferences,
@@ -456,7 +727,6 @@ class TradingWorkspaceController(QtCore.QObject):
                         )
                     return scoped_executions[epic]
                 now = datetime.now(UTC)
-                workflow = TradingWorkflow(self._journal, connection.environment, account_id)
                 if worker.positions_action is not None:
                     # One confirmation authorizes one position action. Never run the
                     # automated opening pass as a side effect of tightening or closing.
@@ -504,34 +774,22 @@ class TradingWorkspaceController(QtCore.QObject):
                         self.snapshot, status=action_status,
                         pending=execution.reconciliation_required(),
                     )
+                elif getattr(self, "session_decisions", False):
+                    # V2 owns all new entries. Keep the existing ledger and reductions.
+                    result = WorkflowSnapshot(pending=execution.reconciliation_required())
                 else:
                     result = workflow.refresh(
-                        now=now, ideas=self._ideas(scope, now), execution=execution,
+                        now=now, ideas=self._ideas(scope, now, worker=True), execution=execution,
                         preferences=scope.preferences, automatic_suspended=self.paused,
                         reconcile=worker.refresh_ledger, submissions=worker.submissions,
                         execution_for_epic=execution_for,
                     )
                 if not (
-                    worker.refresh_ledger or worker.submissions or result.status == "confirmed"
+                    worker.refresh_ledger or worker.refresh_history
+                    or worker.submissions or result.status == "confirmed"
                 ):
                     return result
-                try:
-                    ledger = read_workspace_ledger(
-                        broker, now=now, read_history=worker.refresh_history, currency=currency,
-                        verified_contracts=verified,
-                    )
-                except (IGAPIError, OSError):
-                    if not worker.refresh_history:
-                        return replace(result, status="ledger_unavailable")
-                    try:
-                        ledger = read_workspace_ledger(
-                            broker, now=now, read_history=False, currency=currency,
-                            verified_contracts=verified,
-                        )
-                    except (IGAPIError, OSError):
-                        return replace(result, status="ledger_unavailable")
-                    result = replace(result, status="history_unavailable")
-                return replace(result, ledger=workflow.correlate_closures(ledger))
+                return with_ledger(result)
         except RuntimeError as exc:
             if str(exc) == "manual_demo.error.busy":
                 return replace(self.snapshot, status="busy")

@@ -152,9 +152,11 @@ class MarketWatchService:
         journal: JournalEventRepository,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_facts: Callable[[tuple[WatchItem, ...], datetime], None] | None = None,
     ) -> None:
         if len({source.source_id for source in sources}) != len(sources):
             raise ValueError("watch source identities must be unique")
+        self._on_facts = on_facts
         self._sources = sources
         self._journal = journal
         self._now = now
@@ -185,6 +187,15 @@ class MarketWatchService:
             )
             for instrument in _RECEIPTS
         }
+        if self._on_facts:
+            # Bootstrap existing calendars even when no poll is due after an upgrade.
+            now = self._now()
+            calendar, news = _recent_items(
+                tuple(event for stream in history.values() for event in stream),
+                now, for_scoring=True,
+            )
+            if calendar or news:
+                self._on_facts(tuple((*calendar, *reversed(news))), now)
         last_attempts: dict[str, JournalEvent] = {}
         for source in self._sources:
             latest = self._journal.recent_events_for_instrument(
@@ -390,6 +401,13 @@ class MarketWatchService:
             for item in items
             if (event := _metadata_event(item, source.source_id, received_at)) is not None
         )
+        if self._on_facts and observations:
+            self._on_facts(tuple(
+                replace(item, item_id=_watch_group(event),
+                        markets=item.markets or _related_markets(item, source.source_id),
+                        evidence_received_at_utc=received_at)
+                for item, event in observations
+            ), max(received_at, self._now()))
         rows = {event.event_id: event for _, event in observations}
         useful: dict[str, set[CanonicalUnderlyingId]] = {}
         for item, event in observations:

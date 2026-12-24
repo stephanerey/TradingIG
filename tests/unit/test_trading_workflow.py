@@ -17,6 +17,7 @@ from trading_ig_assistant.persistence.repositories import JournalEventRepository
 from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.manual_demo_execution import (
     DEMO_ASSISTED_SCANNER_ORIGIN,
+    DEMO_DECISION_ORIGIN,
     SCANNER_WORKSPACE_ORIGIN,
     DemoAction,
     ManualDemoError,
@@ -58,6 +59,7 @@ class FixtureExecution:
         self, reference: str, direction: str, *, signal_id: str,
         entry_band: tuple[Decimal, Decimal], stop_level: Decimal, target_level: Decimal,
         assisted_news_proof: str | None = None,
+        demo_revision: str | None = None, minimum_net_ratio: Decimal = Decimal("1"),
     ) -> ManualDemoTicket:
         if self.reconciliation_required():
             raise ManualDemoError("blocked")
@@ -69,6 +71,9 @@ class FixtureExecution:
             quote_price=quote, environment=self._environment, entry_band=entry_band,
             scanner_signal_id=signal_id, scanner_levels=(stop_level, target_level),
             assisted_news_proof=assisted_news_proof,
+            demo_revision=demo_revision, minimum_net_ratio=minimum_net_ratio,
+            estimated_loss_at_stop=abs(quote - stop_level),
+            estimated_net_target_gain=abs(quote - target_level),
         )
         self.prepared.append(ticket)
         return ticket
@@ -80,6 +85,8 @@ class FixtureExecution:
         origin = (
             DEMO_ASSISTED_SCANNER_ORIGIN if ticket.assisted_news_proof else SCANNER_WORKSPACE_ORIGIN
         )
+        if ticket.demo_revision is not None:
+            origin = DEMO_DECISION_ORIGIN
         started = self._event(
             ticket.ticket_id, "started", {"action": "open", "origin": origin},
         )
@@ -347,6 +354,103 @@ def test_manual_selection_from_demo_cannot_be_submitted_on_live(tmp_path: Path) 
     assert switched.status == "proposal_changed"
     assert live_proposal.reference != selected.reference
     assert not live_execution.sent
+
+
+def test_demo_decision_episode_survives_strategy_switch_and_restart(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, _ACCOUNT)
+    execution = FixtureExecution(journal, workflow)
+    policy = replace(_AUTO, approved_strategies=(_STRATEGY, StrategyId.TREND_FOLLOW.value))
+    first = replace(_signal(), demo_revision="v2:1")
+    accepted = _refresh(workflow, execution, ideas=(first,), preferences=policy)
+    assert accepted.history[0].idea.state == "sent"
+    assert len(execution.sent) == 1 and not journal.has_confirmed_demo_scanner_open()
+
+    def update(seconds: int) -> WorkflowSnapshot:
+        now = _NOW + timedelta(seconds=seconds)
+        next_signal = replace(
+            _signal(str(seconds), signalled_at=now, valid_until=now + timedelta(seconds=30)),
+            strategy=StrategyId.TREND_FOLLOW.value, demo_revision=f"v2:{seconds}",
+        )
+        restarted = TradingWorkflow(_journal(tmp_path), IGEnvironment.DEMO, _ACCOUNT)
+        return _refresh(restarted, execution, now=now, ideas=(next_signal,), preferences=policy)
+
+    for offset in (20, 40, 60):
+        state = update(offset)
+        assert not state.opportunities and len(execution.sent) == 1
+        assert state.history[0].idea.signal_id == first.signal_id
+        assert state.history[0].idea.demo_revision == first.demo_revision
+    update(100)
+    assert len(execution.sent) == 2  # gap after the last signal expired
+    assert not journal.has_confirmed_demo_scanner_open()
+
+
+def test_demo_decision_stale_preview_and_origin_blocked_in_live(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, _ACCOUNT)
+    execution = FixtureExecution(journal, workflow)
+    idea = replace(_signal(), demo_revision="v2:1", minimum_net_ratio=Decimal("1.2"))
+    (preview,) = _refresh(workflow, execution, ideas=(idea,)).opportunities
+    assert preview.ticket is not None and preview.ticket.minimum_net_ratio == Decimal("1.2")
+    for changed in (
+        replace(idea, demo_revision="v2:2"), replace(idea, minimum_net_ratio=Decimal("1.3")),
+    ):
+        state = _refresh(workflow, execution, ideas=(changed,), submissions=(preview,))
+        assert state.status == "proposal_changed" and not execution.sent
+    live = TradingWorkflow(journal, IGEnvironment.LIVE, _ACCOUNT)
+    live_execution = FixtureExecution(journal, live)
+    for policy in (_MANUAL, _AUTO):
+        blocked = _refresh(live, live_execution, ideas=(idea,), preferences=policy)
+        assert blocked.opportunities[0].idea.reason == "context_changed"
+        assert not live_execution.sent and not live_execution.prepared
+
+
+def test_demo_decision_compares_net_ratios_before_spending_single_attempt(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, _ACCOUNT)
+    execution = FixtureExecution(journal, workflow)
+    first = replace(_signal("A"), demo_revision="v2:1")
+    second = replace(
+        _signal("B"), demo_revision="v2:2", epic="IX.TEST.B.IP", limit=Decimal("8030"),
+    )
+    third = replace(second, epic="IX.TEST.C.IP", signal_id="C", demo_revision="v2:3")
+    state = workflow.refresh(
+        now=_NOW, ideas=(first, third, second), execution=cast(ManualDemoExecution, execution),
+        preferences=_AUTO, reconcile=False, automatic_suspended=False,
+        execution_for_epic=lambda _: cast(ManualDemoExecution, execution),
+    )
+    assert len(execution.prepared) == 3 and len(execution.sent) == 1
+    assert execution.sent[0].scanner_signal_id == "B"
+    assert state.history[0].idea.signal_id == "B"
+    assert not journal.has_confirmed_demo_scanner_open()
+
+
+def test_demo_decision_closure_correlates_without_live_qualification(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    workflow = TradingWorkflow(journal, IGEnvironment.DEMO, _ACCOUNT)
+    execution = FixtureExecution(journal, workflow)
+    position = sha256(b"demo-new-position").hexdigest()
+    closed = sha256(b"demo-closure").hexdigest()
+    journal.append(execution._event(
+        "v2ref", "started", {"action": "open", "origin": DEMO_DECISION_ORIGIN},
+    ))
+    journal.append(execution._event("v2ref", "confirmed", {
+        "action": "open", "result": "confirmed", "position_fingerprint": position,
+    }))
+    journal.append(execution._event("v2closed", "confirmed", {
+        "action": "close", "result": "confirmed", "position_fingerprint": position,
+        "confirmation_fingerprint": closed,
+    }))
+    trades = IGClosedTrades((
+        IGClosedTrade("demo-closure", _NOW, "France 40", "EUR", Decimal(5), None, None),
+    ), truncated=False)
+    ledger = WorkspaceLedger((), (), trades)
+    assert workflow.correlate_closures(ledger).proposal_links == ((closed, "v2ref"),)
+    assert not journal.has_confirmed_demo_scanner_open()
+    live = TradingWorkflow(journal, IGEnvironment.LIVE, _ACCOUNT)
+    other = FixtureExecution(journal, live)
+    blocked = _refresh(live, other, ideas=(_signal(),), preferences=_AUTO)
+    assert blocked.opportunities[0].idea.reason == "demo_qualification" and not other.sent
 
 
 def test_live_automatic_uses_demo_scanner_qualification_and_its_own_reference(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from trading_ig_assistant.adapters.ig_rest import IGSession
@@ -83,6 +84,7 @@ class RecordingSink:
         self.quotes = []
         self.charts = []
         self.account_metrics = []
+        self.position_changes = 0
         self.errors: list[str] = []
 
     def on_stream_status(self, status: str) -> None:
@@ -96,6 +98,9 @@ class RecordingSink:
 
     def on_account_metrics(self, update) -> None:
         self.account_metrics.append(update)
+
+    def on_positions_changed(self) -> None:
+        self.position_changes += 1
 
     def on_stream_error(self, message: str) -> None:
         self.errors.append(message)
@@ -284,6 +289,62 @@ def test_streaming_adapter_subscribes_and_parses_account_metrics() -> None:
 
     adapter.stop()
     assert subscription in client.unsubscribed
+
+
+def test_position_notifications_are_read_only_scoped_and_not_logged(caplog) -> None:
+    client = FakeLightstreamerClient("https://stream.example", "DEFAULT")
+    sink = RecordingSink()
+    adapter = IGStreamingAdapter(
+        session=IGSession(
+            cst="fake-cst", security_token="fake-token", current_account_id="ACC123",
+            lightstreamer_endpoint="https://stream.example",
+        ),
+        account_id="ACC123", event_sink=sink, client_factory=lambda *_: client,
+    )
+    adapter.subscribe_positions()
+    assert not client.connect_called
+    adapter.start()
+    adapter.subscribe_account()
+    adapter.subscribe_positions()
+    adapter.subscribe_positions()
+    account, updates = client.subscriptions
+    assert updates.getItems() == ["TRADE:ACC123"]
+    assert updates.getMode() == "DISTINCT" and updates.getFields() == ["OPU"]
+    assert updates.getRequestedSnapshot() == "no"
+    listener = updates.getListeners()[0]
+    event = {"status": "OPEN", "dealId": "private-trade", "dealStatus": "ACCEPTED"}
+    valid = FakeUpdate({"OPU": json.dumps(event)}, item_name="TRADE:ACC123")
+    for raw in (
+        "", "not-json", "null", "[]", "{}", '{"status":"OPEN"}',
+        json.dumps({**event, "dealStatus": "REJECTED"}),
+        json.dumps({**event, "accountId": "OTHER"}),
+        json.dumps({**event, "status": "FAILED"}),
+        json.dumps({**event, "status": []}),
+    ):
+        listener.onItemUpdate(FakeUpdate({"OPU": raw}, item_name="TRADE:ACC123"))
+    listener.onItemUpdate(FakeUpdate({"CONFIRMS": json.dumps(event)}, item_name="TRADE:ACC123"))
+    listener.onItemUpdate(FakeUpdate(valid.fields, item_name="TRADE:OTHER"))
+    listener.onItemUpdate(FakeUpdate(valid.fields, item_name="TRADE:ACC123", snapshot=True))
+    assert not sink.position_changes
+    for status in ("OPEN", "UPDATED", "DELETED"):
+        listener.onItemUpdate(FakeUpdate(
+            {"OPU": json.dumps({**event, "status": status})}, item_name="TRADE:ACC123"
+        ))
+    assert sink.position_changes == 3 and not sink.account_metrics
+    state = adapter.state
+    listener.onSubscriptionError(-1, "private-trade TRADE:ACC123")
+    assert not sink.errors and adapter.state == state
+    assert "private-trade" not in caplog.text and "TRADE:ACC123" not in caplog.text
+    account.getListeners()[0].onItemUpdate(FakeUpdate({"PNL": "1"}, item_name="ACCOUNT:ACC123"))
+    assert sink.account_metrics[-1].profit_loss == 1
+    adapter.stop()
+    assert updates in client.unsubscribed and account in client.unsubscribed
+    listener.onItemUpdate(valid)
+    adapter.start()
+    adapter.subscribe_positions()
+    listener.onItemUpdate(valid)
+    assert sink.position_changes == 3
+    adapter.stop()
 
 
 def test_account_metric_parser_rejects_no_identity_by_returning_empty_account() -> None:

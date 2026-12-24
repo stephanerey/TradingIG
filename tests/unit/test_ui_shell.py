@@ -1301,6 +1301,99 @@ def test_chart_indicator_panel_is_bounded_and_clears_explicitly() -> None:
     assert view._indicator_plot.isHidden() is True
 
 
+def test_study_choices_round_trip_in_existing_workspace_settings():
+    from PyQt5 import QtWidgets
+
+    from trading_ig_assistant.app.config import WorkspaceState
+    from trading_ig_assistant.ui.pages.chart_options import ChartOptions
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    assert app
+    studies = ChartOptions()
+    studies.restore(WorkspaceState.from_mapping({}).chart_studies)
+    assert studies.checks["rsi"].isChecked() and not studies.checks["atr"].isChecked()
+    for selected in (("ema21", "levels", "atr", "macd", "entry"), ()):
+        state = WorkspaceState(locale="en_US", chart_studies=selected)
+        restored = WorkspaceState.from_mapping(state.to_file_dict())
+        assert restored == state
+        studies.restore(restored.chart_studies)
+        studies.render(3, None, False)
+        assert studies.preferences() == selected
+        assert "3/34" in studies.checks["macd"].text()
+        studies.render(194, None, True)
+        assert studies.preferences() == selected
+
+
+def test_chart_multi_panel_stable_axes_resize_and_open_candle():
+    from dataclasses import replace
+
+    from PyQt5 import QtCore, QtWidgets
+
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.chart_view import (
+        ChartIndicatorPanel,
+        ChartOverlaySeries,
+        ChartView,
+    )
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    view = ChartView()
+    view.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    view.set_workspace_locale("fr_FR")
+    view._plot.setMinimumHeight(155)
+    view.resize(600, 700)
+    view.show()
+    bars = [
+        ChartCandleUpdate("CFD", "1MINUTE", i * 60_000, 10 + i, 100 if i == 2 else 11 + i,
+                          9 + i, 10 + i)
+        for i in range(90)
+    ]
+    try:
+        view.set_chart_updates(bars)
+        assert view.display_bar_count() == 18
+        first = view._display_bars[0]
+        assert (first.open, first.high, first.low, first.close) == (10, 100, 9, 14)
+        curve = ChartOverlaySeries("courbe", ((0, 5.), (300_000, 6.)), "#ffffff")
+        rsi = ChartIndicatorPanel("RSI", (curve,), 0., 100.)
+        atr = ChartIndicatorPanel("ATR", (curve,), 0., 7.)
+        view.set_analysis_overlays((), (), rsi, extra_panels=(atr,))
+        app.processEvents()
+        view._on_zoom_requested(.8)
+        view._on_pan_requested(1.)
+        center = view._view_center_x
+        items = view._indicator_curve_items
+        assert len(items) == 2
+        top, lower = (widget for widget, _ in view._indicator_widgets)
+        assert top.viewRange()[1] == [0., 100.]
+        assert lower.viewRange()[1] == [0., 7.]
+        assert top.viewRange()[0] == lower.viewRange()[0] == view._plot.viewRange()[0]
+        view._plots.setSizes([320, 0, 90])
+        assert view._plots.sizes()[1] == 0
+        bars[-1] = replace(bars[-1], high=103., close=102.)
+        view.set_chart_updates(bars, preserve_view=True)
+        assert view._indicator_curve_items == items
+        assert view._plots.sizes()[1] == 0
+        assert view._view_center_x == center and view._manual_zoom
+        view._plots.setSizes([200, 150, 100])
+        assert view._plots.sizes()[1] > view._plots.sizes()[2]
+        # A rolling window drops its oldest M5 but the cursor and zoom follow time.
+        bar = view._display_bars[8]
+        point = view._plot.plotItem.vb.mapViewToScene(QtCore.QPointF(8, bar.close))
+        view._on_mouse_moved(point)
+        assert view._hover_state_bar_timestamp_ms == bar.timestamp_ms
+        anchor = view.viewport_anchor()
+        assert anchor is not None
+        view.set_chart_updates(bars[5:], preserve_view=True)
+        assert view._view_center_x == center - 1 and view._view_span_x == anchor.span
+        assert view._hover_vline.isVisible() and view._hover_vline.value() == 7
+        assert view._hover_state_bar_timestamp_ms == bar.timestamp_ms
+        view.clear_selected_product()
+        assert not view._indicator_curve_items
+        assert top.isHidden() and lower.isHidden()
+    finally:
+        view.close()
+
+
 def test_price_basis_change_reloads_selected_product_history_once(monkeypatch, tmp_path) -> None:
     from PyQt5 import QtWidgets
 

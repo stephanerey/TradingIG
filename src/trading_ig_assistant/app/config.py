@@ -151,6 +151,8 @@ class WorkspaceState:
     sidebar_collapsed: bool = False
     theme: str = "dark"
     locale: str = "fr_FR"
+    # Missing uses the chart defaults. An explicit empty selection hides every study.
+    chart_studies: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.window_width is not None and self.window_width <= 0:
@@ -182,6 +184,7 @@ class WorkspaceState:
             "sidebar_collapsed": self.sidebar_collapsed,
             "theme": self.theme,
             "locale": self.locale,
+            "chart_studies": list(self.chart_studies) if self.chart_studies is not None else None,
         }
 
     @classmethod
@@ -190,6 +193,7 @@ class WorkspaceState:
         height = data.get("window_height")
         sizes = data.get("splitter_sizes", [])
         active_subtabs = data.get("active_subtabs", {})
+        studies = data.get("chart_studies")
         try:
             parsed_width = int(width) if width is not None else None
             parsed_height = int(height) if height is not None else None
@@ -213,6 +217,10 @@ class WorkspaceState:
                 active_subtabs=parsed_subtabs,
                 sidebar_collapsed=bool(data.get("sidebar_collapsed", False)),
                 theme=str(data.get("theme", "dark")),
+                chart_studies=(
+                    tuple(studies) if isinstance(studies, list)
+                    and all(isinstance(s, str) for s in studies) else None
+                ),
                 locale=str(data.get("locale", "fr_FR")),
             )
         except (TypeError, ValueError):

@@ -1,0 +1,2148 @@
+{
+  "origine": "France 40 fictif, horloge UTC fixe, transports GPT et IG remplacés",
+  "résultats": [
+    {
+      "cas": "achat",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:01+00:00",
+          "mode": "AUTO",
+          "état": "Terminé",
+          "motif": "Position relue · protections confirmées",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:02+00:00",
+          "mode": "OBSERVE",
+          "état": "Terminé",
+          "motif": "exécuté",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:02+00:00",
+          "mode": "OBSERVE",
+          "état": "Terminé",
+          "motif": "exécuté",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8319.0",
+        "spread": "1.5",
+        "budget": "16.0000",
+        "size": "0.5",
+        "gross": "31.25",
+        "cost": "1.25",
+        "net": "30.00",
+        "risk": "15.00",
+        "ratio": "2",
+        "reasons": []
+      },
+      "affichage": "Position relue · protections confirmées\n2 clôture(s) M5 BID > 8315 2/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket archivé\nASK maximal après frais et risque 8 319 · Prix de calcul 8 319,00\nQuantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR\nGain brut 31,25 EUR · Coûts cible 1,25 EUR (4,00 %)\nPerte au stop 15,00 EUR · Gain net 30,00 EUR\nGain / risque 2,000000 · Équilibre binaire 33,33 %\nSpread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR\nCommissions entrée / sortie 0,00 EUR / 0,00 EUR\nFinancement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR\nSupplément de change cible / stop 0,00 EUR / 0,00 EUR\nCoûts au stop 1,25 EUR · Perte défavorable 15,50 EUR\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "post": {
+        "currencyCode": "EUR",
+        "direction": "BUY",
+        "epic": "IX.D.FRANCE40.TEST.IP",
+        "expiry": "-",
+        "forceOpen": true,
+        "guaranteedStop": false,
+        "orderType": "MARKET",
+        "size": 0.5,
+        "timeInForce": "FILL_OR_KILL",
+        "trailingStop": false,
+        "stopLevel": 8290.0,
+        "limitLevel": 8380.0
+      },
+      "HTTP_IG": [
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/session"
+        ],
+        [
+          "POST",
+          "/positions/otc"
+        ],
+        [
+          "GET",
+          "/confirms/<ref>"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ]
+      ],
+      "après_reconnexion": {
+        "mode": "OBSERVE",
+        "positions_protégées": 1
+      },
+      "écritures_IG_fictives": 1,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "réservé",
+        "envoi",
+        "accepté",
+        "position relue",
+        "protection",
+        "exécuté",
+        "suivi",
+        "retour en observation",
+        "suivi",
+        "ouverture de séance"
+      ]
+    },
+    {
+      "cas": "vente",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID < 8323  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID < 8323",
+          "progression": "2 clôture(s) M5 BID < 8323  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID < 8323",
+          "progression": "2 clôture(s) M5 BID < 8323  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID < 8323  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:01+00:00",
+          "mode": "AUTO",
+          "état": "Terminé",
+          "motif": "Position relue · protections confirmées",
+          "progression": "2 clôture(s) M5 BID < 8323  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:02+00:00",
+          "mode": "OBSERVE",
+          "état": "Terminé",
+          "motif": "exécuté",
+          "progression": "2 clôture(s) M5 BID < 8323  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:02+00:00",
+          "mode": "OBSERVE",
+          "état": "Terminé",
+          "motif": "exécuté",
+          "progression": "2 clôture(s) M5 BID < 8323  2/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "76f948014302e5267a979a00a7474b95c337337623a5f5aaff41f4366000fe02",
+        "sha256_corps_réponse": "1138ef28e22da47c92d3c4be6afaa5d01eb5485d99ed19581268c0191e542611",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "SELL",
+            "entry": "8318",
+            "stop": "8348",
+            "target": "8258",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": ">",
+              "threshold": "8340",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": "<",
+                "threshold": "8323",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "lower_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "lower_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "97acab9ef5643968042d3969",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8322
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8321
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8319.0,
+        8320.5
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8319.0",
+        "spread": "1.5",
+        "budget": "16.0000",
+        "size": "0.5",
+        "gross": "31.25",
+        "cost": "1.25",
+        "net": "30.00",
+        "risk": "15.00",
+        "ratio": "2",
+        "reasons": []
+      },
+      "affichage": "Position relue · protections confirmées\n2 clôture(s) M5 BID < 8323 2/2\nBorne du plan 8 318,00 · Stop ASK 8 348,00 · Limite ASK 8 258,00\nInvalidation · 1 clôture(s) M5 BID > 8340\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket archivé\nBID minimal après frais et risque 8 319 · Prix de calcul 8 319,00\nQuantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR\nGain brut 31,25 EUR · Coûts cible 1,25 EUR (4,00 %)\nPerte au stop 15,00 EUR · Gain net 30,00 EUR\nGain / risque 2,000000 · Équilibre binaire 33,33 %\nSpread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR\nCommissions entrée / sortie 0,00 EUR / 0,00 EUR\nFinancement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR\nSupplément de change cible / stop 0,00 EUR / 0,00 EUR\nCoûts au stop 1,25 EUR · Perte défavorable 15,50 EUR\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision 97acab9ef5643968042d3969\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, lower_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "post": {
+        "currencyCode": "EUR",
+        "direction": "SELL",
+        "epic": "IX.D.FRANCE40.TEST.IP",
+        "expiry": "-",
+        "forceOpen": true,
+        "guaranteedStop": false,
+        "orderType": "MARKET",
+        "size": 0.5,
+        "timeInForce": "FILL_OR_KILL",
+        "trailingStop": false,
+        "stopLevel": 8348.0,
+        "limitLevel": 8258.0
+      },
+      "HTTP_IG": [
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/accounts"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ],
+        [
+          "GET",
+          "/markets/IX.D.FRANCE40.TEST.IP"
+        ],
+        [
+          "GET",
+          "/session"
+        ],
+        [
+          "POST",
+          "/positions/otc"
+        ],
+        [
+          "GET",
+          "/confirms/<ref>"
+        ],
+        [
+          "GET",
+          "/positions"
+        ],
+        [
+          "GET",
+          "/workingorders"
+        ]
+      ],
+      "après_reconnexion": {
+        "mode": "OBSERVE",
+        "positions_protégées": 1
+      },
+      "écritures_IG_fictives": 1,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "réservé",
+        "envoi",
+        "accepté",
+        "position relue",
+        "protection",
+        "exécuté",
+        "suivi",
+        "retour en observation",
+        "suivi",
+        "ouverture de séance"
+      ]
+    },
+    {
+      "cas": "ratio",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:01+00:00",
+          "mode": "AUTO",
+          "état": "Refusé",
+          "motif": "Ratio net insuffisant · ASK maximal admissible 8319 avec ces hypothèses · 29.5/15.5 < 2",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8318.5,
+        8320.0
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8320.0",
+        "spread": "1.5",
+        "budget": "16.0000",
+        "size": "0.5",
+        "gross": "30.75",
+        "cost": "1.25",
+        "net": "29.50",
+        "risk": "15.50",
+        "ratio": "1.9032258064516129032258064516129032258064516129032258064516129032258064516129032",
+        "reasons": [
+          "Ratio net insuffisant · ASK maximal admissible 8319 avec ces hypothèses · 29.5/15.5 < 2"
+        ]
+      },
+      "affichage": "Ratio net insuffisant · ASK maximal admissible 8319 avec ces hypothèses · 29.5/15.5 < 2\n2 clôture(s) M5 BID > 8315 0/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket conditionnel\nRatio net insuffisant · ASK maximal admissible 8 319 avec ces hypothèses\nRatio net insuffisant · ASK maximal admissible 8319 avec ces hypothèses · 29.5/15.5 < 2\nASK maximal après frais et risque 8 319 · Prix de calcul 8 320,00\nQuantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR\nGain brut 30,75 EUR · Coûts cible 1,25 EUR (4,07 %)\nPerte au stop 15,50 EUR · Gain net 29,50 EUR\nGain / risque 1,903226 · Équilibre binaire 34,44 %\nSpread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR\nCommissions entrée / sortie 0,00 EUR / 0,00 EUR\nFinancement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR\nSupplément de change cible / stop 0,00 EUR / 0,00 EUR\nCoûts au stop 1,25 EUR · Perte défavorable 16,00 EUR\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "observation",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "OBSERVE",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "OBSERVE",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "OBSERVE",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "OBSERVE",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:01+00:00",
+          "mode": "OBSERVE",
+          "état": "Admissible",
+          "motif": "Observation · aucune transmission",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "0",
+        "état": "Disponible",
+        "motifs": [
+          "Aucune autorisation de séance pour IG"
+        ]
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8319.0",
+        "spread": "1.5",
+        "budget": "16.0000",
+        "size": "0.5",
+        "gross": "31.25",
+        "cost": "1.25",
+        "net": "30.00",
+        "risk": "15.00",
+        "ratio": "2",
+        "reasons": []
+      },
+      "affichage": "Observation · aucune transmission\n2 clôture(s) M5 BID > 8315 2/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket conditionnel\nASK maximal après frais et risque 8 319 · Prix de calcul 8 319,00\nQuantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR\nGain brut 31,25 EUR · Coûts cible 1,25 EUR (4,00 %)\nPerte au stop 15,00 EUR · Gain net 30,00 EUR\nGain / risque 2,000000 · Équilibre binaire 33,33 %\nSpread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR\nCommissions entrée / sortie 0,00 EUR / 0,00 EUR\nFinancement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR\nSupplément de change cible / stop 0,00 EUR / 0,00 EUR\nCoûts au stop 1,25 EUR · Perte défavorable 15,50 EUR\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "capital absent",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:01+00:00",
+          "mode": "AUTO",
+          "état": "Refusé",
+          "motif": "Références absentes · sommet corrigé des flux · Couverture insuffisante · 50.0 pour 0 disponibles · Taille minimale trop grande · risque 15, budget 0 EUR",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": null,
+        "état": "Inconnu",
+        "motifs": [
+          "Références absentes · sommet corrigé des flux"
+        ]
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8319.0",
+        "spread": "1.5",
+        "budget": "0",
+        "size": "0",
+        "gross": null,
+        "cost": null,
+        "net": null,
+        "risk": null,
+        "ratio": null,
+        "reasons": [
+          "Références absentes · sommet corrigé des flux",
+          "Couverture insuffisante · 50.0 pour 0 disponibles",
+          "Taille minimale trop grande · risque 15, budget 0 EUR"
+        ]
+      },
+      "affichage": "Références absentes · sommet corrigé des flux · Couverture insuffisante · 50.0 pour 0 disponibles · Taille minimale trop grande · risque 15, budget 0 EUR\n2 clôture(s) M5 BID > 8315 0/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket conditionnel\nRéférences absentes · sommet corrigé des flux\nCouverture insuffisante · 50.0 pour 0 disponibles\nTaille minimale trop grande · risque 15, budget 0 EUR\nASK maximal après frais et risque — · Prix de calcul 8 319,00\nQuantité 0,00 · Couverture — · Budget 0,00 EUR\nGain brut — · Coûts cible — (—)\nPerte au stop — · Gain net —\nGain / risque — · Équilibre binaire —\nSpread inclus 1,50 pt · — · Glissement —\nCommissions entrée / sortie — / —\nFinancement — · Change — · Autres —\nSupplément de change cible / stop — / —\nCoûts au stop — · Perte défavorable —\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "WAIT",
+      "chronologie": [],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "41d5da0c6dedb82417e44d25f93b206923c62b36fef0dc0bdb8ffd88fa4e6aba",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WAIT",
+              "reason": "Attendre la prochaine structure.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": null
+        }
+      },
+      "contrôle": {
+        "plans": 0,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "motif_et_suite": "Nouvelle attente · Attendre la prochaine structure.",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "affichage": "Attente GPT · Attendre la prochaine structure.\nAucun plan actif. Réexamen à la prochaine analyse autorisée.",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "attente GPT"
+      ]
+    },
+    {
+      "cas": "REQUEST_LEVEL",
+      "chronologie": [],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "18b72238c74befccafd05087a9cd8c4e6ba9ddc506c372cbbc7934a2c0921611",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "REQUEST_LEVEL",
+              "reason": "Vérifier le prochain obstacle documenté.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": null
+        }
+      },
+      "contrôle": {
+        "plans": 0,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "motif_et_suite": "Niveau demandé · Calcul non codé · Préciser NEXT_RESISTANCE ou NEXT_SUPPORT et citer une zone ou une bougie.",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "affichage": "Niveau demandé · aucune ouverture\nCalcul non codé · Préciser NEXT_RESISTANCE ou NEXT_SUPPORT et citer une zone ou une bougie.",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "niveau demandé"
+      ]
+    },
+    {
+      "cas": "avis expiré",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T13:15:01+00:00",
+          "mode": "AUTO",
+          "état": "Terminé",
+          "motif": "Échéance atteinte · nouvel avis requis",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T13:15:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "affichage": "Échéance atteinte · nouvel avis requis\n2 clôture(s) M5 BID > 8315 2/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket archivé\nEn attente des prix ou des paramètres financiers du contrat.\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "expiré",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "M5 incomplète",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:01+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:05:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "ticket": {
+        "entry": "8319.00",
+        "spread": "1.50",
+        "budget": "16.0000",
+        "size": "0.5",
+        "gross": "31.250",
+        "cost": "1.250",
+        "net": "30.000",
+        "risk": "15.000",
+        "ratio": "2",
+        "reasons": []
+      },
+      "affichage": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315\n2 clôture(s) M5 BID > 8315 1/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket conditionnel\nASK maximal après frais et risque 8 319 · Prix de calcul 8 319,00\nQuantité 0,50 · Couverture 50,00 EUR · Budget 16,00 EUR\nGain brut 31,25 EUR · Coûts cible 1,25 EUR (4,00 %)\nPerte au stop 15,00 EUR · Gain net 30,00 EUR\nGain / risque 2,000000 · Équilibre binaire 33,33 %\nSpread inclus 1,50 pt · 0,75 EUR · Glissement 0,50 EUR\nCommissions entrée / sortie 0,00 EUR / 0,00 EUR\nFinancement 0,00 EUR · Change 0,00 EUR · Autres 0,00 EUR\nSupplément de change cible / stop 0,00 EUR / 0,00 EUR\nCoûts au stop 1,25 EUR · Perte défavorable 15,50 EUR\nUn stop non garanti peut être dépassé. Équilibre théorique pour deux issues fixes.\nProfil 2d33443efa · Conditions 7d225662dbca\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "prix périmé",
+      "chronologie": [
+        {
+          "utc": "2026-12-22T09:00:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Attendre la confirmation",
+          "progression": "2 clôture(s) M5 BID > 8315  0/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:05:00+00:00",
+          "mode": "AUTO",
+          "état": "En attente",
+          "motif": "Confirmation incomplète · 2 clôture(s) M5 BID > 8315",
+          "progression": "2 clôture(s) M5 BID > 8315  1/2"
+        },
+        {
+          "utc": "2026-12-22T09:10:00+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Attendre une cotation fraîche postérieure",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        },
+        {
+          "utc": "2026-12-22T09:11:01+00:00",
+          "mode": "AUTO",
+          "état": "Confirmé",
+          "motif": "Cotation périmée, indisponible ou contrat hors ligne · attendre un nouveau BID/ASK simultané",
+          "progression": "2 clôture(s) M5 BID > 8315  2/2"
+        }
+      ],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "6515557d37329d93d0ed24083ed6382d4e6511a5d998ae6ab55d63ada940fa0c",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@20261216T2300Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 1,
+        "erreurs": []
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "révision_affichée": "f29aec14b98d112ae520fd32",
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:11:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8318.0,
+        8319.5
+      ],
+      "propositions_scanner_V1": 0,
+      "affichage": "Cotation périmée, indisponible ou contrat hors ligne · attendre un nouveau BID/ASK simultané\n2 clôture(s) M5 BID > 8315 2/2\nBorne du plan 8 320,00 · Stop BID 8 290,00 · Limite BID 8 380,00\nInvalidation · 1 clôture(s) M5 BID < 8298\nEntrée avant 14h15 Paris · Horizon 120 min\nRéexamen 10h30 · IX.D.FRANCE40.TEST.IP · -\nTicket conditionnel\nEn attente des prix ou des paramètres financiers du contrat.\nCassure · Mèche M15 et extrême H1. Attendre deux clôtures strictes.\nRévision f29aec14b98d112ae520fd32\nRéférences · H1@20261216T2300Z, H1@20261217T0100Z, upper_rejection:M15@20261222T0830Z, M15@20261222T0830Z, M5@20261222T0855Z, H4@20261222T0300Z",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode",
+        "analyse",
+        "suivi",
+        "suivi",
+        "suivi",
+        "suivi"
+      ]
+    },
+    {
+      "cas": "preuve inconnue",
+      "chronologie": [],
+      "synthèse": {
+        "sha256_corps_requête": "22d6635653bf096e8b1f76b777a5dc0f87354de541c7c04f082ba0befb13795a",
+        "sha256_corps_réponse": "38d872c2d3d82e5ce27d20d51dc74f356db482d112084298fa85e6e6f56cb847",
+        "réponse_fictive": {
+          "market": "FRANCE_40",
+          "epic": "IX.D.FRANCE40.TEST.IP",
+          "expiry": "-",
+          "observations": [
+            {
+              "field": "bias",
+              "value": "NEUTRAL",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "action",
+              "value": "WATCH",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "trend",
+              "value": "H4 et H1 en consolidation",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            },
+            {
+              "field": "counter",
+              "value": "Un faux départ invaliderait la cassure.",
+              "reason": "Rejet M15 à confirmer par clôtures M5.",
+              "evidence": [
+                "M15@20261222T0830Z",
+                "M5@20261222T0855Z",
+                "H4@20261222T0300Z"
+              ],
+              "expires_at": "2026-12-22T13:15:00+00:00"
+            }
+          ],
+          "contracts": [],
+          "plan": {
+            "direction": "BUY",
+            "entry": "8320",
+            "stop": "8290",
+            "target": "8380",
+            "invalidation": {
+              "kind": "CLOSE",
+              "side": "BID",
+              "operator": "<",
+              "threshold": "8298",
+              "count": 1,
+              "upper": null,
+              "timeframe": "M5",
+              "event_id": null,
+              "group": 0
+            },
+            "steps": [
+              {
+                "kind": "CLOSE",
+                "side": "BID",
+                "operator": ">",
+                "threshold": "8315",
+                "count": 2,
+                "upper": null,
+                "timeframe": "M5",
+                "event_id": null,
+                "group": 0
+              }
+            ],
+            "valid_from": "2026-12-22T09:00:00+00:00",
+            "expires_at": "2026-12-22T13:15:00+00:00",
+            "thesis_until": "2026-12-22T14:00:00+00:00",
+            "advice_until": "2026-12-22T13:15:00+00:00",
+            "review_at": "2026-12-22T09:30:00+00:00",
+            "horizon_minutes": 120,
+            "reconfirm": true,
+            "scenario": "breakout",
+            "zone_id": "upper_rejection:M15@20261222T0830Z",
+            "evidence": [
+              "H1@19000101T0900Z",
+              "H1@20261217T0100Z",
+              "upper_rejection:M15@20261222T0830Z",
+              "M15@20261222T0830Z",
+              "M5@20261222T0855Z",
+              "H4@20261222T0300Z"
+            ],
+            "rationale": "Mèche M15 et extrême H1. Attendre deux clôtures strictes."
+          }
+        }
+      },
+      "contrôle": {
+        "plans": 0,
+        "erreurs": [
+          "FRANCE_40 · bougie inconnue"
+        ]
+      },
+      "préparation": {
+        "budget_théorique": "16.0000",
+        "mobilisable": "16.0000",
+        "état": "Disponible",
+        "motifs": []
+      },
+      "clôtures_M5_BID": [
+        [
+          "2026-12-22T09:05:00+00:00",
+          8316
+        ],
+        [
+          "2026-12-22T09:10:00+00:00",
+          8318
+        ]
+      ],
+      "instant_du_contrôle": "2026-12-22T09:10:01+00:00",
+      "dernière_paire_BID_ASK": [
+        8317.5,
+        8319.0
+      ],
+      "propositions_scanner_V1": 0,
+      "affichage": "Plan écarté · FRANCE_40 · bougie inconnue\nAttendre des preuves vérifiées.",
+      "écritures_IG_fictives": 0,
+      "journal": [
+        "ouverture de séance",
+        "hypothèses",
+        "retour en observation",
+        "demande de mode",
+        "mode"
+      ]
+    }
+  ]
+}

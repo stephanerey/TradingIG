@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from test_openai_market_plans import _neutral_advice
 from test_qt_market_plans_controller import _NOW, _analysis
 from test_qt_market_plans_controller import workspace as workspace
 
@@ -86,6 +87,8 @@ def _captured_requests(dossier):
             }]
         else:
             report = asdict(_analysis(dossier, model="fixture"))
+            for row in report["plans"]:
+                row["advice"] = _neutral_advice()
             output = [{"type": "message", "content": [{
                 "type": "output_text", "text": json.dumps(report),
             }]}]

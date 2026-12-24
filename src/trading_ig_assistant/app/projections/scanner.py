@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from trading_ig_assistant.app.projections.common import Availability, DataProvenance
+from trading_ig_assistant.services.demo_decision import Frame
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,9 @@ class ScannerSignalVM:
     generated_at_utc: datetime
     valid_until_utc: datetime
     cost_provenance: tuple[str, ...] = ()
+    quality_veto: bool = False
+    cost_issue: str = ""
+    technical_score: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,7 @@ class ScannerMarketRowVM:
     selected_signal_id: str | None = None
     reference_chart_provenance: DataProvenance | None = None
     ranking_score: Decimal | None = None
+    demo_frame: Frame | None = None
 
 
 @dataclass(frozen=True)

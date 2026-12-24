@@ -42,7 +42,9 @@ from trading_ig_assistant.domain.markets import CanonicalUnderlyingId
 from trading_ig_assistant.domain.products import AssetClass, ProductDirection, ProductType
 from trading_ig_assistant.services.cfd_commission import resolve_cash_cfd_fee
 from trading_ig_assistant.services.cfd_fx import cfd_fx_rate
+from trading_ig_assistant.services.demo_calendar import material_calendar as _is_material_calendar
 from trading_ig_assistant.services.manual_demo_execution import DemoQuote
+from trading_ig_assistant.services.market_news_relevance import monetary_policy_change
 from trading_ig_assistant.services.market_plan_service import update_market_plan
 from trading_ig_assistant.services.market_plan_sources import trusted_market_source
 from trading_ig_assistant.services.market_sentiment_service import (
@@ -60,14 +62,6 @@ _HORIZON = SENTIMENT_HORIZONS[SentimentHorizon.INTRADAY]
 _MAX_MARKET_BYTES = 6_100
 _MAX_SOURCE_BYTES = 790
 _MAX_EVENTS = 8
-_MATERIAL = re.compile(
-    r"fomc meeting|fomc press conference|fomc rate decision|flash estimate inflation euro area|"
-    r"monetary policy decision|interest rate decision|"
-    r"employment situation|nonfarm payroll|consumer price index|inflation \(hicp\)|"
-    r"gross domestic product.*advance estimate|weekly petroleum status report|"
-    r"opec.*(?:meeting|decision)",
-    re.IGNORECASE,
-)
 _NEWS_TRIGGER = re.compile(
     r"sanc(?:tion|ción)|tariff|ceasefire|oil supply|embargo|strait of hormuz|"
     r"tarif douanier|cessez.le.feu|d[ée]troit d.ormuz|surprise rate|"
@@ -152,7 +146,30 @@ def _plan_events(watch: MarketWatchSnapshot, now: datetime) -> tuple[WatchItem, 
     return tuple(items.values())
 
 
-def material_news_ids(watch: MarketWatchSnapshot | None, now: datetime) -> frozenset[str]:
+def revised_advice_markets(
+    previous: MarketWatchSnapshot | None, current: MarketWatchSnapshot,
+    cited: set[str], now: datetime,
+) -> set[str]:
+    """An official correction supersedes even a non-triggering title."""
+    if not previous or previous is current or not cited:
+        return set()
+    old = {item.item_id: item for item in _plan_events(previous, now)}
+    affected = set()
+    for item in _plan_events(current, now):
+        prior = old.get(item.item_id)
+        if item.verification != "official":
+            continue
+        if prior and item != prior and _source_id(prior) in cited and (
+            prior.markets != item.markets or _source_id(prior) != _source_id(item)
+        ):
+            affected.update(market.value for market in prior.markets)
+    return affected
+
+
+def material_news_ids(
+    watch: MarketWatchSnapshot | None, now: datetime, *,
+    market: CanonicalUnderlyingId | None = None,
+) -> frozenset[str]:
     if watch is None or not watch.running or watch.error:
         return frozenset()
     # The scheduled instant invalidates pre-event research once. This phase is only
@@ -162,7 +179,7 @@ def material_news_ids(watch: MarketWatchSnapshot | None, now: datetime) -> froze
             ":due" if item.scheduled_at_utc is not None and item.scheduled_at_utc <= now else ""
         )
         for item in _plan_events(watch, now)
-        if item.markets
+        if item.markets and (market is None or market in item.markets)
         and (
             (
                 _is_material_calendar(item)
@@ -335,17 +352,10 @@ def _received(item: WatchItem) -> datetime:
     return item.evidence_received_at_utc or item.observed_at_utc
 
 
-def _is_material_calendar(item: WatchItem) -> bool:
-    return (
-        item.verification == "official"
-        and item.source_url is not None
-        and _is_calendar(item)
-        and _MATERIAL.search(item.title) is not None
-    )
-
-
 def _is_material_news(item: WatchItem) -> bool:
-    return not _is_calendar(item) and _NEWS_TRIGGER.search(item.title) is not None
+    return not _is_calendar(item) and (
+        _NEWS_TRIGGER.search(item.title) is not None or monetary_policy_change(item)
+    )
 
 
 def _is_calendar(item: WatchItem) -> bool:
@@ -520,6 +530,9 @@ def source_entry(item: WatchItem) -> dict[str, object] | None:
         "url": url,
         "source": _bounded_text(item.source, 80),
         "verification": item.verification,
+        "category": item.category.value,
+        "available_at_utc": _date(_received(item)),  # Local evidence, not inferred publication.
+        "title_complete": title == " ".join(item.title.split()),
         "published_at_utc": _date(item.published_at_utc),
         "published_date": _date(item.published_date),
         "updated_at_utc": _date(item.updated_at_utc),
@@ -532,9 +545,14 @@ def source_entry(item: WatchItem) -> dict[str, object] | None:
         "material": _is_material_calendar(item) or _is_material_news(item),
     }
     data = {key: value for key, value in data.items() if value is not None}
+    # Preserve the individual dates and attested figures ahead of duplicate labels.
+    for field in ("available_at_utc", "category", "source"):
+        if _packet_size(data) > _MAX_SOURCE_BYTES:
+            data.pop(field, None)
     excess = _packet_size(data) - _MAX_SOURCE_BYTES
     if excess > 0:
-        data["title"] = _bounded_text(title, max(24, len(title.encode("utf-8")) - excess))
+        data["title"] = _bounded_text(title, max(24, len(title.encode("utf-8")) - excess - 1))
+        data["title_complete"] = False
     return data if _packet_size(data) <= _MAX_SOURCE_BYTES else None
 
 

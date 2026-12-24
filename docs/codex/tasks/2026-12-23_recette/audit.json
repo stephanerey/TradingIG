@@ -1,0 +1,2066 @@
+{
+  "nature": "Projection historique anonymisée, heures UTC, clôtures nominales calculées sur tous les identifiants avant agrégation. Un enregistrement peut figurer dans plusieurs dossiers.",
+  "fenêtre_UTC": [
+    "2026-12-22T20:21:06",
+    "2026-12-23T08:15:00"
+  ],
+  "compte_Observation": [
+    {
+      "début": "2026-12-22T20:23:10.322742+00:00",
+      "dernier": "2026-12-22T22:59:49.337911+00:00",
+      "relevés": 158,
+      "motifs": {
+        "Compte ou exposition non rapprochés": 2,
+        "Référence de jour, semaine ou sommet absente": 158
+      },
+      "plafonds_à_zéro": 158
+    },
+    {
+      "début": "2026-12-22T23:00:49.738994+00:00",
+      "dernier": "2026-12-23T06:59:59.110109+00:00",
+      "relevés": 477,
+      "motifs": {
+        "Référence de jour, semaine ou sommet absente": 477
+      },
+      "plafonds_à_zéro": 477
+    },
+    {
+      "début": "2026-12-23T07:00:59.234372+00:00",
+      "dernier": "2026-12-23T08:14:13.440168+00:00",
+      "relevés": 74,
+      "motifs": {
+        "Référence de jour, semaine ou sommet absente": 74
+      },
+      "plafonds_à_zéro": 74
+    }
+  ],
+  "catalogue_enregistré": [
+    {
+      "at": "2026-12-22T20:23:09.982308Z",
+      "source": "batch_v2",
+      "données": {
+        "instrument": {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "currencies": [
+            {
+              "code": "USD",
+              "isDefault": false
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "TRADEABLE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 0.2
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 4.0
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-22T20:23:09.983817Z",
+      "source": "batch_v2",
+      "données": {
+        "instrument": {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "currencies": [
+            {
+              "code": "USD",
+              "isDefault": false
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "TRADEABLE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 0.1
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 1.0
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-22T20:23:09.990658Z",
+      "source": "batch_v2",
+      "données": {
+        "instrument": {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "currencies": [
+            {
+              "code": "EUR",
+              "isDefault": true
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "TRADEABLE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 0.5
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 4.0
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-22T20:23:09.996204Z",
+      "source": "batch_v2",
+      "données": {
+        "instrument": {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "currencies": [
+            {
+              "code": "EUR",
+              "isDefault": true
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "OFFLINE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 1.0
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 24.0
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-22T20:23:10.112385Z",
+      "source": "detail_v3",
+      "données": {
+        "instrument": {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "currencies": [
+            {
+              "code": "USD",
+              "isDefault": false
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "TRADEABLE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 0.2
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 4.0
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-22T20:23:10.218203Z",
+      "source": "detail_v3",
+      "données": {
+        "instrument": {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "currencies": [
+            {
+              "code": "USD",
+              "isDefault": false
+            }
+          ],
+          "contractSize": "1",
+          "unit": "CONTRACTS",
+          "lotSize": 1.0,
+          "valueOfOnePip": "1.00"
+        },
+        "état": "TRADEABLE",
+        "règles": {
+          "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+          "maxStopOrLimitDistance": {
+            "unit": "PERCENTAGE",
+            "value": 75.0
+          },
+          "minDealSize": {
+            "unit": "POINTS",
+            "value": 0.1
+          },
+          "minNormalStopOrLimitDistance": {
+            "unit": "POINTS",
+            "value": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "appels_IA": [
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 26.32799999997951,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:23:54.336356+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 82.03099999995902,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:24:20.824608+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 21.5,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:40:43.358185+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 78.28100000007544,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:41:04.998924+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 23.266000000061467,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:57:23.933101+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 74.07800000009593,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-22T20:57:47.369328+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 26.280999999959022,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:00:01.171823+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 87.09399999992456,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:00:27.608972+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 28.234000000054948,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:17:10.314383+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 79.76599999994505,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:17:38.695986+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 27.17200000002049,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:34:19.237195+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 77.51500000001397,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:34:46.553893+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 23.515999999945052,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:51:28.446727+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 83.75,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T07:51:52.109166+00:00"
+    },
+    {
+      "kind": "plans_web",
+      "delivery": "received",
+      "validation": "VALID",
+      "duration_seconds": 23.98499999998603,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T08:08:37.309294+00:00"
+    },
+    {
+      "kind": "plans_structured",
+      "delivery": "received",
+      "validation": "PARTIAL",
+      "duration_seconds": 69.25,
+      "model": "gpt-6.3-astra",
+      "origin": "automatic",
+      "started_at_utc": "2026-12-23T08:09:01.457298+00:00"
+    }
+  ],
+  "comptages_bougies": {
+    "H1": 2985,
+    "H4": 467,
+    "M15": 1152,
+    "M5": 864
+  },
+  "clôtures_postérieures": 0,
+  "cycles": [
+    {
+      "début": "2026-12-22T20:23:53.851157+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-22T20:24:20.681475+00:00",
+      "réception_des_observations": "2026-12-22T20:25:42.884181Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-22T20:25:43.327225Z",
+      "durée": 109.468,
+      "validation_cycle": "validated",
+      "champs_conservés": 54,
+      "erreurs": 12,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 283,
+          "sent": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0815Z",
+            "M5": "M5@20261222T1720Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2015Z",
+              "2026-12-22T20:20:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 40
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 14,
+          "sent": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261215T0000Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0815Z",
+            "M5": "M5@20261222T1720Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2015Z",
+              "2026-12-22T20:20:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 11
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261214T2300Z",
+            "M15": "M15@20261222T0800Z",
+            "M5": "M5@20261222T1715Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1100Z",
+              "2026-12-22T15:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2015Z",
+              "2026-12-22T20:20:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 4,
+            "H1": 17
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-22T20:40:43.007296+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-22T20:41:04.863037+00:00",
+      "réception_des_observations": "2026-12-22T20:42:23.303924Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-22T20:42:23.634016Z",
+      "durée": 100.61,
+      "validation_cycle": "validated",
+      "champs_conservés": 53,
+      "erreurs": 11,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 283,
+          "sent": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0815Z",
+            "M5": "M5@20261222T1735Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2035Z",
+              "2026-12-22T20:40:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 40
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 14,
+          "sent": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261215T0000Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0815Z",
+            "M5": "M5@20261222T1735Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2035Z",
+              "2026-12-22T20:40:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 11
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261214T2300Z",
+            "M15": "M15@20261222T0800Z",
+            "M5": "M5@20261222T1730Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1100Z",
+              "2026-12-22T15:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2000Z",
+              "2026-12-22T20:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2035Z",
+              "2026-12-22T20:40:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 4,
+            "H1": 17
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-22T20:57:23.573183+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-22T20:57:47.228420+00:00",
+      "réception_des_observations": "2026-12-22T20:59:01.467184Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-22T20:59:01.806724Z",
+      "durée": 98.219,
+      "validation_cycle": "validated",
+      "champs_conservés": 52,
+      "erreurs": 12,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 283,
+          "sent": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0830Z",
+            "M5": "M5@20261222T1750Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2030Z",
+              "2026-12-22T20:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2050Z",
+              "2026-12-22T20:55:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 40
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 14,
+          "sent": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261215T0000Z",
+            "H4": "H4@20261215T0300Z",
+            "M15": "M15@20261222T0830Z",
+            "M5": "M5@20261222T1750Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2030Z",
+              "2026-12-22T20:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2050Z",
+              "2026-12-22T20:55:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 124,
+            "H4": 20,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 11
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261214T2300Z",
+            "H4": "H4@20261214T2300Z",
+            "M15": "M15@20261222T0815Z",
+            "M5": "M5@20261222T1745Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T1900Z",
+              "2026-12-22T20:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1100Z",
+              "2026-12-22T15:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261222T2030Z",
+              "2026-12-22T20:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261222T2050Z",
+              "2026-12-22T20:55:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 140,
+            "H4": 26,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 4,
+            "H1": 17
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-23T07:00:00.682907+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-23T07:00:27.471133+00:00",
+      "réception_des_observations": "2026-12-23T07:01:54.735793Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-23T07:01:55.150453Z",
+      "durée": 114.453,
+      "validation_cycle": "validated",
+      "champs_conservés": 54,
+      "erreurs": 13,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 315,
+          "sent": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1100Z",
+            "M5": "M5@20261222T2320Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T2300Z",
+              "2026-12-23T00:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0000Z",
+              "2026-12-23T00:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0655Z",
+              "2026-12-23T07:00:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": false,
+          "coupures": {
+            "H4": 15,
+            "H1": 42
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261216T0000Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1730Z",
+            "M5": "M5@20261223T0400Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0645Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0655Z",
+              "2026-12-23T07:00:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 13
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 15,
+          "sent": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261215T2300Z",
+            "M15": "M15@20261222T1800Z",
+            "M5": "M5@20261223T0400Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0645Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0655Z",
+              "2026-12-23T07:00:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 5,
+            "H1": 19
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-23T07:17:09.943133+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-23T07:17:38.562640+00:00",
+      "réception_des_observations": "2026-12-23T07:18:58.475847Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-23T07:18:58.830139Z",
+      "durée": 108.875,
+      "validation_cycle": "validated",
+      "champs_conservés": 52,
+      "erreurs": 11,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 315,
+          "sent": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1115Z",
+            "M5": "M5@20261222T2335Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T2300Z",
+              "2026-12-23T00:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0700Z",
+              "2026-12-23T07:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0710Z",
+              "2026-12-23T07:15:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 42
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261216T0000Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1745Z",
+            "M5": "M5@20261223T0415Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0700Z",
+              "2026-12-23T07:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0710Z",
+              "2026-12-23T07:15:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 13
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 15,
+          "sent": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261215T2300Z",
+            "M15": "M15@20261222T1815Z",
+            "M5": "M5@20261223T0415Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0700Z",
+              "2026-12-23T07:15:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0710Z",
+              "2026-12-23T07:15:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 5,
+            "H1": 19
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-23T07:34:18.877399+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-23T07:34:46.421188+00:00",
+      "réception_des_observations": "2026-12-23T07:36:04.085340Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-23T07:36:04.494623Z",
+      "durée": 105.609,
+      "validation_cycle": "validated",
+      "champs_conservés": 45,
+      "erreurs": 22,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 315,
+          "sent": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1130Z",
+            "M5": "M5@20261222T2350Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T2300Z",
+              "2026-12-23T00:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0715Z",
+              "2026-12-23T07:30:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0725Z",
+              "2026-12-23T07:30:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 42
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261216T0000Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1800Z",
+            "M5": "M5@20261223T0430Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0715Z",
+              "2026-12-23T07:30:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0725Z",
+              "2026-12-23T07:30:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 13
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 15,
+          "sent": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261215T2300Z",
+            "M15": "M15@20261222T1830Z",
+            "M5": "M5@20261223T0430Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0715Z",
+              "2026-12-23T07:30:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0725Z",
+              "2026-12-23T07:30:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 5,
+            "H1": 19
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-23T07:51:28.082818+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-23T07:51:51.973862+00:00",
+      "réception_des_observations": "2026-12-23T07:53:15.869697Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-23T07:53:16.227634Z",
+      "durée": 108.14,
+      "validation_cycle": "validated",
+      "champs_conservés": 48,
+      "erreurs": 18,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 315,
+          "sent": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1145Z",
+            "M5": "M5@20261223T0010Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261222T2300Z",
+              "2026-12-23T00:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0730Z",
+              "2026-12-23T07:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0745Z",
+              "2026-12-23T07:50:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 118,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 42
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261216T0000Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1815Z",
+            "M5": "M5@20261223T0450Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0730Z",
+              "2026-12-23T07:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0745Z",
+              "2026-12-23T07:50:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 111,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 13
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 15,
+          "sent": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261215T2300Z",
+            "M15": "M15@20261222T1900Z",
+            "M5": "M5@20261223T0450Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0600Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0730Z",
+              "2026-12-23T07:45:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0745Z",
+              "2026-12-23T07:50:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 125,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 5,
+            "H1": 19
+          }
+        }
+      ]
+    },
+    {
+      "début": "2026-12-23T08:08:36.936081+00:00",
+      "modèle": "gpt-6.3-astra",
+      "envois": 2,
+      "dossier": "2026-12-23T08:09:01.316673+00:00",
+      "réception_des_observations": "2026-12-23T08:10:10.763211Z",
+      "appliqué": true,
+      "fin_du_cycle": "2026-12-23T08:10:11.121708Z",
+      "durée": 94.188,
+      "validation_cycle": "validated",
+      "champs_conservés": 44,
+      "erreurs": 17,
+      "marchés": [
+        {
+          "epic": "IX.D.CAC.IMF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 315,
+          "sent": {
+            "H1": 119,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "FRANCE_40",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1200Z",
+            "M5": "M5@20261223T0105Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0700Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261222T1500Z",
+              "2026-12-22T19:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0745Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0800Z",
+              "2026-12-23T08:05:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 119,
+            "H4": 15,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 15,
+            "H1": 43
+          }
+        },
+        {
+          "epic": "CS.D.CFEGOLD.CEF.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 13,
+          "sent": {
+            "H1": 112,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "CHART",
+            "CHART/M1"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "SPOT_GOLD",
+          "premiers": {
+            "H1": "H1@20261216T0000Z",
+            "H4": "H4@20261216T0300Z",
+            "M15": "M15@20261222T1830Z",
+            "M5": "M5@20261223T0505Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0700Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0745Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0800Z",
+              "2026-12-23T08:05:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 112,
+            "H4": 18,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 8,
+            "H1": 13
+          }
+        },
+        {
+          "epic": "EN.D.CL.FWE3.IP",
+          "expiry": "APR-27",
+          "basis": "BID",
+          "gap_count": 1,
+          "sent": {
+            "H1": 0,
+            "H4": 0,
+            "M15": 0,
+            "M5": 0
+          },
+          "provenance": [],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_CRUDE",
+          "premiers": {},
+          "derniers_et_clôtures": {},
+          "contrôlés": {},
+          "niveaux": 0,
+          "cotation": false,
+          "coupures": {
+            "H4": null,
+            "H1": null
+          }
+        },
+        {
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "basis": "BID",
+          "gap_count": 15,
+          "sent": {
+            "H1": 126,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "provenance": [
+            "PRICE",
+            "PRICE/M1",
+            "REST"
+          ],
+          "partial": true,
+          "degraded": false,
+          "marché": "US_TECH_100",
+          "premiers": {
+            "H1": "H1@20261215T2300Z",
+            "H4": "H4@20261215T2300Z",
+            "M15": "M15@20261222T1915Z",
+            "M5": "M5@20261223T0505Z"
+          },
+          "derniers_et_clôtures": {
+            "H1": [
+              "H1@20261223T0700Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "H4": [
+              "H4@20261223T0300Z",
+              "2026-12-23T07:00:00+00:00"
+            ],
+            "M15": [
+              "M15@20261223T0745Z",
+              "2026-12-23T08:00:00+00:00"
+            ],
+            "M5": [
+              "M5@20261223T0800Z",
+              "2026-12-23T08:05:00+00:00"
+            ]
+          },
+          "contrôlés": {
+            "H1": 126,
+            "H4": 22,
+            "M15": 48,
+            "M5": 36
+          },
+          "niveaux": 16,
+          "cotation": true,
+          "coupures": {
+            "H4": 5,
+            "H1": 19
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -93,6 +93,10 @@ class LedgerRow:
     stop_distance: Decimal | None = None
     limit_distance: Decimal | None = None
     can_edit_stop: bool = True
+    exit_price: Decimal | None = None
+    knock_out: Decimal | None = None
+    is_barrier: bool | None = None
+    mark_status: str = ""
 
 
 @dataclass(frozen=True)
@@ -229,6 +233,7 @@ _LEDGER_COLUMNS = (
 
 class TradingWorkspace(QtWidgets.QWidget):
     ledger_changed = QtCore.pyqtSignal()
+    position_marks_changed = QtCore.pyqtSignal()
     submit_requested = QtCore.pyqtSignal(tuple)
     pause_requested = QtCore.pyqtSignal()
     add_market_requested = QtCore.pyqtSignal()
@@ -526,6 +531,17 @@ class TradingWorkspace(QtWidgets.QWidget):
         self._render_ledger()
         if changed:
             self.ledger_changed.emit()
+
+    def set_position_marks(self, rows: tuple[LedgerRow, ...]) -> None:
+        """Only refresh quotes on the exact positions still displayed in this account."""
+        current = tuple(row for row in self._ledger if row.group == "open")
+        if rows == current or [row.id for row in rows] != [row.id for row in current]:
+            return
+        marks = iter(rows)
+        self._ledger = tuple(
+            next(marks) if row.group == "open" else row for row in self._ledger
+        )
+        self.position_marks_changed.emit()
 
     def ledger_snapshot(self) -> tuple[tuple[LedgerRow, ...], str]:
         return self._ledger, self._ledger_summary

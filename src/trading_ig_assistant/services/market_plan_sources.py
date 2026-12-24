@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 from trading_ig_assistant.domain.context_sources import ContextCategory
@@ -64,7 +65,50 @@ def _topic(title: str) -> str:
     return next((key for key, pattern in _CHANNELS.items() if pattern.search(title)), "")
 
 
-def _primary(url: str) -> bool:
+_VERIFY_TOPICS = (
+    (r"hormuz|ormuz|blockade|blocus", "geopolitics", "Ormuz, blocus et transport maritime"),
+    (r"sanctions?|embargo", "geopolitics", "Sanctions et embargos"),
+    (r"ceasefire|cessez le feu", "geopolitics", "Cessez-le-feu"),
+    (r"tariffs?|tarifs? douaniers?|export controls?", "trade", "Droits de douane et exportations"),
+    (r"oil supply|oil exports?|opec\w*|livraisons? de petrole", "energy", "Offre de pétrole"),
+    (r"interest rates?|funds rate|policy rates?|surprise rate", "policy", "Décision de taux"),
+    (r"semiconductors?|chips?|nvidia|tesla|apple", "tech", "Technologie et semi-conducteurs"),
+)
+
+
+def verification_leads(items: tuple[WatchItem, ...], now: datetime) -> dict[str, dict]:
+    """An unconfirmed story suggests a topic only, never a source or a direction."""
+    result = {}
+    for item in items:
+        received = item.evidence_received_at_utc or item.observed_at_utc
+        if (
+            not item.markets or not item.source_url or item.scheduled_at_utc or item.scheduled_date
+            or received > now or now - received >= FED_HOLD_BEFORE
+            or item.published_at_utc and item.published_at_utc <= now - _INTRADAY
+            or trusted_market_source(item.title, item.source_url, item.verification)
+        ):
+            continue
+        normalized = normalize_headline(item.title)
+        for pattern, topic, label in _VERIFY_TOPICS:
+            if not re.search(r"\b(?:" + pattern + r")\b", normalized):
+                continue
+            if topic == "tech" and not _ACTION.search(normalized):
+                continue
+            markets = sorted(m.value for m in item.markets if topic in _MARKET_TOPICS[m])
+            if not markets:
+                continue
+            # Reposts and platform changes for the same story spend no extra budget.
+            # Only these fixed labels are exported, never a social handle, link or post.
+            key = sha256(normalized.encode("utf-8")).hexdigest()
+            result[key] = {
+                "verification": "UNCONFIRMED", "topic": label, "markets": markets,
+                "received_at_utc": received.isoformat(),
+            }
+            break
+    return result
+
+
+def primary_market_url(url: str) -> bool:
     host = urlsplit(url).hostname or ""
     return any(host == name or host.endswith("." + name) for name in _PRIMARY)
 
@@ -114,7 +158,8 @@ def select_market_sources(
             else:
                 continue
             imminent = False
-        key = (not imminent, not _primary(item.source_url), -rank, age, title, item.item_id)
+        key = (not imminent, not primary_market_url(item.source_url), -rank, age,
+               title, item.item_id)
         ranked.append((key, topic, title, item))
     selected = []
     topics = set()
@@ -162,7 +207,7 @@ def research_leads(dossier: Mapping[str, object]) -> list[dict[str, object]]:
                     moment = datetime.fromisoformat(value)
                     freshness = -moment.replace(tzinfo=UTC).timestamp()
                     break
-        key = (not record.get("material"), not _primary(record["url"]), freshness,
+        key = (not record.get("material"), not primary_market_url(record["url"]), freshness,
                scheduled or "", title, record["source_id"])
         candidates.append((key, event, topic, lead))
     candidates.sort(key=lambda row: row[0])

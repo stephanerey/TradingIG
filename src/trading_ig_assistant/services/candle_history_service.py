@@ -81,6 +81,20 @@ class CandleHistoryService:
         view._session_sources = self._session_sources.copy()
         return view
 
+    def adopt_scanner_series(
+        self, series: ChartCandleSeries, *, environment: IGEnvironment, account_id: str | None,
+    ) -> None:
+        """Publish the immutable M1 result. The database worker keeps its own dictionaries."""
+        if series.resolution_seconds != 60 or series.price_basis != ChartPriceBasis.BID:
+            raise ValueError("Scanner publication requires BID M1")
+        key = _session_key(
+            environment=environment, account_id=account_id,
+            chart_source_epic=series.chart_source_epic, price_basis=series.price_basis,
+        )
+        self._session_m1_candles[key] = series.candles
+        self._session_sources[key] = series.sources
+        self._hydrated_session_keys.add(key)
+
     @property
     def current_series(self) -> ChartCandleSeries | None:
         return self._current_series
@@ -264,12 +278,12 @@ class CandleHistoryService:
     ) -> None:
         if key in self._hydrated_session_keys:
             return
-        self._hydrated_session_keys.add(key)
         if (
             self._market_candle_repository is None
             or account_id is None
             or not account_id.strip()
         ):
+            self._hydrated_session_keys.add(key)
             return
         persisted = self._market_candle_repository.load_latest(
             _market_candle_scope(
@@ -279,12 +293,13 @@ class CandleHistoryService:
                 price_basis=price_basis,
             )
         )
+        # Mark the key only after a successful read. A transient failure must be retryable.
+        self._hydrated_session_keys.add(key)
         if not persisted:
             return
-        self._session_m1_candles[key] = _merge_candles(
-            persisted,
-            self._session_m1_candles.get(key, ()),
-            prefer_incoming=True,
+        current = self._session_m1_candles.get(key)
+        self._session_m1_candles[key] = (
+            _merge_candles(persisted, current, prefer_incoming=True) if current else persisted
         )
         self._session_sources[key] = _merge_sources(
             self._session_sources.get(key, ()),

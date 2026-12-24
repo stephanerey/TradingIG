@@ -1,0 +1,617 @@
+[
+  {
+    "id": "D01",
+    "name": "Sans contexte économique, technique autonome BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D02",
+    "name": "GPT expiré BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "EXPIRED",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D03",
+    "name": "Sans contexte, une confirmation manque BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "TRIGGERED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONFIRMATION"
+  },
+  {
+    "id": "D04",
+    "name": "Même déclenchement, GPT corroboré BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "TRIGGERED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D05",
+    "name": "Opposition documentée BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONTEXT"
+  },
+  {
+    "id": "D06",
+    "name": "Choc contre un signal excellent BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "CRITICAL",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "SUSPENDED"
+  },
+  {
+    "id": "D07",
+    "name": "Aucun déclenchement malgré l’avis BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "NONE",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "NO_SIGNAL"
+  },
+  {
+    "id": "D08",
+    "name": "Signal de sens opposés BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "CONFLICT",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONFLICT"
+  },
+  {
+    "id": "D09",
+    "name": "Révision obsolète avant transport BUY",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "STALE",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "REASSESS"
+  },
+  {
+    "id": "D10",
+    "name": "Sans contexte économique, technique autonome SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D11",
+    "name": "GPT expiré SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "SELF_CONFIRMED",
+      "advice": "EXPIRED",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D12",
+    "name": "Sans contexte, une confirmation manque SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "TRIGGERED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONFIRMATION"
+  },
+  {
+    "id": "D13",
+    "name": "Même déclenchement, GPT corroboré SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "TRIGGERED",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D14",
+    "name": "Opposition documentée SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONTEXT"
+  },
+  {
+    "id": "D15",
+    "name": "Choc contre un signal excellent SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "CRITICAL",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "SUSPENDED"
+  },
+  {
+    "id": "D16",
+    "name": "Aucun déclenchement malgré l’avis SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "NONE",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "NO_SIGNAL"
+  },
+  {
+    "id": "D17",
+    "name": "Signal de sens opposés SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "CONFLICT",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONFLICT"
+  },
+  {
+    "id": "D18",
+    "name": "Révision obsolète avant transport SELL",
+    "input": {
+      "side": "SELL",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_SHORT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "STALE",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "REASSESS"
+  },
+  {
+    "id": "D19",
+    "name": "Seul un avis faible existe",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "WEAK",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D20",
+    "name": "Budget épuisé",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "QUOTA",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D21",
+    "name": "Erreur réseau",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ERROR",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D22",
+    "name": "Événement non confirmé, sans alerte établie",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "UNCONFIRMED",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D23",
+    "name": "Avis neutre",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "NO_EDGE",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DEMO_ELIGIBLE"
+  },
+  {
+    "id": "D24",
+    "name": "Attente motivée par une preuve vérifiée",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "WAIT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_CONTEXT"
+  },
+  {
+    "id": "D25",
+    "name": "Choc actif, perte des flux",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ERROR",
+      "local_hold": "CRITICAL",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "SUSPENDED"
+  },
+  {
+    "id": "D26",
+    "name": "Fenêtre de protection vérifiée",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "SCHEDULED",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "SUSPENDED"
+  },
+  {
+    "id": "D27",
+    "name": "Après levée, l’ancien signal n’est pas réutilisable",
+    "input": {
+      "side": "BUY",
+      "technical": "PRE_HOLD",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_FRESH_SIGNAL"
+  },
+  {
+    "id": "D28",
+    "name": "Autorisation expirée",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "PERMISSION",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  },
+  {
+    "id": "D29",
+    "name": "Prix périmé",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "STALE_QUOTE",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  },
+  {
+    "id": "D30",
+    "name": "Signal obsolète",
+    "input": {
+      "side": "BUY",
+      "technical": "EXPIRED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "NO_SIGNAL"
+  },
+  {
+    "id": "D31",
+    "name": "Conversion du contrat manquante",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "NO_FX",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  },
+  {
+    "id": "D32",
+    "name": "Cible nette déficitaire",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "NET_LOSS",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  },
+  {
+    "id": "D33",
+    "name": "Exposition dépassée",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "RISK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  },
+  {
+    "id": "D34",
+    "name": "Données techniques requises absentes",
+    "input": {
+      "side": "BUY",
+      "technical": "INCOMPLETE",
+      "advice": "FAVOR_LONG",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "WAIT_DATA"
+  },
+  {
+    "id": "D35",
+    "name": "Ticket préparé en mode manuel",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "MANUAL_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "PREVIEW"
+  },
+  {
+    "id": "D36",
+    "name": "Analyse sans envoi",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "READ_ONLY",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "DISPLAY_ONLY"
+  },
+  {
+    "id": "D37",
+    "name": "LIVE hors de cette politique",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "LIVE",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "OUT_OF_SCOPE"
+  },
+  {
+    "id": "D38",
+    "name": "Ordre au statut incertain",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "CRITICAL",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "UNCERTAIN"
+    },
+    "expected": "RECONCILE"
+  },
+  {
+    "id": "D39",
+    "name": "Épisode déjà envoyé",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "SENT"
+    },
+    "expected": "DUPLICATE"
+  },
+  {
+    "id": "D40",
+    "name": "Nouveaux avis et protections simultanés",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "CRITICAL",
+      "trade_checks": "OK",
+      "mode": "AUTO_DEMO",
+      "revision": "STALE",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "SUSPENDED"
+  },
+  {
+    "id": "D41",
+    "name": "Spread ou prix hors bornes",
+    "input": {
+      "side": "BUY",
+      "technical": "SELF_CONFIRMED",
+      "advice": "ABSENT",
+      "local_hold": "NONE",
+      "trade_checks": "EXEC_PRICE",
+      "mode": "AUTO_DEMO",
+      "revision": "CURRENT",
+      "transmission": "NOT_SENT"
+    },
+    "expected": "BLOCKED"
+  }
+]

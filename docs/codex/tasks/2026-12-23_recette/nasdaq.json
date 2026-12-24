@@ -1,0 +1,143 @@
+[
+  {
+    "trigger_utc": "2026-12-23T07:05:04.619850+00:00",
+    "m5_close_utc": "2026-12-23T07:05:00.000000+00:00",
+    "close_bid": "27421.3",
+    "m15_ends_utc": [
+      "2026-12-23T06:15:00+00:00",
+      "2026-12-23T06:30:00+00:00",
+      "2026-12-23T06:45:00+00:00",
+      "2026-12-23T07:00:00+00:00"
+    ],
+    "resistance": "27411.5",
+    "stop_technique": "27356.2",
+    "cible_technique": "27616.6",
+    "fin_synthese_utc": "2026-12-23T07:01:55.150453Z",
+    "acceptation_utc": "2026-12-23T07:01:55.410539+00:00",
+    "expiration_utc_exclue": "2026-12-23T07:05:00.000000+00:00",
+    "age_secondes": 189.209311,
+    "avis": "WAIT expiré",
+    "calcul_original_utc": "2026-12-23T07:05:04.979699+00:00",
+    "rejet_original": [
+      "Calcul indisponible · Donnée inconnue · size_step"
+    ],
+    "taille_executable": null,
+    "gain_net": null,
+    "perte_nette": null,
+    "ratio": null,
+    "issue": "indéterminée",
+    "bid": "27422.7",
+    "ask": "27425.2",
+    "spread": "2.5",
+    "fx": "0.9362682221202730158135702716",
+    "minimum": "0.2",
+    "pas": null,
+    "valeur_point": "1.00",
+    "pas_prix": "0.1",
+    "autres_absences": [
+      "commission_open",
+      "commission_close",
+      "financing",
+      "conversion",
+      "slippage",
+      "other",
+      "margin_per_unit",
+      "min_stop",
+      "min_limit"
+    ]
+  },
+  {
+    "trigger_utc": "2026-12-23T07:20:04.432727+00:00",
+    "m5_close_utc": "2026-12-23T07:20:00.000000+00:00",
+    "close_bid": "27489.8",
+    "m15_ends_utc": [
+      "2026-12-23T06:30:00+00:00",
+      "2026-12-23T06:45:00+00:00",
+      "2026-12-23T07:00:00+00:00",
+      "2026-12-23T07:15:00+00:00"
+    ],
+    "resistance": "27462.7",
+    "stop_technique": "27356.2",
+    "cible_technique": "27890.6",
+    "fin_synthese_utc": "2026-12-23T07:18:58.830139Z",
+    "acceptation_utc": "2026-12-23T07:18:58.908167+00:00",
+    "expiration_utc_exclue": "2026-12-23T07:25:00.000000+00:00",
+    "age_secondes": 65.52456,
+    "avis": "WAIT",
+    "calcul_original_utc": "2026-12-23T07:20:04.711181+00:00",
+    "rejet_original": [
+      "Calcul indisponible · Donnée inconnue · size_step"
+    ],
+    "taille_executable": null,
+    "gain_net": null,
+    "perte_nette": null,
+    "ratio": null,
+    "issue": "indéterminée",
+    "bid": "27494.6",
+    "ask": "27497.1",
+    "spread": "2.5",
+    "fx": "0.9359702735841109686356361322",
+    "minimum": "0.2",
+    "pas": null,
+    "valeur_point": "1.00",
+    "pas_prix": "0.1",
+    "autres_absences": [
+      "commission_open",
+      "commission_close",
+      "financing",
+      "conversion",
+      "slippage",
+      "other",
+      "margin_per_unit",
+      "min_stop",
+      "min_limit"
+    ]
+  },
+  {
+    "trigger_utc": "2026-12-23T07:45:04.843738+00:00",
+    "m5_close_utc": "2026-12-23T07:45:00.000000+00:00",
+    "close_bid": "27560.1",
+    "m15_ends_utc": [
+      "2026-12-23T06:45:00+00:00",
+      "2026-12-23T07:00:00+00:00",
+      "2026-12-23T07:15:00+00:00",
+      "2026-12-23T07:30:00+00:00"
+    ],
+    "resistance": "27545.9",
+    "stop_technique": "27356.2",
+    "cible_technique": "28171.8",
+    "fin_synthese_utc": "2026-12-23T07:36:04.494623Z",
+    "acceptation_utc": "2026-12-23T07:36:04.607564+00:00",
+    "expiration_utc_exclue": "2026-12-23T07:45:00.000000+00:00",
+    "age_secondes": 540.236174,
+    "avis": "WAIT expiré",
+    "calcul_original_utc": "2026-12-23T07:45:05.201678+00:00",
+    "rejet_original": [
+      "Calcul indisponible · Donnée inconnue · size_step"
+    ],
+    "taille_executable": null,
+    "gain_net": null,
+    "perte_nette": null,
+    "ratio": null,
+    "issue": "indéterminée",
+    "bid": "27560.6",
+    "ask": "27563.1",
+    "spread": "2.5",
+    "fx": "0.9364874229739094603959468824",
+    "minimum": "0.2",
+    "pas": null,
+    "valeur_point": "1.00",
+    "pas_prix": "0.1",
+    "autres_absences": [
+      "commission_open",
+      "commission_close",
+      "financing",
+      "conversion",
+      "slippage",
+      "other",
+      "margin_per_unit",
+      "min_stop",
+      "min_limit"
+    ]
+  }
+]

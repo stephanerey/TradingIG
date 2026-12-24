@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from http.client import IncompleteRead, RemoteDisconnected
 from typing import Literal
 from urllib.error import HTTPError, URLError
@@ -86,6 +87,10 @@ class OpenAIRequestActivity:
     rejections: tuple[str, ...] = ()
     retained: int | None = None
     cycle_status: str = ""
+    request_bytes: int | None = None
+    response_bytes: int | None = None
+    request_sha256: str = ""
+    response_sha256: str = ""
 
     def with_cycle(self, event: JournalEvent) -> OpenAIRequestActivity:
         """Attach local conversion separately from provider schema acceptance."""
@@ -147,6 +152,8 @@ class ActivityTransport:
         started = OpenAIRequestActivity(
             request_id, self.kind, self.model, self.markets, self._now(),
             request_text=_display_text(body, secrets) if self.journal else "",
+            request_bytes=len(body) if isinstance(body, bytes) else None,
+            request_sha256=sha256(body).hexdigest() if isinstance(body, bytes) else "",
             origin=self.origin, cycle_id=_safe_id(self.cycle_id) or request_id,
             timeout_seconds=timeout_seconds, delivery="sending",
         )
@@ -180,6 +187,10 @@ class ActivityTransport:
                 provider_request_id=_safe_id(response.provider_request_id, secrets),
                 finished_at_utc=max(started.started_at_utc, self._now()),
                 response_text=_display_text(response.body, secrets) if self.journal else "",
+                response_bytes=len(response.body) if isinstance(response.body, bytes) else None,
+                response_sha256=(
+                    sha256(response.body).hexdigest() if isinstance(response.body, bytes) else ""
+                ),
             ))
             self.check(finish)
             if finish - start >= timeout_seconds:
@@ -291,6 +302,11 @@ class OpenAIActivityJournal:
                     "validation": activity.validation,
                     "scenario_count": activity.scenario_count,
                     "rejections": list(activity.rejections),
+                    # Fingerprint only the serialized bodies. Delivery remains a separate fact.
+                    "request_bytes": activity.request_bytes,
+                    "request_sha256": activity.request_sha256,
+                    "response_bytes": activity.response_bytes,
+                    "response_sha256": activity.response_sha256,
                 },
             ))
         except Exception:
@@ -399,6 +415,14 @@ def _seconds(value: object) -> float | None:
     return float(value) if type(value) in (float, int) and 0 <= value < 86400 else None
 
 
+def _fingerprint(payload: dict, prefix: str) -> tuple[int | None, str]:
+    size, value = payload.get(f"{prefix}_bytes"), payload.get(f"{prefix}_sha256")
+    if (type(size) is int and size >= 0 and isinstance(value, str)
+            and re.fullmatch("[a-f0-9]{64}", value)):
+        return size, value
+    return None, ""
+
+
 def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
     payload = event.payload
     kind, status = payload.get("kind"), payload.get("status")
@@ -416,6 +440,8 @@ def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
     delivery = payload.get("delivery")
     count = payload.get("scenario_count")
     rejections = payload.get("rejections")
+    request_size, request_hash = _fingerprint(payload, "request")
+    response_size, response_hash = _fingerprint(payload, "response")
     return OpenAIRequestActivity(
         event.correlation_id, kind, _safe_model(payload.get("model")),
         _safe_markets(payload.get("markets")), started,
@@ -429,6 +455,8 @@ def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
         delivery=delivery if delivery in ("received", "not_sent", "sending", "no_response") else "",
         validation=_safe_code(payload.get("validation")),
         scenario_count=count if type(count) is int and count >= 0 else None,
+        request_bytes=request_size, request_sha256=request_hash,
+        response_bytes=response_size, response_sha256=response_hash,
         rejections=tuple(_safe_code(x) for x in rejections) if isinstance(rejections, list) else (),
     )
 
@@ -499,6 +527,8 @@ def _safe_string(value: str, secrets: tuple[str, ...]) -> str:
 
 
 def _display_text(body: bytes, secrets: tuple[str, ...]) -> str:
+    if not isinstance(body, bytes):
+        return "[Contenu JSON indisponible]"
     if len(body) > _JSON_LIMIT:
         return "[Contenu trop volumineux]"
     try:

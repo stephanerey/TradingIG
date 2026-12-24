@@ -257,6 +257,7 @@ def _row(
         selected_signal_id=previous.selected_signal_id if previous is not None else None,
         reference_chart_provenance=previous.reference_chart_provenance if previous else None,
         ranking_score=previous.ranking_score if previous is not None else None,
+        demo_frame=previous.demo_frame if previous is not None else None,
     )
 
 
@@ -358,7 +359,10 @@ def merge_scanner_analysis(
                     default=row.required_candles,
                 ),
             )
-            execution[epic] = _analyzed_row(row, choices, item.preview.indicators, result)
+            frame = next((f for f in result.demo_frames if f.epic == epic), None)
+            execution[epic] = replace(
+                _analyzed_row(row, choices, item.preview.indicators, result), demo_frame=frame,
+            )
 
     rows = tuple(
         _analyzed_row(row, choices, market_indicators.get(row.underlying_id, []), result)
@@ -481,6 +485,16 @@ def _signal_rows(choices: list[tuple[object, object]]) -> tuple[ScannerSignalVM,
             provenance=signal.provenance,
             generated_at_utc=signal.generated_at_utc,
             valid_until_utc=signal.valid_until_utc,
+            technical_score=next((
+                c.score for c in _scored.components if c.name is ScoreComponentName.TECHNICAL
+            ), None),
+            quality_veto=any(c.veto for c in _scored.components
+                             if c.name is ScoreComponentName.DATA_QUALITY),
+            cost_issue=next((
+                next((r for r in c.reason_codes if r.startswith("CFD_")), "MISSING_EXECUTION_COST")
+                for c in _scored.components
+                if c.name is ScoreComponentName.EXECUTION_COST and c.score is None
+            ), ""),
             cost_provenance=next((
                 c.provenance for c in _scored.components
                 if c.name is ScoreComponentName.EXECUTION_COST

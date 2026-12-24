@@ -20,6 +20,16 @@ QWidget#NavSidebar {
     border-right: 1px solid @BORDER_DEFAULT@;
 }
 
+QLabel#openPositionsBadge {
+    background: @ACCENT_CYAN@;
+    color: @BACKGROUND_BASE@;
+    border-radius: 9px;
+    min-width: 10px;
+    padding: 0 4px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
 QFrame[role="panel"] {
     background: @SURFACE_1@;
     border: 1px solid @BORDER_DEFAULT@;
@@ -190,6 +200,33 @@ QComboBox QAbstractItemView {
     selection-background-color: @ACCENT_BLUE@;
     selection-color: #FFFFFF;
     outline: 0;
+}
+
+QComboBox[chartMenu="true"]::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+}
+
+QComboBox[chartMenu="true"]:disabled, QWidget#chartStudies QCheckBox:disabled {
+    color: @TEXT_SECONDARY@;
+}
+
+QSplitter#chartSplitter::handle:vertical {
+    background: @BORDER_DEFAULT@;
+}
+
+QSplitter#chartSplitter::handle:vertical:hover {
+    background: @ACCENT_BLUE@;
+}
+
+QPushButton#chartBasis {
+    color: @ACCENT_CYAN@;
+    padding: 3px 7px;
+}
+
+QPushButton#chartBasis:focus, QWidget#chartStudies QCheckBox:focus {
+    border: 1px solid @ACCENT_BLUE@;
 }
 
 QMenu {

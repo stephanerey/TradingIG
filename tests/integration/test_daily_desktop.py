@@ -139,7 +139,7 @@ def test_daily_layout_keyboard_and_actual_retry_with_zero_automatic_budget(deskt
     for control in (desk.plans.analyze, desk.favourite, desk.list_filter, desk.details):
         assert win.rect().contains(control.mapTo(win, control.rect().bottomRight()))
     assert win.account_header.account_combo.currentText().count("OFFLINE") == 0
-    assert "1.0.0" in win.windowTitle()
+    assert "2.0.0+20261223.2" in win.windowTitle()
     assert desk.split.widget(0).horizontalScrollBar().maximum() == 0
     assert desk.split.widget(0).verticalScrollBar().maximum() == 0
     assert all(len(s.horizon("M5").candles) >= 14 for s in replay.controller.snapshots.values())

@@ -1,0 +1,4 @@
+# TradingIG 2.0 · Correctif de séance du 22 décembre
+SR 4.1, diagnostic et recette ciblée. Guides locaux codex-tradingig-analysis-scanner, codex-tradingig-accounts-risk et codex-tradingig-storage-audit. Copie Windows de travail, modifications locales conservées.
+Traiter ensemble le délai de synthèse et sa reprise bornée dans le budget, la continuité H1/H4, l'historique exact du contrat pétrole, la fraîcheur des capitaux et le préremplissage des seules règles vérifiables. Ne pas assouplir les conditions d'entrée. Essais dans le venv hors réseau avec adaptateurs factices et captures Qt hors écran. Conserver intactes session ouverte, préférences, clés et bases utilisateur. Relance par l'utilisateur.
+Le renouvellement des capitaux suit également codex-tradingig-supervised-demo-gate. Relire le compte par le transport existant sans réutiliser une autorisation antérieure.

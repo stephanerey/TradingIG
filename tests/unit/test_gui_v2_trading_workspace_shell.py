@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from PyQt5 import QtTest, QtWidgets
+from PyQt5 import QtCore, QtTest, QtWidgets
 
 from trading_ig_assistant.adapters.credentials import InMemoryApiKeyStore, InMemoryCredentialStore
 from trading_ig_assistant.adapters.ig_manual_demo import PILOT_EPIC, VerifiedCfdContract
@@ -77,6 +77,14 @@ def _wait_for(predicate) -> None:
     assert predicate()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _desktop_app():
+    # Keep one Qt application alive through repeated chart and menu creation.
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    yield app
+    app.processEvents()
+
+
 @pytest.fixture
 def compact_shell(tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -101,6 +109,8 @@ def compact_shell(tmp_path):
         _wait_for(lambda: not shell.isVisible())
         assert trading._closing
         assert not trading.busy
+        shell.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(shell, QtCore.QEvent.DeferredDelete)
 
 
 def test_daily_shell_routes_tools_and_keeps_settings_separate(compact_shell):
@@ -449,7 +459,7 @@ def test_switching_accounts_replaces_opportunities_and_session_mode(compact_shel
     assert "FIXTURE-LIVE-2" not in page._account_label.text()
 
 
-def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monkeypatch):
+def test_legacy_v1_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monkeypatch):
     shell, runtime, trading = compact_shell
     trading._timer.stop()
     binding = shell._trading_binding
@@ -496,7 +506,9 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     insufficient = shell.language.text("monitor.scanner.context.reason.news_evidence_unknown")
     _wait_for(lambda: neutral in workspace.scanner_info.toPlainText()
               and neutral_reason in readiness.text())
-    (idea,) = trading._ideas(trading._scope, now)
+    # A legacy aggregate row alone can no longer be sent in DÉMO.
+    assert trading._ideas(trading._scope, now) == ()
+    (idea,) = trading._legacy_ideas(trading._scope, now)
     assert idea.state == "candidate" and idea.news == 0
     assert idea.assisted_news_proof == proof.proof
 
@@ -510,7 +522,7 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     paused = replace(watch, running=False)
     controller.snapshot_changed.emit(paused)
     _wait_for(lambda: neutral not in workspace.scanner_info.toPlainText())
-    (idea,) = trading._ideas(trading._scope, now)
+    (idea,) = trading._legacy_ideas(trading._scope, now)
     assert idea.state == "waiting" and idea.news is None
 
     preferences = shell._config.trading_preferences
@@ -518,7 +530,7 @@ def test_demo_neutrality_tracks_the_watch_and_account_scope(compact_shell, monke
     shell._save_trading_preferences(disabled)
     shell.router.trading_preferences_changed.emit(disabled)
     controller.snapshot_changed.emit(watch)
-    (idea,) = trading._ideas(trading._scope, now)
+    (idea,) = trading._legacy_ideas(trading._scope, now)
     assert idea.state == "waiting" and idea.news is None
 
     shell._save_trading_preferences(preferences)
@@ -634,6 +646,11 @@ def test_real_v2_bootstrap_constructs_compact_workspace_offline(tmp_path, monkey
             assert window.router.current_key == "dashboard"
             assert isinstance(window.stack.currentWidget(), TradingWorkspace)
             assert window._trading_runtime.active_ig_connection is None
+            assert not window._trading_runtime.manual_live_enabled
+            assert window.decisions.mode.currentText() == "Observation"
+            assert not window.decisions.apply.isEnabled()
+            assert window._trading_controller.session_decisions
+            assert window._manual_demo_controller.v2_guard is window.decisions.service.manual
             assert window._manual_demo_controller is not None
             window.sidebar._buttons["settings"].click()
             assert isinstance(window.stack.currentWidget(), SettingsPage)

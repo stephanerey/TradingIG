@@ -1,0 +1,7 @@
+method: SR-4.1
+objective: TradingIG 2.0, mandat consolidé Protection du 22 décembre
+scope: E:/PLDesign/IG_trading
+status: delivered_offline
+decisions: [observation_initiale, stockage_additif, decision_unique, essais_hors_ligne]
+evidence: [livraison.md, matrice.md, risque.md, analyse.md, sante.md, restauration.md, preuves.txt]
+next: recette utilisateur de la V2 en observation, sans réutiliser les autorisations de la V1

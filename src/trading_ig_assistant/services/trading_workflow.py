@@ -28,6 +28,7 @@ from trading_ig_assistant.persistence.repositories import (
 )
 from trading_ig_assistant.services.manual_demo_execution import (
     DEMO_ASSISTED_SCANNER_ORIGIN,
+    DEMO_DECISION_ORIGIN,
     SCANNER_WORKSPACE_ORIGIN,
     DemoAction,
     ManualDemoError,
@@ -63,10 +64,14 @@ class TradingIdea:
     reason: str
     hold_until: datetime | None = None
     assisted_news_proof: str | None = None
+    demo_revision: str | None = None
+    minimum_net_ratio: Decimal = Decimal("1")
+    episode_until: datetime | None = None
 
     @property
     def episode(self) -> tuple[str, str, str]:
-        return (self.epic, self.strategy, self.side)
+        family = DEMO_DECISION_ORIGIN if self.demo_revision is not None else self.strategy
+        return (self.epic, family, self.side)
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,8 @@ class WorkspaceLedger:
     proposal_links: tuple[tuple[str, str], ...] = ()
     scanner_position_ids: frozenset[str] = frozenset()
     manual_position_ids: frozenset[str] = frozenset()
+    # Display only. These values never qualify a subsequent execution.
+    position_point_values: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,6 +146,13 @@ class TradingWorkflow:
                     )
                     or requested.ticket.scanner_levels != (proposal.idea.stop, proposal.idea.limit)
                     or proposal.idea.assisted_news_proof != requested.ticket.assisted_news_proof
+                    or proposal.idea.demo_revision != requested.ticket.demo_revision
+                    or proposal.idea.minimum_net_ratio != requested.ticket.minimum_net_ratio
+                    or proposal.idea.demo_revision is not None and (
+                        self.environment is not IGEnvironment.DEMO
+                        or requested.idea.strategy != proposal.idea.strategy
+                        or requested.idea.demo_revision != proposal.idea.demo_revision
+                    )
                 ):
                     status = "proposal_changed"
                     continue
@@ -153,14 +167,25 @@ class TradingWorkflow:
 
         proposals = []
         attempted_automatic = bool(submissions)
-        for proposal in active:
-            selected = execution
+
+        def prepare(proposal: WorkspaceProposal) -> tuple[WorkspaceProposal, ManualDemoExecution]:
             proposal = self._read_outcome(proposal, previous.get(proposal.reference))
             if proposal.idea.state == "candidate":
-                proposal, selected = self._prepare(
+                return self._prepare(
                     proposal, execution, preferences, automatic_suspended=automatic_suspended,
                     execution_for_epic=execution_for_epic,
                 )
+            return proposal, execution
+
+        prepared = map(prepare, active)
+        # Compare actual economics after sizing and charges only among executable
+        # DEMO candidates. Keep the existing lazy order of legacy and LIVE paths.
+        rank_demo = (
+            self.environment is IGEnvironment.DEMO and preferences.mode is TradingMode.AUTOMATIC
+            and any(p.idea.demo_revision is not None for p in active)
+        )
+        ordered = sorted(prepared, key=_execution_priority) if rank_demo else prepared
+        for proposal, selected in ordered:
             if (
                 proposal.ticket is not None and not attempted_automatic
                 and preferences.mode is TradingMode.AUTOMATIC
@@ -200,6 +225,7 @@ class TradingWorkflow:
         closures: dict[str, set[str]] = {}
         confirmed_positions: set[tuple[str, str]] = set()
         manual_positions = set(ledger.manual_position_ids)
+        points = dict(ledger.position_point_values)
         by_epic = {p.epic for p in ledger.positions}
         for result in outcomes:
             position_ref = result.payload.get("position_fingerprint")
@@ -218,6 +244,18 @@ class TradingWorkflow:
                 )
                 if event is None:
                     continue
+                if action == "open" and result.instrument_id in by_epic:
+                    # A Scanner entry can have verified native terms even when
+                    # the catalogue is still qualifying the account currency.
+                    terms = event_cfd_contract(event)
+                    if terms and terms.epic == result.instrument_id:
+                        for position in ledger.positions:
+                            if (
+                                sha256(position.deal_id.encode()).hexdigest() == position_ref
+                                and matches_cfd_position(position, terms)
+                                and terms.point_value.is_finite() and terms.point_value > 0
+                            ):
+                                points.setdefault(position.deal_id, terms.point_value)
                 if (
                     event.payload.get("origin") == "manual_cfd"
                     and event.payload.get("cfd_contract")
@@ -230,7 +268,7 @@ class TradingWorkflow:
                             p.deal_id for p in ledger.positions if matches_cfd_position(p, contract)
                         )
                 elif action == "open" and event.payload.get("origin") in (
-                    SCANNER_WORKSPACE_ORIGIN, DEMO_ASSISTED_SCANNER_ORIGIN,
+                    SCANNER_WORKSPACE_ORIGIN, DEMO_ASSISTED_SCANNER_ORIGIN, DEMO_DECISION_ORIGIN,
                 ):
                     confirmed_positions.add((result.instrument_id or "", position_ref))
                     proposals.setdefault(position_ref, set()).add(result.correlation_id)
@@ -243,7 +281,7 @@ class TradingWorkflow:
             ) in confirmed_positions
         )
         ledger = replace(
-            ledger, scanner_position_ids=scanner_ids,
+            ledger, scanner_position_ids=scanner_ids, position_point_values=tuple(points.items()),
             manual_position_ids=frozenset(manual_positions) - scanner_ids,
         )
         if ledger.closed is None:
@@ -266,14 +304,37 @@ class TradingWorkflow:
         by_episode: dict[tuple[str, str, str], WorkspaceProposal] = {}
         for item in previous.values():
             deadline = _review_deadline(item.idea)
-            if now < deadline and item.idea.state != "missed":
+            if now < deadline and (
+                item.idea.state != "missed" or item.idea.demo_revision is not None
+            ):
                 by_episode.setdefault(item.idea.episode, item)
         results = []
+        seen_contracts: set[str] = set()
         for idea in ideas:
             if not idea.signalled_at <= now < idea.valid_until:
                 continue
+            if idea.demo_revision is not None:
+                # The decision service has already resolved cross-strategy vetoes
+                # and selected one authorized hypothesis per contract.
+                if idea.epic in seen_contracts:
+                    continue
+                seen_contracts.add(idea.epic)
             recent = by_episode.get(idea.episode)
+            if (
+                recent is not None and idea.demo_revision is not None
+                and recent.idea.state == "missed"
+            ):
+                continue
             if recent is not None and recent.idea.state in ("sent", "reconcile", "rejected"):
+                if (
+                    idea.demo_revision is not None
+                    and idea.valid_until > _review_deadline(recent.idea)
+                ):
+                    # Preserve the signal/levels which actually opened the position.
+                    # A second strategy extending the episode only moves its end.
+                    results.append(replace(
+                        recent, idea=replace(recent.idea, episode_until=idea.valid_until),
+                    ))
                 continue
             earlier_hold = recent.idea.hold_until if recent is not None else None
             hold_until = max(
@@ -305,7 +366,10 @@ class TradingWorkflow:
     ) -> WorkspaceProposal:
         recorded = (
             observed if observed is not None
-            and observed.idea.assisted_news_proof != proposal.idea.assisted_news_proof else proposal
+            and (
+                observed.idea.assisted_news_proof != proposal.idea.assisted_news_proof
+                or observed.idea.demo_revision != proposal.idea.demo_revision
+            ) else proposal
         )
         prefix = "live:" if self.environment is IGEnvironment.LIVE else ""
         result = self._journal.event(self.account_ref, f"{prefix}{proposal.reference}:terminal")
@@ -328,7 +392,9 @@ class TradingWorkflow:
         reason = None
         if idea.epic != PILOT_EPIC and execution_for_epic is None:
             reason = "product_unsupported"
-        elif idea.assisted_news_proof is not None and self.environment is not IGEnvironment.DEMO:
+        elif (
+            idea.assisted_news_proof is not None or idea.demo_revision is not None
+        ) and self.environment is not IGEnvironment.DEMO:
             reason = "context_changed"
         elif preferences.mode is TradingMode.READ_ONLY:
             reason = "read_only"
@@ -355,6 +421,10 @@ class TradingWorkflow:
                 proposal.reference, idea.side.upper(), signal_id=idea.signal_id,
                 entry_band=(idea.entry_low, idea.entry_high), stop_level=idea.stop,
                 target_level=idea.limit, assisted_news_proof=idea.assisted_news_proof,
+                **({
+                    "demo_revision": idea.demo_revision,
+                    "minimum_net_ratio": idea.minimum_net_ratio,
+                } if idea.demo_revision is not None else {}),
             )
         except ManualDemoError as exc:
             return _with_status(proposal, "blocked", exc.code), execution
@@ -389,6 +459,13 @@ class TradingWorkflow:
                     "limit": _decimal_text(idea.limit), "technical": _decimal_text(idea.technical),
                     "news": idea.news, "provenance": idea.provenance,
                     "assisted_news_proof": idea.assisted_news_proof,
+                    **({
+                        "demo_revision": idea.demo_revision,
+                        "minimum_net_ratio": str(idea.minimum_net_ratio),
+                        "episode_until": (
+                            idea.episode_until.isoformat() if idea.episode_until else None
+                        ),
+                    } if idea.demo_revision is not None else {}),
                 },
             ))
         except DuplicateJournalEventError:
@@ -413,11 +490,24 @@ def read_workspace_ledger(
         p.deal_id for p in positions if p.epic in contracts
         and matches_cfd_position(p, contracts[p.epic])
     )
-    return WorkspaceLedger(positions, orders, closed, manual_position_ids=manual_ids)
+    return WorkspaceLedger(
+        positions, orders, closed, manual_position_ids=manual_ids,
+        position_point_values=tuple(
+            (p.deal_id, contracts[p.epic].point_value) for p in positions if p.deal_id in manual_ids
+        ),
+    )
 
 
 def _with_status(proposal: WorkspaceProposal, state: str, reason: str) -> WorkspaceProposal:
     return replace(proposal, ticket=None, idea=replace(proposal.idea, state=state, reason=reason))
+
+
+def _execution_priority(
+    prepared: tuple[WorkspaceProposal, ManualDemoExecution],
+) -> tuple[bool, Decimal, str, str]:
+    proposal, _ = prepared
+    ratio = proposal.ticket.estimated_net_ratio if proposal.ticket else None
+    return ratio is None, -(ratio or Decimal(0)), proposal.idea.epic, proposal.idea.signal_id
 
 
 def _execution_for(
@@ -445,6 +535,8 @@ def _proposal_from_event(event: JournalEvent) -> WorkspaceProposal:
         data["state"], data["reason"],
         datetime.fromisoformat(data["hold_until"]) if data.get("hold_until") else None,
         data.get("assisted_news_proof"),
+        data.get("demo_revision"), Decimal(data.get("minimum_net_ratio", "1")),
+        datetime.fromisoformat(data["episode_until"]) if data.get("episode_until") else None,
     ))
 
 
@@ -453,6 +545,5 @@ def _decimal(value: str | None) -> Decimal | None:
 
 
 def _review_deadline(idea: TradingIdea) -> datetime:
-    if idea.hold_until is None:
-        return idea.valid_until
-    return max(idea.valid_until, idea.hold_until + _REVIEW_AFTER_HOLD)
+    deadline = max(idea.valid_until, idea.episode_until or idea.valid_until)
+    return max(deadline, idea.hold_until + _REVIEW_AFTER_HOLD) if idea.hold_until else deadline

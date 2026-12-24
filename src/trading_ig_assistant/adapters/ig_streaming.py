@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from trading_ig_assistant.domain.streaming import (
     ACCOUNT_METRICS_SPEC,
     CHART_CANDLE_SPEC,
     MARKET_QUOTE_SPEC,
+    POSITION_UPDATES_SPEC,
     PRICE_QUOTE_SPEC,
     StreamState,
     StreamSubscriptionSpec,
@@ -47,6 +49,9 @@ class StreamingEventSink(Protocol):
     def on_account_metrics(self, update: AccountMetricsUpdate) -> None:
         """Receive partial read-only account metrics."""
 
+    def on_positions_changed(self) -> None:
+        """Invalidate the current broker ledger without exposing a trade payload."""
+
     def on_stream_error(self, message: str) -> None:
         """Receive a stream error message."""
 
@@ -66,6 +71,7 @@ class IGStreamingAdapter:
         repr=False,
     )
     _account_subscription: Any = field(default=None, init=False, repr=False)
+    _positions_subscription: Any = field(default=None, init=False, repr=False)
     _reference_probe_subscription: Any = field(default=None, init=False, repr=False)
     _chart_subscription: Any = field(default=None, init=False, repr=False)
     _individual_chart_subscriptions: list[Any] = field(
@@ -121,6 +127,12 @@ class IGStreamingAdapter:
             self._mask_account_id(self.account_id),
             self._current_epic or "<none>",
         )
+        positions, self._positions_subscription = self._positions_subscription, None
+        if positions is not None:
+            try:
+                self._client.unsubscribe(positions)
+            except Exception:
+                LOGGER.warning("IG position notifications could not be detached")
         try:
             if self._price_subscription is not None:
                 self._client.unsubscribe(self._price_subscription)
@@ -175,6 +187,24 @@ class IGStreamingAdapter:
         subscription.addListener(_AccountSubscriptionListener(self, spec))
         self._account_subscription = subscription
         self._client.subscribe(subscription)
+
+    def subscribe_positions(self) -> None:
+        """Listen for position changes on this connection only. Never request old events."""
+        if self._client is None or self._positions_subscription is not None:
+            return
+        if not self.account_id or self.account_id != self.session.current_account_id:
+            return
+        spec = POSITION_UPDATES_SPEC
+        item = spec.render_item(epic="", account_id=self.account_id)
+        subscription = Subscription(spec.mode, [item], list(spec.fields))
+        subscription.setRequestedSnapshot("no")
+        subscription.addListener(_PositionsListener(self, subscription, item))
+        self._positions_subscription = subscription
+        try:
+            self._client.subscribe(subscription)
+        except Exception:
+            self._positions_subscription = None
+            raise
 
     def subscribe_quote(
         self,
@@ -586,6 +616,46 @@ class _AccountSubscriptionListener(SubscriptionListener):
             self._adapter._emit_error("Lightstreamer account update has no item identity")
             return
         self._adapter._handle_account_update(update)
+
+
+class _PositionsListener(SubscriptionListener):
+    """Treat OPU solely as a refresh hint. No deal data leaves the listener."""
+
+    def __init__(self, adapter: IGStreamingAdapter, subscription: Any, item: str) -> None:
+        self._adapter = adapter
+        self._subscription = subscription
+        self._item = item
+
+    def onSubscriptionError(self, code: int, message: str) -> None:  # noqa: N802
+        # The provider message may include an account or deal identifier.
+        LOGGER.warning("IG position notifications unavailable, using periodic refresh")
+
+    def onItemUpdate(self, update_info: Any) -> None:  # noqa: N802
+        adapter = self._adapter
+        if (adapter._positions_subscription is not self._subscription
+                or adapter.account_id != adapter.session.current_account_id):
+            return
+        try:
+            if update_info.getItemName() != self._item or update_info.isSnapshot():
+                return
+            raw = update_info.getValue("OPU")
+            if not isinstance(raw, str):
+                return
+            event = json.loads(raw)
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            return
+        if not isinstance(event, dict):
+            return
+        deal_id = event.get("dealId")
+        if (
+            not isinstance(deal_id, str) or not deal_id.strip()
+            or event.get("status") not in ("OPEN", "UPDATED", "DELETED")
+            or ("dealStatus" in event and event["dealStatus"] != "ACCEPTED")
+            or ("accountId" in event and event["accountId"] != adapter.account_id)
+        ):
+            return
+        if adapter.event_sink is not None:
+            adapter.event_sink.on_positions_changed()
 
 
 class _ReferenceQuoteProbeListener(SubscriptionListener):

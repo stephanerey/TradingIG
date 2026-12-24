@@ -34,6 +34,7 @@ class DailyWorkspace(TradingWorkspace):
 
     def __init__(self, language, config, manual=None):
         self._mounted = False
+        self._demo_cards = {}
         self.selection: MarketSelection | None = None
         self.session = MarketSession()
         self.plans = self.chart_page = None
@@ -134,10 +135,20 @@ class DailyWorkspace(TradingWorkspace):
         self.scanner_info.hide()
         self.analysis_layout.addWidget(self.scanner_info)
         self.details.addTab(self.analysis, "")
+        self.intraday = None
         self.ticket = None
         self._sizes = list(config.workspace.splitter_sizes)
         self._mounted = True
         self.retranslate_ui()
+
+    def set_demo_cards(self, cards) -> None:
+        if self._demo_cards != cards:
+            self._demo_cards = cards
+            if self.chart_page:
+                self.chart_page.set_decision_signals({
+                    epic: c.signal_id for epic, c in cards.items() if c.signal_id
+                })
+            self._render_market()
 
     def install_chart(self, chart) -> None:
         chart.integrate_chart()
@@ -159,6 +170,11 @@ class DailyWorkspace(TradingWorkspace):
         self.details.addTab(ticket, self._d("ticket"))
         ticket.manual_tool_open.connect(self.manual_tool_changed)
         self._sync_selection()
+
+    def install_intraday(self, panel) -> None:
+        self.intraday = panel
+        self.details.addTab(panel, self._d("intraday"))
+        self.details.currentChanged.connect(self._sync_summary)
 
     def install_market_plans(self, panel, quote_source=None) -> None:
         self._quote_source = quote_source
@@ -185,6 +201,9 @@ class DailyWorkspace(TradingWorkspace):
 
     def _render_status(self):
         super()._render_status()
+        if hasattr(self, "v2_binding"):
+            self.pause_button.hide()
+            self._account_label.hide()
         if self._mounted:
             self.mode_changed.emit(self._d(self._mode))
             self._update_market_header()
@@ -281,28 +300,64 @@ class DailyWorkspace(TradingWorkspace):
             watch = (scanner and not blocked) or bool(plan and (
                 plan.alert_active or plan.decision_tone in ("waiting", "ready")
             ))
+            v2 = getattr(self, "v2_binding", None)
+            current = v2.cards.get(choice.epic) if v2 else None
+            if v2:
+                watch = bool(current and not current.ended)
+                opportunity = bool(watch and current.ticket and current.ticket.ok)
             if self.list_filter.currentIndex() == 1 and not (watch or opportunity):
                 continue
             if self.list_filter.currentIndex() == 2 and not opportunity:
                 continue
-            status = self._situation(item, plan, ready, simulated, scanner)
+            card = self._demo_cards.get(choice.epic)
+            status = (card.summary if card else
+                      self._situation(item, plan, ready, simulated, scanner))
             technical = item.technical
-            if (not choice.epic or technical in ("", "—")) and plan and plan.bias != "—":
-                technical = f"M5 · {plan.bias}"
+            if not card and (not choice.epic or technical in ("", "—")) and plan:
+                if plan.bias != "—":
+                    technical = f"M5 · {plan.bias}"
+            if card and card.direction:
+                technical = f"{card.direction} · {card.strength}"
             prices = ("—", "—")
             if product:
                 marker = "≈ " if item.quote.startswith("≈") or not choice.epic else ""
                 prices = tuple(marker + self._number(v) if v is not None else "—"
                                for v in (product.bid, product.offer))
+            opinion = card.opinion if card else plan.opinion if plan else "—"
+            tooltip = ""
+            if v2:
+                observation = v2.plans.v2_book.get(choice.market, "bias")
+                opinion = "En attente"
+                if observation:
+                    opinion = (
+                        {"LONG": "Haussier", "SHORT": "Baissier", "NEUTRAL": "Neutre"}.get(
+                            observation.value, observation.value
+                        ) if observation.valid(v2.service.clock()) else "Expiré"
+                    )
+                technical = "Voir indicateurs"
+                status = v2.plans.seance.issues.get(choice.epic, "Aucun plan actif")
+                if current:
+                    from trading_ig_assistant.ui.pages.session_v2 import scenario_name
+
+                    technical = scenario_name(current.plan.scenario)
+                    status = f"{current.state} · {current.reason}"
+                    tooltip = f"{current.plan.revision} · {current.progress}"
+                card = None
+                scanner = None
+                blocked = False
             choices[choice.key] = choice
             visible.append(_TableRow(choice.key, (
                 item.label, *prices, self._change_text(product),
                 (technical.replace(".", ",") if self._language.locale == "fr_FR"
-                 else technical) or "—", plan.opinion if plan else "—", status,
+                 else technical) or "—",
+                opinion, status,
             ), "\n".join(filter(None, (
                 choice.epic or choice.reference, self._quote_detail(product),
-                item.detail, item.reason, self._d("score"),
+                tooltip if v2 else card.detail if card else " · ".join(filter(None, (
+                    item.detail, item.reason, self._d("score"),
+                ))),
             ))), situation_tone=(
+                card.tone if card else
                 ("blocked" if blocked else "waiting") if scanner and status == scanner else ""
             )))
         if self._sort:
@@ -325,8 +380,13 @@ class DailyWorkspace(TradingWorkspace):
         try:
             self._followed_model.set_rows(tuple(visible))
             self._resize_rows()
-            self.followed_table.setVisible(bool(visible))
-            self._followed_empty.setVisible(not visible)
+            binding = getattr(self, "v2_binding", None)
+            self.followed_table.setVisible(
+                bool(visible) and (not binding or not binding.tabs.currentIndex())
+            )
+            self._followed_empty.setVisible(
+                not visible and (not binding or not binding.tabs.currentIndex())
+            )
             self._followed_empty.setText(
                 self._text("followed_empty")
                 if not self._followed and not self.list_scope.currentIndex()
@@ -435,7 +495,8 @@ class DailyWorkspace(TradingWorkspace):
                 return False
             self.selection = choice
             self.market_changed.emit(choice.market)
-            self.details.setCurrentIndex(0)
+            if self.details.currentWidget() is not self.intraday:
+                self.details.setCurrentIndex(0)
             if self.chart_page:
                 self.chart_page.tabs.setCurrentIndex(0)
         self.proposals.setChecked(False)
@@ -505,6 +566,7 @@ class DailyWorkspace(TradingWorkspace):
         if new == self.session:
             return
         self.session = new
+        self.set_ledger(())
         self._account_label_masked = mask_identifier(account) if account else "—"
         self._order_ref = opaque_ig_account_ref(
             f"live:{account}" if env == "LIVE" else account
@@ -515,6 +577,7 @@ class DailyWorkspace(TradingWorkspace):
             self.list_filter.setCurrentIndex(0)
         self._price_render.stop()
         self._products.clear()
+        self._demo_cards.clear()
         self._ordered_keys.clear()
         self._pilot_quote = None, -1
         self._followed = self._opportunities = self._scanner_readiness = ()
@@ -653,6 +716,11 @@ class DailyWorkspace(TradingWorkspace):
         if followed:
             reasons.extend([followed.reason, followed.detail, followed.news,
                             followed.quote, self._d("score")])
+        card = self._demo_cards.get(epic)
+        self.scanner_info.setMaximumHeight(240 if card else 90)
+        self.scanner_info.setMinimumHeight(108 if card else 42)
+        if card:
+            reasons = [card.detail, self._quote_detail(self._products.get(epic))]
         reason = "\n".join(filter(None, reasons))
         if self.scanner_info.toPlainText() != reason:
             bar = self.scanner_info.verticalScrollBar()
@@ -662,12 +730,22 @@ class DailyWorkspace(TradingWorkspace):
             self.scanner_info.setPlainText(reason)
             bar.setValue(position)
         self.scanner_info.setVisible(bool(reason))
-        action = plan.decision if plan else self._d("waiting")
+        action = card.summary if card else plan.decision if plan else self._d("waiting")
         summary = f"{name} · {action}"
         if self.list_filter.currentIndex() and choice and choice.key not in self._choices:
             summary += (" · Hors filtre" if self._language.locale == "fr_FR" else " · Filtered out")
-        if plan:
+        if plan and not card:
             summary += f" · {plan.motivation}"
+        self._summary_name, self._summary_text = name, summary
+        self._sync_summary()
+        if hasattr(self, "v2_binding"):
+            self.v2_binding._show()
+
+    def _sync_summary(self):
+        # Changing the observation tab never refreshes a ticket or requests a price.
+        summary = self._summary_text
+        if self.details.currentWidget() is self.intraday:
+            summary = f"{self._summary_name} · {self._d('intraday')}"
         self.summary.setToolTip(summary)
         self.summary.setText(summary)
 
@@ -684,6 +762,8 @@ class DailyWorkspace(TradingWorkspace):
                 combo.setItemText(i, self._d(combo.itemData(i)))
         self.list_scope.setToolTip(self._d("local"))
         self.details.setTabText(0, self._d("analysis"))
+        if self.intraday is not None:
+            self.details.setTabText(self.details.indexOf(self.intraday), self._d("intraday"))
         if self.ticket:
             self.details.setTabText(1, self._d("ticket"))
             self.ticket.retranslate_ui()

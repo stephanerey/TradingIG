@@ -1,17 +1,28 @@
 # Trading IG Assistant
 
-Python desktop application skeleton for assisted trading with IG.
+## TradingIG 2.0 · Windows
 
-This repository is currently in **P02 streaming foundation**. It contains the safe bootstrap,
-read-only IG product discovery, a minimal GUI shell, a candlestick chart placeholder, and a
-first Lightstreamer live-quote path for the selected product.
+[Version 2.0.0+20261223.2 · Refus des plans, historique horaire et préparation du compte](docs/codex/tasks/2026-12-23_conventions/findings.md)
 
-## Safety status
+[Version 2.0.0+20261223.1 · Préparation et suivi des plans](docs/codex/tasks/2026-12-23_recette/installation.md) · [Recette hors ligne](docs/codex/tasks/2026-12-23_recette/rapport.md)
 
-Live trading is **not implemented**.
+[Réactivité à la connexion · 2.0.0+20261222.3](docs/codex/tasks/2026-12-22_v2_connexion/findings.md)
 
-The adapter contains no functional order execution path. Any create/update/close order or
-working-order method currently raises a live-trading-disabled error. Use demo/read-only mode first.
+[Correctif de séance 2.0.0+20261222.2 et contrôles après relance](docs/codex/tasks/2026-12-22_v2_session/bilan.md)
+
+Open the [release notes and offline acceptance evidence](docs/codex/tasks/2026-12-22_v2/livraison.md)
+for this working copy. See the [backup and recovery guide](docs/codex/tasks/2026-12-22_v2/restauration.md)
+before switching versions. Later P01 and P02 sections describe the historical shell.
+
+```powershell
+.\.venv\Scripts\python.exe -B scripts\validate_v2.py
+.\.venv\Scripts\python.exe -m trading_ig_assistant.main gui --ui v2
+```
+
+The V2 session starts in observation mode. It can submit DEMO orders after explicit activation
+and independent financial checks. The legacy manual LIVE path is isolated and disabled by
+default. The offline evidence uses test accounts and fake transports throughout.
+Do not start a second connected instance against the same data.
 
 ## Setup
 

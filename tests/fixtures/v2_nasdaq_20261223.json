@@ -1,0 +1,1247 @@
+[
+  {
+    "received": "2026-12-23T17:51:47.554758Z",
+    "packet": {
+      "prompt_version": "tradingig:2.0",
+      "sources": [],
+      "dossier": {
+        "as_of_utc": "2026-12-23T17:50:33.834881+00:00",
+        "sources": [],
+        "markets": [
+          {
+            "market": "US_TECH_100",
+            "session": {
+              "epic": "IX.D.NASDAQ.IEN.IP",
+              "expiry": "-",
+              "quote": {
+                "ask": "27722.0",
+                "bid": "27720.5",
+                "fresh": true,
+                "observed_utc": "2026-12-23T17:50:33.637000+00:00",
+                "received_utc": "2026-12-23T17:50:33.703676+00:00"
+              },
+              "basis": "BID",
+              "as_of_utc": "2026-12-23T17:50:04.224894Z",
+              "partial": true,
+              "levels": [
+                {
+                  "id": "previous_high:H1@20261221T2300Z",
+                  "role": "resistance",
+                  "low": "27983.8",
+                  "high": "27983.8",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "previous_low:H1@20261222T1700Z",
+                  "role": "support",
+                  "low": "27286.7",
+                  "high": "27286.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_high:H1@20261221T0900Z",
+                  "role": "resistance",
+                  "low": "28051.7",
+                  "high": "28051.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_low:H1@20261216T0100Z",
+                  "role": "support",
+                  "low": "25530.9",
+                  "high": "25530.9",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+                  "role": "resistance",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-22T05:00:00.168236Z"
+                },
+                {
+                  "id": "flip_support:M15@20261223T1515Z:upper_rejection:M15@20261223T1300Z",
+                  "role": "support",
+                  "low": "27538.1",
+                  "high": "27554.3",
+                  "observed_utc": "2026-12-23T15:30:00.197401Z"
+                },
+                {
+                  "id": "upper_rejection:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:15:00.170527Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1745Z",
+                  "role": "support",
+                  "low": "27711.2",
+                  "high": "27723.2",
+                  "observed_utc": "2026-12-23T17:50:00.034280Z"
+                },
+                {
+                  "id": "pivot_high:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:45:00.145179Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1725Z",
+                  "role": "support",
+                  "low": "27652.5",
+                  "high": "27664.0",
+                  "observed_utc": "2026-12-23T17:30:00.139476Z"
+                },
+                {
+                  "id": "pivot_high:M5@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27671.9",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:15:00.170527Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1445Z",
+                  "role": "support",
+                  "low": "27606.8",
+                  "high": "27663.7",
+                  "observed_utc": "2026-12-23T15:00:00.199626Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1710Z",
+                  "role": "resistance",
+                  "low": "27656.7",
+                  "high": "27669.2",
+                  "observed_utc": "2026-12-23T17:15:00.238284Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1715Z",
+                  "role": "support",
+                  "low": "27630.7",
+                  "high": "27656.5",
+                  "observed_utc": "2026-12-23T17:30:00.139476Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1645Z",
+                  "role": "resistance",
+                  "low": "27652.0",
+                  "high": "27663.2",
+                  "observed_utc": "2026-12-23T16:50:00.241347Z"
+                },
+                {
+                  "id": "range_low:M15@20261221T2045Z",
+                  "role": "support",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-21T22:00:00.494352Z"
+                }
+              ],
+              "bars": {
+                "H1": [
+                  [
+                    "H1@20261221T1600Z",
+                    "27822.9 27866.9 27712.1 27741.5"
+                  ],
+                  [
+                    "H1@20261223T1500Z",
+                    "27666.7 27711.7 27543.5 27594.3"
+                  ]
+                ],
+                "H4": [
+                  [
+                    "H4@20261223T1100Z",
+                    "27544.7 27680.7 27408.3 27666.7"
+                  ]
+                ],
+                "M15": [
+                  [
+                    "M15@20261223T1730Z",
+                    "27667.7 27730.5 27657.5 27724.5"
+                  ]
+                ],
+                "M5": [
+                  [
+                    "M5@20261223T1745Z",
+                    "27723.2 27736.0 27711.2 27724.2"
+                  ]
+                ]
+              },
+              "indicators": {
+                "H4": {
+                  "trend": null
+                },
+                "H1": {
+                  "trend": null
+                }
+              },
+              "sent": {
+                "H1": 2,
+                "H4": 1,
+                "M15": 1,
+                "M5": 1
+              }
+            },
+            "contracts": [],
+            "events": []
+          }
+        ]
+      },
+      "dossier_id": "35d7319708a29e0807f3149b"
+    },
+    "response": {
+      "version": "tradingig:2.0",
+      "dossier_id": "35d7319708a29e0807f3149b",
+      "horizon": "INTRADAY",
+      "priority_market": "US_TECH_100",
+      "summary": "Extrait historique Nasdaq",
+      "markets": [
+        {
+          "contracts": [],
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "market": "US_TECH_100",
+          "observations": [
+            {
+              "evidence": [
+                "M15@20261223T1730Z",
+                "M5@20261223T1745Z"
+              ],
+              "expires_at": "2026-12-23T18:15:00Z",
+              "field": "bias",
+              "reason": "Cassure de 27711,7 confirmée en M15 puis maintien en clôture M5 après retour à 27711,2.",
+              "value": "LONG"
+            },
+            {
+              "evidence": [
+                "M5@20261223T1745Z",
+                "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z"
+              ],
+              "expires_at": "2026-12-23T18:05:00Z",
+              "field": "action",
+              "reason": "Meilleure structure relative des quatre marchés. Préparer uniquement une continuation confirmée, sans anticiper le franchissement du sommet.",
+              "value": "WATCH"
+            }
+          ],
+          "plan": {
+            "advice_until": "2026-12-23T18:05:00Z",
+            "direction": "BUY",
+            "entry": "27741.5",
+            "evidence": [
+              "lower_rejection:M5@20261223T1745Z",
+              "M5@20261223T1745Z",
+              "M15@20261223T1730Z",
+              "pivot_high:M15@20261223T1500Z",
+              "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+              "H4@20261223T1100Z",
+              "H1@20261221T1600Z"
+            ],
+            "expires_at": "2026-12-23T18:25:00Z",
+            "horizon_minutes": 60,
+            "invalidation": {
+              "count": 1,
+              "event_id": null,
+              "group": 0,
+              "kind": "CLOSE",
+              "operator": "<",
+              "side": "BID",
+              "threshold": "27711.2",
+              "timeframe": "M5",
+              "upper": null
+            },
+            "rationale": "Scénario conditionnel exclusivement. Après cassure future du sommet, attendre le retest du support puis une nouvelle clôture M5 supérieure à 27736,0. ASK maximal 27741,5 ; stop BID 27711,2 ; première résistance BID 27792,1. Potentiel 50,6 points pour 30,3 points de risque au plafond d’entrée, soit 1,67 avant glissement. Réexaminer si le support cède ou si le prix dépasse le plafond.",
+            "reconfirm": true,
+            "review_at": "2026-12-23T18:00:00Z",
+            "scenario": "retest",
+            "steps": [
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27736.0",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "ZONE",
+                "operator": "BETWEEN",
+                "side": "BID",
+                "threshold": "27711.2",
+                "timeframe": "TICK",
+                "upper": "27723.2"
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27736.0",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "NOW",
+                "operator": "<=",
+                "side": "ASK",
+                "threshold": "27741.5",
+                "timeframe": "TICK",
+                "upper": null
+              }
+            ],
+            "stop": "27711.2",
+            "target": "27792.1",
+            "thesis_until": "2026-12-23T19:30:00Z",
+            "valid_from": "2026-12-23T17:51:00Z",
+            "zone_id": "lower_rejection:M5@20261223T1745Z"
+          }
+        }
+      ],
+      "global": null
+    }
+  },
+  {
+    "received": "2026-12-23T18:08:38.979541Z",
+    "packet": {
+      "prompt_version": "tradingig:2.0",
+      "sources": [],
+      "dossier": {
+        "as_of_utc": "2026-12-23T18:07:17.061397+00:00",
+        "sources": [],
+        "markets": [
+          {
+            "market": "US_TECH_100",
+            "session": {
+              "epic": "IX.D.NASDAQ.IEN.IP",
+              "expiry": "-",
+              "quote": {
+                "ask": "27717.1",
+                "bid": "27715.6",
+                "fresh": true,
+                "observed_utc": "2026-12-23T18:07:16.932000+00:00",
+                "received_utc": "2026-12-23T18:07:17.059368+00:00"
+              },
+              "basis": "BID",
+              "as_of_utc": "2026-12-23T18:07:04.215504Z",
+              "partial": true,
+              "levels": [
+                {
+                  "id": "previous_high:H1@20261221T2300Z",
+                  "role": "resistance",
+                  "low": "27983.8",
+                  "high": "27983.8",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "previous_low:H1@20261222T1700Z",
+                  "role": "support",
+                  "low": "27286.7",
+                  "high": "27286.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_high:H1@20261221T0900Z",
+                  "role": "resistance",
+                  "low": "28051.7",
+                  "high": "28051.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_low:H1@20261216T0100Z",
+                  "role": "support",
+                  "low": "25530.9",
+                  "high": "25530.9",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+                  "role": "resistance",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-22T05:00:00.168236Z"
+                },
+                {
+                  "id": "flip_support:M15@20261223T1515Z:upper_rejection:M15@20261223T1300Z",
+                  "role": "support",
+                  "low": "27538.1",
+                  "high": "27554.3",
+                  "observed_utc": "2026-12-23T15:30:00.197401Z"
+                },
+                {
+                  "id": "upper_rejection:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:15:00.170527Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1745Z",
+                  "role": "support",
+                  "low": "27711.2",
+                  "high": "27723.2",
+                  "observed_utc": "2026-12-23T17:50:00.034280Z"
+                },
+                {
+                  "id": "pivot_high:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:45:00.145179Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1755Z",
+                  "role": "support",
+                  "low": "27698.2",
+                  "high": "27703.1",
+                  "observed_utc": "2026-12-23T18:00:00.176949Z"
+                },
+                {
+                  "id": "pivot_high:M5@20261223T1745Z",
+                  "role": "resistance",
+                  "low": "27724.2",
+                  "high": "27736.0",
+                  "observed_utc": "2026-12-23T18:00:00.176949Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1445Z",
+                  "role": "support",
+                  "low": "27606.8",
+                  "high": "27663.7",
+                  "observed_utc": "2026-12-23T15:00:00.199626Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1710Z",
+                  "role": "resistance",
+                  "low": "27656.7",
+                  "high": "27669.2",
+                  "observed_utc": "2026-12-23T17:15:00.238284Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1715Z",
+                  "role": "support",
+                  "low": "27630.7",
+                  "high": "27656.5",
+                  "observed_utc": "2026-12-23T17:30:00.139476Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1645Z",
+                  "role": "resistance",
+                  "low": "27652.0",
+                  "high": "27663.2",
+                  "observed_utc": "2026-12-23T16:50:00.241347Z"
+                },
+                {
+                  "id": "pivot_low:M5@20261223T1715Z",
+                  "role": "support",
+                  "low": "27630.7",
+                  "high": "27638.0",
+                  "observed_utc": "2026-12-23T17:30:00.139476Z"
+                }
+              ],
+              "bars": {
+                "H1": [
+                  [
+                    "H1@20261222T0400Z",
+                    "27809.2 27811.8 27738.7 27791.7"
+                  ],
+                  [
+                    "H1@20261223T1700Z",
+                    "27631.6 27736.0 27627.8 27706.5"
+                  ]
+                ],
+                "H4": [
+                  [
+                    "H4@20261223T1100Z",
+                    "27544.7 27680.7 27408.3 27666.7"
+                  ]
+                ],
+                "M15": [
+                  [
+                    "M15@20261223T1745Z",
+                    "27723.2 27736.0 27698.2 27706.5"
+                  ]
+                ],
+                "M5": [
+                  [
+                    "M5@20261223T1800Z",
+                    "27706.7 27721.6 27698.1 27716.8"
+                  ]
+                ]
+              },
+              "indicators": {
+                "H4": {
+                  "trend": null
+                },
+                "H1": {
+                  "trend": null
+                }
+              },
+              "sent": {
+                "H1": 2,
+                "H4": 1,
+                "M15": 1,
+                "M5": 1
+              }
+            },
+            "contracts": [],
+            "events": []
+          }
+        ]
+      },
+      "dossier_id": "f77acecb90b45e64716b9880"
+    },
+    "response": {
+      "version": "tradingig:2.0",
+      "dossier_id": "f77acecb90b45e64716b9880",
+      "horizon": "INTRADAY",
+      "priority_market": "US_TECH_100",
+      "summary": "Extrait historique Nasdaq",
+      "markets": [
+        {
+          "contracts": [],
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "market": "US_TECH_100",
+          "observations": [
+            {
+              "evidence": [
+                "pivot_low:M5@20261223T1715Z",
+                "M5@20261223T1800Z"
+              ],
+              "expires_at": "2026-12-23T18:30:00Z",
+              "field": "bias",
+              "reason": "Reprise depuis 27630,7, avec reconquête de 27711,7 en dernière clôture M5. Biais conditionnel, non déclenché.",
+              "value": "LONG"
+            },
+            {
+              "evidence": [
+                "M15@20261223T1745Z",
+                "M5@20261223T1800Z"
+              ],
+              "expires_at": "2026-12-23T18:20:00Z",
+              "field": "divergence",
+              "reason": "Après 27724,5, la M15 suivante clôture à 27706,5 sous 27711,7. La reprise M5 à 27716,8 reste sous 27736,0.",
+              "value": "Cassure initiale non conservée en M15"
+            },
+            {
+              "evidence": [
+                "pivot_high:M5@20261223T1745Z",
+                "M5@20261223T1800Z"
+              ],
+              "expires_at": "2026-12-23T18:20:00Z",
+              "field": "action",
+              "reason": "Préparer uniquement le scénario de retest confirmé ; aucune clôture de cassure acquise.",
+              "value": "WATCH"
+            }
+          ],
+          "plan": {
+            "advice_until": "2026-12-23T18:20:00Z",
+            "direction": "BUY",
+            "entry": "27738.7",
+            "evidence": [
+              "pivot_high:M5@20261223T1745Z",
+              "lower_rejection:M5@20261223T1745Z",
+              "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+              "H4@20261223T1100Z",
+              "H1@20261223T1700Z",
+              "H1@20261222T0400Z",
+              "M15@20261223T1745Z",
+              "M5@20261223T1800Z"
+            ],
+            "expires_at": "2026-12-23T18:40:00Z",
+            "horizon_minutes": 60,
+            "invalidation": {
+              "count": 1,
+              "event_id": null,
+              "group": 0,
+              "kind": "CLOSE",
+              "operator": "<",
+              "side": "BID",
+              "threshold": "27711.2",
+              "timeframe": "M5",
+              "upper": null
+            },
+            "rationale": "Scénario conditionnel uniquement. Après cassure, retest et nouvelle clôture M5, entrée ASK maximale 27738,7, stop BID 27711,2, cible BID 27792,1 au premier obstacle supérieur. Potentiel 53,4 points pour 27,5 de risque, ratio 1,94 avant glissement. Nouvelle confirmation si sortie de la zone ; ne pas poursuivre au-delà du plafond.",
+            "reconfirm": true,
+            "review_at": "2026-12-23T18:15:00Z",
+            "scenario": "retest",
+            "steps": [
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27736.0",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "ZONE",
+                "operator": "BETWEEN",
+                "side": "BID",
+                "threshold": "27724.2",
+                "timeframe": "TICK",
+                "upper": "27736.0"
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27736.0",
+                "timeframe": "M5",
+                "upper": null
+              }
+            ],
+            "stop": "27711.2",
+            "target": "27792.1",
+            "thesis_until": "2026-12-23T19:40:00Z",
+            "valid_from": "2026-12-23T18:07:18Z",
+            "zone_id": "pivot_high:M5@20261223T1745Z"
+          }
+        }
+      ],
+      "global": null
+    }
+  },
+  {
+    "received": "2026-12-23T18:25:23.510285Z",
+    "packet": {
+      "prompt_version": "tradingig:2.0",
+      "sources": [],
+      "dossier": {
+        "as_of_utc": "2026-12-23T18:24:07.602519+00:00",
+        "sources": [],
+        "markets": [
+          {
+            "market": "US_TECH_100",
+            "session": {
+              "epic": "IX.D.NASDAQ.IEN.IP",
+              "expiry": "-",
+              "quote": {
+                "ask": "27736.7",
+                "bid": "27735.2",
+                "fresh": true,
+                "observed_utc": "2026-12-23T18:24:07.314000+00:00",
+                "received_utc": "2026-12-23T18:24:07.382510+00:00"
+              },
+              "basis": "BID",
+              "as_of_utc": "2026-12-23T18:24:04.216908Z",
+              "partial": true,
+              "levels": [
+                {
+                  "id": "previous_high:H1@20261221T2300Z",
+                  "role": "resistance",
+                  "low": "27983.8",
+                  "high": "27983.8",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "previous_low:H1@20261222T1700Z",
+                  "role": "support",
+                  "low": "27286.7",
+                  "high": "27286.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_high:H1@20261221T0900Z",
+                  "role": "resistance",
+                  "low": "28051.7",
+                  "high": "28051.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_low:H1@20261216T0100Z",
+                  "role": "support",
+                  "low": "25530.9",
+                  "high": "25530.9",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+                  "role": "resistance",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-22T05:00:00.168236Z"
+                },
+                {
+                  "id": "flip_support:M15@20261223T1515Z:upper_rejection:M15@20261223T1300Z",
+                  "role": "support",
+                  "low": "27538.1",
+                  "high": "27554.3",
+                  "observed_utc": "2026-12-23T15:30:00.197401Z"
+                },
+                {
+                  "id": "pivot_high:M5@20261223T1745Z",
+                  "role": "resistance",
+                  "low": "27724.2",
+                  "high": "27736.0",
+                  "observed_utc": "2026-12-23T18:00:00.176949Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1745Z",
+                  "role": "support",
+                  "low": "27711.2",
+                  "high": "27723.2",
+                  "observed_utc": "2026-12-23T17:50:00.034280Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1815Z",
+                  "role": "resistance",
+                  "low": "27731.7",
+                  "high": "27750.1",
+                  "observed_utc": "2026-12-23T18:20:00.175153Z"
+                },
+                {
+                  "id": "pivot_low:M5@20261223T1800Z",
+                  "role": "support",
+                  "low": "27698.1",
+                  "high": "27706.7",
+                  "observed_utc": "2026-12-23T18:15:00.138443Z"
+                },
+                {
+                  "id": "upper_rejection:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:15:00.170527Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1755Z",
+                  "role": "support",
+                  "low": "27698.2",
+                  "high": "27703.1",
+                  "observed_utc": "2026-12-23T18:00:00.176949Z"
+                },
+                {
+                  "id": "pivot_high:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:45:00.145179Z"
+                },
+                {
+                  "id": "range_low:M15@20261221T2045Z",
+                  "role": "support",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-21T22:00:00.494352Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1710Z",
+                  "role": "resistance",
+                  "low": "27656.7",
+                  "high": "27669.2",
+                  "observed_utc": "2026-12-23T17:15:00.238284Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1445Z",
+                  "role": "support",
+                  "low": "27606.8",
+                  "high": "27663.7",
+                  "observed_utc": "2026-12-23T15:00:00.199626Z"
+                }
+              ],
+              "bars": {
+                "H1": [
+                  [
+                    "H1@20261222T0600Z",
+                    "27742.0 27754.0 27691.1 27691.1"
+                  ],
+                  [
+                    "H1@20261223T1700Z",
+                    "27631.6 27736.0 27627.8 27706.5"
+                  ]
+                ],
+                "H4": [
+                  [
+                    "H4@20261223T1100Z",
+                    "27544.7 27680.7 27408.3 27666.7"
+                  ]
+                ],
+                "M15": [
+                  [
+                    "M15@20261223T1800Z",
+                    "27706.7 27734.7 27698.1 27731.8"
+                  ]
+                ],
+                "M5": [
+                  [
+                    "M5@20261223T1815Z",
+                    "27731.7 27750.1 27718.1 27724.0"
+                  ]
+                ]
+              },
+              "indicators": {
+                "H4": {
+                  "trend": null
+                },
+                "H1": {
+                  "trend": null
+                }
+              },
+              "sent": {
+                "H1": 2,
+                "H4": 1,
+                "M15": 1,
+                "M5": 1
+              }
+            },
+            "contracts": [],
+            "events": []
+          }
+        ]
+      },
+      "dossier_id": "604c06aedc4e01e00238d568"
+    },
+    "response": {
+      "version": "tradingig:2.0",
+      "dossier_id": "604c06aedc4e01e00238d568",
+      "horizon": "INTRADAY",
+      "priority_market": "US_TECH_100",
+      "summary": "Extrait historique Nasdaq",
+      "markets": [
+        {
+          "contracts": [],
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "market": "US_TECH_100",
+          "observations": [
+            {
+              "evidence": [
+                "M15@20261223T1800Z",
+                "pivot_low:M5@20261223T1800Z"
+              ],
+              "expires_at": "2026-12-23T19:00:00Z",
+              "field": "bias",
+              "reason": "La reprise M15 au-dessus de 27711,7 et les creux proches de 27698 soutiennent la continuation conditionnelle.",
+              "value": "LONG"
+            },
+            {
+              "evidence": [
+                "upper_rejection:M5@20261223T1815Z",
+                "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z"
+              ],
+              "expires_at": "2026-12-23T18:45:00Z",
+              "field": "action",
+              "reason": "Meilleur potentiel relatif après confirmation : 42 points entre le seuil et la première résistance, sans anticiper la cassure.",
+              "value": "WATCH"
+            }
+          ],
+          "plan": {
+            "advice_until": "2026-12-23T18:45:00Z",
+            "direction": "BUY",
+            "entry": "27754.0",
+            "evidence": [
+              "upper_rejection:M5@20261223T1815Z",
+              "lower_rejection:M5@20261223T1745Z",
+              "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+              "H4@20261223T1100Z",
+              "H1@20261223T1700Z",
+              "H1@20261222T0600Z",
+              "M15@20261223T1800Z",
+              "M5@20261223T1815Z"
+            ],
+            "expires_at": "2026-12-23T19:00:00Z",
+            "horizon_minutes": 60,
+            "invalidation": {
+              "count": 1,
+              "event_id": null,
+              "group": 0,
+              "kind": "CLOSE",
+              "operator": "<",
+              "side": "BID",
+              "threshold": "27723.2",
+              "timeframe": "M5",
+              "upper": null
+            },
+            "rationale": "Scénario conditionnel uniquement. Après cassure, retest et reconquête M5, plafond ASK 27754,0 ; stop BID 27723,2 et premier obstacle BID 27792,1. Potentiel de 38,1 points contre 30,8 de risque au plafond, avant glissement. Nouvelle confirmation nécessaire si le plafond est dépassé.",
+            "reconfirm": true,
+            "review_at": "2026-12-23T18:35:00Z",
+            "scenario": "retest",
+            "steps": [
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27750.1",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "ZONE",
+                "operator": "BETWEEN",
+                "side": "BID",
+                "threshold": "27731.7",
+                "timeframe": "TICK",
+                "upper": "27750.1"
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27750.1",
+                "timeframe": "M5",
+                "upper": null
+              }
+            ],
+            "stop": "27723.2",
+            "target": "27792.1",
+            "thesis_until": "2026-12-23T20:00:00Z",
+            "valid_from": "2026-12-23T18:24:08Z",
+            "zone_id": "upper_rejection:M5@20261223T1815Z"
+          }
+        }
+      ],
+      "global": null
+    }
+  },
+  {
+    "received": "2026-12-23T19:31:28.368670Z",
+    "packet": {
+      "prompt_version": "tradingig:2.0",
+      "sources": [],
+      "dossier": {
+        "as_of_utc": "2026-12-23T19:30:21.170645+00:00",
+        "sources": [],
+        "markets": [
+          {
+            "market": "US_TECH_100",
+            "session": {
+              "epic": "IX.D.NASDAQ.IEN.IP",
+              "expiry": "-",
+              "quote": {
+                "ask": "27748.2",
+                "bid": "27746.7",
+                "fresh": true,
+                "observed_utc": "2026-12-23T19:30:20.985000+00:00",
+                "received_utc": "2026-12-23T19:30:21.100170+00:00"
+              },
+              "basis": "BID",
+              "as_of_utc": "2026-12-23T19:30:04.233501Z",
+              "partial": true,
+              "levels": [
+                {
+                  "id": "previous_high:H1@20261221T2300Z",
+                  "role": "resistance",
+                  "low": "27983.8",
+                  "high": "27983.8",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "previous_low:H1@20261222T1700Z",
+                  "role": "support",
+                  "low": "27286.7",
+                  "high": "27286.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_high:H1@20261221T0900Z",
+                  "role": "resistance",
+                  "low": "28051.7",
+                  "high": "28051.7",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "week_low:H1@20261216T0100Z",
+                  "role": "support",
+                  "low": "25530.9",
+                  "high": "25530.9",
+                  "observed_utc": "2026-12-23T16:26:55.834730Z"
+                },
+                {
+                  "id": "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+                  "role": "resistance",
+                  "low": "27792.1",
+                  "high": "27867.3",
+                  "observed_utc": "2026-12-22T05:00:00.168236Z"
+                },
+                {
+                  "id": "flip_support:M15@20261223T1515Z:upper_rejection:M15@20261223T1300Z",
+                  "role": "support",
+                  "low": "27538.1",
+                  "high": "27554.3",
+                  "observed_utc": "2026-12-23T15:30:00.197401Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1910Z",
+                  "role": "resistance",
+                  "low": "27749.1",
+                  "high": "27759.5",
+                  "observed_utc": "2026-12-23T19:15:00.098676Z"
+                },
+                {
+                  "id": "pivot_low:M5@20261223T1855Z",
+                  "role": "support",
+                  "low": "27744.1",
+                  "high": "27748.5",
+                  "observed_utc": "2026-12-23T19:10:00.146514Z"
+                },
+                {
+                  "id": "pivot_high:M5@20261223T1845Z",
+                  "role": "resistance",
+                  "low": "27752.6",
+                  "high": "27762.2",
+                  "observed_utc": "2026-12-23T19:00:00.194501Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1845Z",
+                  "role": "support",
+                  "low": "27744.1",
+                  "high": "27752.1",
+                  "observed_utc": "2026-12-23T19:00:00.194501Z"
+                },
+                {
+                  "id": "upper_rejection:M5@20261223T1900Z",
+                  "role": "resistance",
+                  "low": "27757.0",
+                  "high": "27763.5",
+                  "observed_utc": "2026-12-23T19:05:00.106520Z"
+                },
+                {
+                  "id": "lower_rejection:M15@20261223T1915Z",
+                  "role": "support",
+                  "low": "27727.6",
+                  "high": "27743.8",
+                  "observed_utc": "2026-12-23T19:30:00.164026Z"
+                },
+                {
+                  "id": "pivot_high:M5@20261223T1900Z",
+                  "role": "resistance",
+                  "low": "27757.0",
+                  "high": "27763.5",
+                  "observed_utc": "2026-12-23T19:15:00.098676Z"
+                },
+                {
+                  "id": "lower_rejection:M5@20261223T1915Z",
+                  "role": "support",
+                  "low": "27727.6",
+                  "high": "27738.8",
+                  "observed_utc": "2026-12-23T19:20:00.178297Z"
+                },
+                {
+                  "id": "upper_rejection:M15@20261223T1500Z",
+                  "role": "resistance",
+                  "low": "27684.0",
+                  "high": "27711.7",
+                  "observed_utc": "2026-12-23T15:15:00.170527Z"
+                },
+                {
+                  "id": "pivot_low:M5@20261223T1915Z",
+                  "role": "support",
+                  "low": "27727.6",
+                  "high": "27738.8",
+                  "observed_utc": "2026-12-23T19:30:00.164026Z"
+                }
+              ],
+              "bars": {
+                "H1": [
+                  [
+                    "H1@20261221T0200Z",
+                    "27769.0 27903.8 27766.0 27889.7"
+                  ],
+                  [
+                    "H1@20261223T1800Z",
+                    "27706.7 27762.2 27698.1 27755.8"
+                  ]
+                ],
+                "H4": [
+                  [
+                    "H4@20261223T1100Z",
+                    "27544.7 27680.7 27408.3 27666.7"
+                  ]
+                ],
+                "M15": [
+                  [
+                    "M15@20261223T1915Z",
+                    "27743.8 27751.0 27727.6 27747.0"
+                  ]
+                ],
+                "M5": [
+                  [
+                    "M5@20261223T1925Z",
+                    "27735.9 27751.0 27732.5 27747.0"
+                  ]
+                ]
+              },
+              "indicators": {
+                "H4": {
+                  "trend": null
+                },
+                "H1": {
+                  "trend": null
+                }
+              },
+              "sent": {
+                "H1": 2,
+                "H4": 1,
+                "M15": 1,
+                "M5": 1
+              }
+            },
+            "contracts": [],
+            "events": []
+          }
+        ]
+      },
+      "dossier_id": "787a43cf949a7c1f8a5053a8"
+    },
+    "response": {
+      "version": "tradingig:2.0",
+      "dossier_id": "787a43cf949a7c1f8a5053a8",
+      "horizon": "INTRADAY",
+      "priority_market": "US_TECH_100",
+      "summary": "Extrait historique Nasdaq",
+      "markets": [
+        {
+          "contracts": [],
+          "epic": "IX.D.NASDAQ.IEN.IP",
+          "expiry": "-",
+          "market": "US_TECH_100",
+          "observations": [
+            {
+              "evidence": [
+                "H1@20261223T1800Z",
+                "pivot_low:M5@20261223T1915Z"
+              ],
+              "expires_at": "2026-12-23T20:00:00Z",
+              "field": "bias",
+              "reason": "Progression horaire et défense récente du creux M5 à 27727,6.",
+              "value": "LONG"
+            },
+            {
+              "evidence": [
+                "M5@20261223T1925Z",
+                "pivot_high:M5@20261223T1900Z"
+              ],
+              "expires_at": "2026-12-23T19:45:00Z",
+              "field": "divergence",
+              "reason": "Histogramme MACD à −6,67 malgré la configuration ascendante des EMA. Le rebond doit encore franchir les sommets locaux.",
+              "value": "Momentum M5 affaibli"
+            },
+            {
+              "evidence": [
+                "pivot_high:M5@20261223T1900Z",
+                "M5@20261223T1925Z"
+              ],
+              "expires_at": "2026-12-23T19:50:00Z",
+              "field": "action",
+              "reason": "Préparer uniquement la cassure confirmée avec retest ; aucun déclenchement acquis.",
+              "value": "WATCH"
+            }
+          ],
+          "plan": {
+            "advice_until": "2026-12-23T19:50:00Z",
+            "direction": "BUY",
+            "entry": "27766.0",
+            "evidence": [
+              "pivot_high:M5@20261223T1900Z",
+              "pivot_low:M5@20261223T1855Z",
+              "flip_resistance:M15@20261222T0445Z:range_low:M15@20261221T2045Z",
+              "H4@20261223T1100Z",
+              "H1@20261223T1800Z",
+              "H1@20261221T0200Z",
+              "M15@20261223T1915Z",
+              "M5@20261223T1925Z"
+            ],
+            "expires_at": "2026-12-23T20:05:00Z",
+            "horizon_minutes": 45,
+            "invalidation": {
+              "count": 1,
+              "event_id": null,
+              "group": 0,
+              "kind": "CLOSE",
+              "operator": "<",
+              "side": "BID",
+              "threshold": "27744.1",
+              "timeframe": "M5",
+              "upper": null
+            },
+            "rationale": "Surveillance conditionnelle uniquement. La reprise M15 et le support M5 défendu favorisent un retest après franchissement du sommet. ASK maximal 27766,0, stop BID 27748,5 et premier obstacle BID 27792,1 : potentiel 26,1 points pour 17,5 points de risque théorique, hors glissement. Aucune poursuite au-delà du plafond d'entrée.",
+            "reconfirm": true,
+            "review_at": "2026-12-23T19:45:00Z",
+            "scenario": "retest",
+            "steps": [
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27763.5",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "ZONE",
+                "operator": "BETWEEN",
+                "side": "BID",
+                "threshold": "27757.0",
+                "timeframe": "TICK",
+                "upper": "27763.5"
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "CLOSE",
+                "operator": ">",
+                "side": "BID",
+                "threshold": "27763.5",
+                "timeframe": "M5",
+                "upper": null
+              },
+              {
+                "count": 1,
+                "event_id": null,
+                "group": 0,
+                "kind": "NOW",
+                "operator": "<=",
+                "side": "ASK",
+                "threshold": "27766.0",
+                "timeframe": "TICK",
+                "upper": null
+              }
+            ],
+            "stop": "27748.5",
+            "target": "27792.1",
+            "thesis_until": "2026-12-23T21:00:00Z",
+            "valid_from": "2026-12-23T19:31:00Z",
+            "zone_id": "pivot_high:M5@20261223T1900Z"
+          }
+        }
+      ],
+      "global": null
+    }
+  }
+]

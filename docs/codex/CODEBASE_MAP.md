@@ -1,11 +1,37 @@
 # CODEBASE_MAP.md — carte humaine courte
 
+## Décision de séance 2.0
+
+- `v2/analysis.py` centralise les contrôles de disponibilité et les motifs de refus. `v2/references.py` établit les suggestions de capital. `app/projections/session_archive.py` et `services/session_history.py` assurent la récupération H1 sur série complète. [Rejeu du Nasdaq et des tickets simulés](tasks/2026-12-23_conventions/verification.md).
+
+- `v2/readiness.py` et `ui/pages/readiness_v2.py` regroupent les prérequis du compte et des contrats. `v2/assumptions.py` suit les justificatifs et leurs échéances. `v2/level_review.py` traite les demandes de niveau à titre informatif. [Recette ciblée](tasks/2026-12-23_recette/verification.md) avec `scripts/recette_20261223.py`.
+
+- `app/qt_market_plans_controller.py`, `app/qt_session_feed.py`, `v2/analysis_packet.py`, `analysis.py` et `analysis_book.py` constituent les dossiers publics, valident les avis et maintiennent les couvertures.
+- `ui/shell/decision_v2.py` monte les pages de séance dans `daily_workspace.py`. `v2/runtime.py` lit le contexte du compte et les contrats sur le travailleur. `v2/trigger.py`, `manual_plan.py` et `dealing.py` portent les conditions, l'identité, les révisions et le passage au courtier.
+- `v2/risk.py`, `capital.py` et `native.py` vérifient les expositions. `ledger.py` et `recovery.py` traitent le journal et la reprise.
+- `v2/health*.py` et `benchmark.py` alimentent `ui/pages/strategy_health.py`. `scripts/validate_v2.py` exécute la [recette hors ligne](tasks/2026-12-22_v2/livraison.md).
+
+## Intraday simulé 1.1
+
+- Les observations DÉMO déjà reçues transitent par `ui/shell/intraday_binding.py` vers `app/intraday_monitor.py`. Le résultat en lecture seule apparaît dans `ui/pages/intraday_panel.py`.
+- `app/intraday_journal.py` lit les séries locales et conserve séparément entrées, R théoriques et faisabilité monétaire. `app/projections/intraday_money.py` lit les justificatifs disponibles.
+- `services/intraday_engine.py` utilise `intraday_signal.py`, `intraday_context.py` et `intraday_money.py`. Aucun lien sortant vers une commande de courtage ou un fournisseur IA.
+- Rejeu par `scripts/replay_intraday_11.py`, bilan des séances par `scripts/intraday_sessions.py`, tests sous `tests/unit/test_intraday_*.py`. [Protocole](tasks/2026-12-18_intraday_1_1/rapport.md).
+
 ## Vue d'ensemble
 - Type : application desktop Windows Python 3.12, PyQt5 et PyQtGraph.
 - Package : `src/trading_ig_assistant`.
 - Entrée : `trading_ig_assistant.main:main`; sans argument, GUI legacy.
 - GUI V2 : opt-in via `trading-ig-assistant gui --ui v2` pendant la migration.
 - Tests : pytest hors ligne sous `tests/`; lint ciblé `ruff check src tests`.
+
+## Décision DÉMO du bureau V2 · 18 décembre 2026
+
+- `services/demo_technical.py` décrit les clôtures BID, `services/demo_decision.py` arbitre et `app/projections/demo_workspace.py` associe la décision à son signal exact.
+- `services/demo_calendar.py` et `services/demo_guard.py` relient les protections de la veille au dernier contrôle du ticket. `app/qt_trading_workspace_controller.py` relit les preuves, `services/trading_workflow.py` et `services/manual_demo_execution.py` préparent et contrôlent les tickets.
+- `services/market_plan_history_packet.py`, `domain/market_advice.py` et `services/market_plan_advice.py` gèrent le dossier et les avis Plans v4. `app/qt_market_plans_controller.py` publie des observations limitées à la session.
+- `ui/pages/demo_review.py` produit le détail DÉMO. `ui/pages/chart_options.py`, `watchlist_page.py` et `ui/chart_view.py` gèrent les indicateurs et le tracé du contrat exact.
+- [Recette et commandes](tasks/2026-12-18_reprise/verification.md) et `scripts/replay_demo_decision.py` pour la comparaison sur archives locales.
 
 ## Répertoires importants
 

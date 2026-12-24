@@ -263,6 +263,7 @@ class AccountHeader(QtWidgets.QFrame):
         else:
             identity = "Hors connexion · " if french else "Disconnected · "
         trading = self._trading_mode if account else self._language.text("daily.read_only")
+        trading = getattr(self, "authority_v2", trading)
         self.account_label.setText(identity + (trading or "—"))
         if env and account and not self._accounts:
             self.account_label.setText(

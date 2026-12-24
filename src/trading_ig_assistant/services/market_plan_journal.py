@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from trading_ig_assistant.domain.analysis import SignalSide
 from trading_ig_assistant.domain.journal import JournalEvent
+from trading_ig_assistant.domain.market_advice import QualifiedAdvice
 from trading_ig_assistant.domain.market_data import ChartPriceBasis
 from trading_ig_assistant.domain.market_plans import (
     MarketEconomics,
@@ -37,7 +38,8 @@ _ANALYSIS = "market_plan_analysis"
 _OUTCOME = "market_plan_outcome"
 _CYCLE = "market_plan_cycle"
 _SIMULATION = "market_plan_simulation"
-_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE, _SIMULATION})
+_INDICATORS = "market_indicators_v2"
+_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE, _SIMULATION, _INDICATORS})
 _ANALYSIS_SCOPE = "market-plans:analysis"
 _RECOVERY_LIMIT = 128
 
@@ -141,6 +143,15 @@ class MarketPlanJournal:
             event_types=(_ANALYSIS,), limit=20,
         )
         return tuple(event for event in events if _valid_analysis(event, owner))
+
+    def recent_indicators(self, scope: str) -> tuple[JournalEvent, ...]:
+        owner = _local_scope(scope)
+        rows = self._repository.recent_events_for_instrument(
+            account_ref=owner, instrument_id=_ANALYSIS_SCOPE,
+            event_types=(_INDICATORS,), limit=_RECOVERY_LIMIT,
+        )
+        return tuple(row for row in rows if _is_ours(row) and row.account_ref == owner
+                     and row.event_type == _INDICATORS)
 
     def recent_outcomes(
         self, scope: str, market: CanonicalUnderlyingId, *, limit: int = 4,
@@ -251,6 +262,8 @@ def cycle_event(
     duration_seconds: float, phase: str, status: str, sent: int, model: str,
     markets: tuple[str, ...], retained: int, cached_at: datetime | None,
     refusals: tuple[str, ...] = (), failure_code: str = "",
+    scheduled_at: datetime | None = None, next_due: datetime | None = None,
+    trigger: str = "",
 ) -> JournalEvent:
     """A usage entry is independent of the automatic budget and has no account identity."""
     return _event(_CYCLE, _ANALYSIS_SCOPE, cycle_id, _ANALYSIS_SCOPE, ended_at_utc, {
@@ -258,13 +271,30 @@ def cycle_event(
         "phase": phase, "status": status, "sent": sent, "model": model,
         "markets": markets, "retained": retained, "cached_at_utc": cached_at,
         "refusals": refusals, "failure_code": failure_code,
+        "scheduled_at_utc": scheduled_at, "ended_at_utc": ended_at_utc,
+        "next_due_utc": next_due, "trigger": trigger,
     })
+
+
+def indicators_event(scope, result, cycle_id: str, *, applied: bool) -> JournalEvent:
+    """Keep the sanitized public wire evidence. Never persist headers or a trading permission."""
+    from trading_ig_assistant.v2.level_review import level_reports
+
+    data = {
+        "level_requests": level_reports(result) if applied else {},
+        "applied": applied, "packet": result.packet, "response": result.response,
+        "errors": result.errors, "links": result.links,
+        "observations": [asdict(o) for o in result.observations],
+        "revisions": [plan.revision for plan in result.plans],
+    }
+    return _event(_INDICATORS, _local_scope(scope), result.dossier_id, _ANALYSIS_SCOPE,
+                  result.received_at, data, cycle_id)
 
 
 def analysis_event(
     scope: str, result: MarketPlansAnalysis, snapshots: tuple[MarketSnapshot, ...], *,
     received_at_utc: datetime, status: str = "ready",
-    fact_limits: tuple[str, ...] = (),
+    fact_limits: tuple[str, ...] = (), advice: tuple[QualifiedAdvice, ...] = (),
 ) -> JournalEvent:
     """Archive the validated provider output and context receipts, locally only."""
     require_plan_utc(received_at_utc)
@@ -275,7 +305,10 @@ def analysis_event(
     account_ref = _local_scope(scope)
     identity = _fingerprint(account_ref, result.model, result.prompt_version,
                             *(snapshot.snapshot_id for snapshot in snapshots))
+    # Historical observations are evidence only, never restored as live permissions.
     payload = {"status": status, "result": asdict(result), "fact_limits": fact_limits,
+               "advice": tuple({k: v for k, v in asdict(note).items() if k != "account_ref"}
+                               for note in advice),
                "snapshots": tuple(_snapshot_evidence(snapshot) for snapshot in snapshots)}
     return _event(
         _ANALYSIS, account_ref, identity, _ANALYSIS_SCOPE, received_at_utc, payload, status,

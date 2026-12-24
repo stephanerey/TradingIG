@@ -307,7 +307,16 @@ class MacroPage(QtWidgets.QWidget):
                 panel_layout.addWidget(self.ai_analysis_splitter, stretch=1)
             else:
                 panel_layout.addStretch(1)
-            self.tabs.addTab(panel, "")
+            if index == 3:
+                # The evidence and consent sections keep their readable heights.
+                # Scroll this form independently instead of sizing every page to it.
+                analysis_scroll = QtWidgets.QScrollArea()
+                analysis_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+                analysis_scroll.setWidgetResizable(True)
+                analysis_scroll.setWidget(panel)
+                self.tabs.addTab(analysis_scroll, "")
+            else:
+                self.tabs.addTab(panel, "")
         layout.addWidget(self.tabs, stretch=1)
         self.retranslate_ui()
 

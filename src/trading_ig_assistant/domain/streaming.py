@@ -148,6 +148,14 @@ ACCOUNT_METRICS_SPEC = StreamSubscriptionSpec(
     kind="account",
 )
 
+POSITION_UPDATES_SPEC = StreamSubscriptionSpec(
+    name="TRADE",
+    item_template="TRADE:{account_id}",
+    fields=("OPU",),
+    kind="positions",
+    mode="DISTINCT",
+)
+
 CHART_CANDLE_SPEC = StreamSubscriptionSpec(
     name="CHART",
     item_template="CHART:{epic}:{scale}",

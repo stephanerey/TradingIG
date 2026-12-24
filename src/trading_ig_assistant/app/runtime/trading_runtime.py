@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import RLock
 
@@ -23,6 +23,7 @@ from trading_ig_assistant.adapters.ig_rest import IGSession
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.app.projections.account import AccountHeaderVM
 from trading_ig_assistant.app.projections.account_projection import (
+    build_account_header_projection,
     build_runtime_health_projection,
     merge_stream_account_metrics,
 )
@@ -268,6 +269,85 @@ class TradingRuntime:
     def read_account_header(self) -> AccountHeaderVM:
         with self._lock:
             return self._account_header
+
+    def refresh_demo_account(
+        self, generation_id: int, expected: ActiveIGConnection, account_id: str,
+    ) -> bool:
+        """Read a quiet DEMO account on the session worker, never on a GUI callback."""
+
+        def matches(header: AccountHeaderVM) -> bool:
+            return (
+                self._generation_id == generation_id == header.generation_id
+                and self.active_ig_connection is expected
+                and expected.environment is IGEnvironment.DEMO
+                and header.ig_environment == IGEnvironment.DEMO.value
+                and header.account_id == expected.current_account_id == account_id
+                and header.product_account_type == "CFD"
+                and _cfd_currency(expected) == "EUR"
+                and header.ig_rest_status == "connected"
+                and header.ig_stream_status == "live"
+            )
+
+        with self._lock:
+            original = self._account_header
+            if not matches(original):
+                return False
+        # Pin the authenticated DEMO session for this single GET. No projection
+        # lock is held during the request. A concurrent ACCOUNT tick takes priority.
+        with self.manual_demo_session(expected, account_id) as broker:
+            started = self._now_provider()
+            rows = [a for a in broker.accounts() if a.account_id == account_id]
+            received = self._now_provider()
+            if len(rows) != 1 or not timedelta(0) <= received - started < timedelta(minutes=1):
+                return False
+            account = rows[0]
+            if (
+                account.account_type != "CFD" or account.currency != "EUR"
+                or account.raw.get("status") != "ENABLED"
+                or None in (account.balance, account.profit_loss, account.available)
+            ):
+                return False
+            fresh = build_account_header_projection(
+                generation_id=generation_id,
+                account=account,
+                environment=original.ig_environment,
+                execution_mode=original.execution_mode,
+                open_positions_count=original.open_positions_count,
+                rest_status=original.ig_rest_status,
+                stream_status=original.ig_stream_status,
+                ai_status=original.ai_status,
+                generated_at_utc=received,
+            )
+            balance, latent = fresh.account_balance, fresh.account_profit_loss
+            if not balance or not latent or balance.value is None or latent.value is None:
+                return False
+            # Derive from the same complete response, never from available margin.
+            equity = replace(
+                balance, value=balance.value + latent.value,
+                provenance=replace(
+                    balance.provenance, reason_codes=("IG_ACCOUNT_BALANCE_PLUS_PNL_REST",),
+                ),
+            )
+            with self._lock:
+                current = self._account_header
+                fields = ("equity", "available_funds", "account_balance", "account_profit_loss",
+                          "margin_deposit")
+                if not matches(current) or any(
+                    getattr(current, key) is not getattr(original, key) for key in fields
+                ):
+                    return False
+                header = replace(
+                    current, equity=equity, available_funds=fresh.available_funds,
+                    account_balance=balance, account_profit_loss=latent,
+                    margin_deposit=fresh.margin_deposit,
+                    generated_at_utc=max(received, current.generated_at_utc),
+                )
+                dashboard = merge_account_metrics_into_dashboard(self._dashboard, header)
+                self._account_header = header
+                self._dashboard = dashboard
+        self._notify("account_header", header)
+        self._notify("dashboard", dashboard)
+        return True
 
     def read_health(self) -> tuple[HealthServiceVM, ...]:
         with self._lock:
@@ -524,6 +604,22 @@ class TradingRuntime:
             if account_currency == evidence.scale.base:
                 return quote
             return replace(quote, bid=1 / quote.offer, offer=1 / quote.bid)
+
+    def read_position_quote(
+        self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,
+        expiry: str,
+    ) -> DemoQuote | None:
+        """Display only, for one broker position. Never substitute a reference market."""
+        with self._lock:
+            price = self._scanner_cfd_quotes.get(epic)
+            if (
+                generation_id != self._generation_id or self.active_ig_connection is not expected
+                or self._account_header.ig_stream_status != "live" or price is None
+                or not price.belongs_to(expected) or not currency or not expiry
+                or price.currency not in (None, currency) or price.expiry != expiry
+            ):
+                return None
+            return price.quote
 
     def read_scanner_cfd_quote(
         self, generation_id: int, expected: ActiveIGConnection, epic: str, currency: str,

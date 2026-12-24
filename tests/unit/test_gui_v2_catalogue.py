@@ -1693,6 +1693,299 @@ def test_scanner_keeps_the_current_page_when_only_unlinked_products_exist(monkey
     app.processEvents()
 
 
+def test_chart_restart_distinguishes_ready_strategies_from_directional_signals():
+    from datetime import timedelta
+
+    from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+
+    app = _application()
+    closed = datetime(2026, 12, 18, 14, 6, tzinfo=UTC)
+    now = closed + timedelta(seconds=59)
+    epic = "IX.D.CAC.IMF.IP"
+    base = TradingRuntime(now_provider=lambda: now).read_scanner()
+    original = next(row for row in base.rows if row.reference_epic == epic)
+    flat = ScannerSignalVM(
+        signal_id="breakout", product_epic=epic, strategy_id="breakout", side="flat",
+        data_state="ready", entry_low=None, entry_high=None, invalidation=None, target=None,
+        confidence=None, data_quality=None, features=(), reason_codes=("NO_CONFIRMED_BREAKOUT",),
+        provenance=("timeframe:M1", "price_basis:bid",
+                    "source:chart:CACHE+STREAM:trailing-candle-excluded"),
+        generated_at_utc=closed, valid_until_utc=closed + timedelta(minutes=5),
+    )
+    pullback = replace(flat, strategy_id="pullback", signal_id="pullback",
+                       reason_codes=("NO_PULLBACK_ZONE",))
+    trend = replace(flat, strategy_id="trend_follow", signal_id="trend", side="sell",
+                    reason_codes=("TREND_CONFIRMED",))
+    mixed = replace(original, observed_candles=406, strategy_signals=(flat, pullback, trend))
+    language = LanguageManager("fr_FR")
+    page = WatchlistPage(language, "DEMO", now_provider=lambda: now)
+    page.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    page.integrate_chart()
+    try:
+        page.set_scanner_status(generation_id=base.generation_id, rest_status="connected",
+                                stream_status="live")
+        page.set_scanner_snapshot(replace(base, execution_rows=(mixed,)))
+        page.focus_contract(epic, None, ())
+        page.chart.resolution_combo.setCurrentIndex(page.chart.resolution_combo.findData(60))
+        basis = page.chart.price_basis_combo
+        basis.setCurrentIndex(basis.findData(ChartPriceBasis.MID))
+        page.show()
+        for minute in (-1, 0):
+            page.apply_chart_update(ChartCandleUpdate(
+                epic=epic, interval="1MINUTE",
+                timestamp_ms=int(closed.timestamp() + minute * 60) * 1000,
+                raw={f"{side}_{key}": value for side, value in (("BID", 8099), ("OFR", 8101))
+                     for key in ("OPEN", "HIGH", "LOW", "CLOSE")},
+            ))
+        page._flush_chart_update()
+        app.processEvents()
+        combo = page.signal_overlay_combo
+        assert combo.count() == 3 and combo.currentData() == trend.signal_id
+        assert combo.itemText(0).startswith("Cassure · Aucun signal")
+        assert combo.itemText(1).startswith("Repli · Aucun signal")
+        assert combo.currentText().endswith("Détecté")
+        assert sum("Détecté" in combo.itemText(i) for i in range(3)) == 1
+        counts = page.indicator_snapshot_label.text()
+        assert "Scanner M1/BID · 406 bougies clôturées (historique inclus)" in counts
+        assert "Graphique M1/MID · 1 bougie clôturée" in counts
+        combo.setCurrentIndex(0)
+        assert page.signal_basis.isHidden() and not page.chart._analysis_levels
+        combo.setCurrentIndex(2)
+        assert not page.signal_basis.isHidden()
+        now += timedelta(seconds=1)
+        page._expire_chart_signal()
+        assert "Nouvelle clôture attendue" in combo.currentText()
+        assert all("Détecté" not in combo.itemText(i) for i in range(3))
+        language.set_locale("en_US")
+        page.retranslate_ui()
+        assert "No signal" in combo.itemText(0)
+        assert "Awaiting next close" in combo.currentText()
+        assert "1 closed bar" in page.indicator_snapshot_label.text()
+        latest = replace(trend, generated_at_utc=now, signal_id="new")
+        updated = replace(mixed, strategy_signals=(
+            flat, replace(pullback, generated_at_utc=now, side="sell",
+                          reason_codes=("PULLBACK_CONFIRMED",)), latest,
+        ))
+        page.set_scanner_snapshot(replace(base, execution_rows=(updated,)))
+        assert sum("Detected" in combo.itemText(i) for i in range(3)) == 2
+        assert combo.currentData() == latest.signal_id
+    finally:
+        page.close()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_integrated_chart_exact_favourite():
+    import os
+    from datetime import timedelta
+    from decimal import Decimal
+    from math import sin
+    from pathlib import Path
+
+    from trading_ig_assistant.app.config import AppConfig
+    from trading_ig_assistant.app.projections.scanner import ScannerSignalVM
+    from trading_ig_assistant.domain.market_data import ChartCandleUpdate
+    from trading_ig_assistant.ui.i18n.language_manager import LanguageManager
+    from trading_ig_assistant.ui.pages.daily_workspace import DailyWorkspace
+    from trading_ig_assistant.ui.pages.trading_workspace import FollowedMarketRow
+    from trading_ig_assistant.ui.pages.watchlist_page import WatchlistPage
+    from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
+
+    app = _application()
+    old_palette, old_sheet = app.palette(), app.styleSheet()
+    ThemeManager().apply(app)
+    now = datetime(2026, 12, 18, 10, 34, tzinfo=UTC)
+    language = LanguageManager("fr_FR")
+    desk = DailyWorkspace(language, AppConfig())
+    page = WatchlistPage(language, "DEMO", now_provider=lambda: now)
+    desk.install_chart(page)
+    desk.setObjectName("AppShell")
+    desk.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+    desk.resize(1100, 847)
+    desk.split.setSizes([625, 475])
+    epic, ref = "IX.D.NASDAQ.IEN.IP", "IX.D.NASDAQ.IFD.IP"
+    oil, crude = "EN.D.CL.FWE3.IP", "CC.D.CL.UEF.IP"
+    products = _scanner_catalogue((epic, oil)).rows
+    product = replace(products[0], name="US Tech 100", bid=Decimal(27004), offer=Decimal(27006))
+    runtime = TradingRuntime(now_provider=lambda: now)
+    base = runtime.read_scanner()
+    desk.set_session(runtime.read_account_header())
+    desk.set_catalogue(replace(_scanner_catalogue((epic, oil)), rows=(product, products[1])))
+    desk.set_market(followed=(FollowedMarketRow(epic, "US Tech 100"),
+                              FollowedMarketRow(oil, "Pétrole")))
+
+    def row(code, level):
+        template = next(r for r in base.rows if r.reference_epic in (
+            (ref,) if code in (epic, ref) else (crude,)
+        ))
+        signal = ScannerSignalVM(
+            signal_id=f"trend-{code}", product_epic=code, strategy_id="trend_follow",
+            side="sell", data_state="ready", entry_low=Decimal(level), entry_high=Decimal(level+2),
+            invalidation=Decimal(level+8), target=Decimal(level-12),
+            confidence=None, data_quality=None, features=(), reason_codes=("TREND_CONFIRMED",),
+            provenance=("timeframe:M1", "price_basis:bid"), generated_at_utc=now,
+            valid_until_utc=now + timedelta(minutes=5),
+        )
+        return replace(template, reference_epic=code, strategy_signals=(signal,),
+                       observed_candles=194, evaluated_at_utc=now, recommendation="no_trade")
+
+    snapshot = replace(base, rows=(row(ref, 9000), row(crude, 6000)),
+                       execution_rows=(row(epic, 27000), row(oil, 8100)))
+    page.set_scanner_status(generation_id=base.generation_id, rest_status="connected",
+                            stream_status="live")
+    page.set_scanner_snapshot(snapshot)
+    assert page._selected_epic == epic
+    page.chart.resolution_combo.setCurrentIndex(page.chart.resolution_combo.findData(60))
+    page.chart.price_basis_combo.setCurrentIndex(
+        page.chart.price_basis_combo.findData(ChartPriceBasis.MID)
+    )
+    desk.show()
+    page._options_toggle.click()
+
+    def candle(i):
+        def price(j):
+            return 27001 + (194-j)*.18 + 5*sin(j/6) + sin(j/1.5)
+
+        o, c = price(i-1), price(i)
+        values = dict(OPEN=o, CLOSE=c, HIGH=max(o, c)+.6, LOW=min(o, c)-.6)
+        return ChartCandleUpdate(
+            epic=epic, interval="1MINUTE", timestamp_ms=int(now.timestamp()*1000)+(i-194)*60000,
+            raw={f"{side}_{k}": value + extra for side, extra in (("BID", 0), ("OFR", 2))
+                 for k, value in values.items()},
+        )
+
+    def screenshot(name):
+        if os.environ.get("TRADINGIG_CHART_PROOF") == name:
+            target = Path("docs/codex/tasks/2026-12-18_reprise/graphique")
+            target.mkdir(parents=True, exist_ok=True)
+            app.processEvents()
+            assert page.grab().save(str(target / f"{name}.png"))
+
+    try:
+        for i in range(195):
+            page.apply_chart_update(candle(i))
+        page._flush_chart_update()
+        app.processEvents()
+        if os.environ.get("TRADINGIG_CHART_PROOF") == "avant":
+            # Only the historical state of the selector qualifies as the "before" view.
+            if not page.signal_overlay_combo.currentData():
+                screenshot("avant")
+        assert page.signal_overlay_combo.currentData() == f"trend-{epic}"
+        assert not page.chart._analysis_levels
+        assert "Vente · M1/BID" in page.signal_overlay_combo.currentText()
+        assert "Niveaux masqués" in page.indicator_snapshot_label.text()
+        assert "194 bougies" in page.indicator_snapshot_label.text()
+        assert not page.signal_basis.isHidden()
+        screenshot("mid")
+        page.chart._on_zoom_requested(.76)
+        span = page.chart._view_span_x
+        checks = page.studies.checks
+        QtTest.QTest.keyClick(checks["atr"], QtCore.Qt.Key_Space)
+        QtTest.QTest.mouseClick(checks["macd"], QtCore.Qt.LeftButton)
+        assert page.chart._view_span_x == span
+        assert len(page.chart._indicator_panels) == 3
+        QtTest.QTest.mouseClick(page.signal_basis, QtCore.Qt.LeftButton)
+        assert page.chart.current_price_basis() == ChartPriceBasis.BID
+        assert [x.value for x in page.chart._analysis_levels] == [27000, 27002, 27008, 26988]
+        assert [x.label for x in page.chart._analysis_series] == ["EMA 9", "EMA 21"]
+        assert [p.label for p in page.chart._indicator_panels] == [
+            "RSI 14", "ATR 14", "MACD 12/26/9",
+        ]
+        app.processEvents()
+        assert page.chart._plot.height() >= 155
+        assert page.minimumSizeHint().width() <= page.width()
+        screenshot("apres")
+        # A new closing minute may change signal IDs, but never the menu being operated.
+        original = snapshot.execution_rows[0]
+        trend = original.strategy_signals[0]
+        combo = page.signal_overlay_combo
+        view = combo.view()
+        view.window().setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+
+        def renewed(minute):
+            breakout = replace(trend, strategy_id="breakout", signal_id=f"break-{minute}")
+            fresh = replace(original, selected_signal_id=trend.signal_id,
+                            strategy_signals=(breakout, trend))
+            return replace(snapshot, execution_rows=(fresh, snapshot.execution_rows[1]))
+
+        page.set_scanner_snapshot(renewed(0))
+        assert combo.currentData() == trend.signal_id
+        page.set_decision_signals({epic: "break-0"})
+        assert combo.currentData() == "break-0"
+        page.set_decision_signals({})
+        assert combo.currentData() == trend.signal_id
+        combo.showPopup()
+        app.processEvents()
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Up)
+        assert view.currentIndex().data(QtCore.Qt.UserRole) == "break-0"
+        for i in range(1, 5):
+            page.apply_chart_update(candle(194+i))
+            page._flush_chart_update()
+            page.set_scanner_snapshot(renewed(i))
+            app.processEvents()
+            assert view.isVisible() and view.currentIndex().data(QtCore.Qt.UserRole) == "break-0"
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Return)
+        app.processEvents()
+        assert combo.currentData() == "break-4"
+        page.set_decision_signals({epic: trend.signal_id})
+        assert combo.currentData() == "break-4"  # manual preference has priority
+        combo.showPopup()
+        app.processEvents()
+        target = combo.model().index(1, 0)
+        point = view.visualRect(target).center()
+        QtTest.QTest.mouseMove(view.viewport(), point)
+        page.set_scanner_snapshot(renewed(5))
+        assert view.isVisible() and view.indexAt(point) == target
+        QtTest.QTest.mouseClick(view.viewport(), QtCore.Qt.LeftButton, pos=point)
+        app.processEvents()
+        assert combo.currentData() == trend.signal_id
+        assert len(page.chart._indicator_panels) == 3
+        page.signal_basis.click()
+        assert page.chart.current_price_basis() == ChartPriceBasis.MID
+        assert page.chart._manual_zoom and page.chart._view_span_x == span
+        assert not page.chart._analysis_levels
+        checks["levels"].click()
+        assert len(page.chart._analysis_levels) == 2  # local S/R, unrelated to the signal
+        checks["levels"].click()
+        page.signal_basis.click()
+        # Clear the Scanner while retaining the studies on the actual price source.
+        page.set_scanner_snapshot(replace(snapshot, execution_rows=()))
+        assert not page.chart._analysis_levels
+        assert "indisponible" in page.signal_overlay_combo.currentText()
+        assert len(page.chart._indicator_panels) == 3
+        assert checks["rsi"].isChecked()
+        page.set_scanner_snapshot(snapshot)
+        desk.followed_table.selectRow(1)
+        assert page.signal_overlay_combo.currentData() == f"trend-{oil}"
+        assert "0/34" in checks["macd"].text()
+        assert not page.chart._indicator_panels
+        assert all(level.value < 8200 for level in page.chart._analysis_levels)
+        desk.followed_table.selectRow(0)
+        assert len(page.chart._indicator_panels) == 3
+        language.set_locale("en_US")
+        page.retranslate_ui()
+        assert "Sell · M1/BID" in page.signal_overlay_combo.currentText()
+        assert len(page.chart._indicator_panels) == 3
+        now += timedelta(minutes=6)
+        page._expire_chart_signal()
+        assert "expired" in page.signal_overlay_combo.currentText()
+        assert not page.chart._analysis_levels
+        assert len(page.chart._indicator_panels) == 3
+        page.set_scanner_status(generation_id=base.generation_id + 1,
+                                rest_status="connected", stream_status="live")
+        assert page._selected_signal is None
+        page.reset_market_session()
+        assert not page.chart._indicator_panels and not page.chart._analysis_levels
+        assert not page.chart.display_bar_count()
+    finally:
+        desk.close()
+        app.setStyleSheet(old_sheet)
+        app.setPalette(old_palette)
+
+
 def _scanner_catalogue(epics: tuple[str, ...]):
     return build_catalogue_projection(
         generation_id=0,

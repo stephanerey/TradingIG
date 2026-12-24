@@ -61,6 +61,9 @@ class ProductRowVM:
     instrument_type: str | None = None
     cfd_account: CfdQualification | None = None
     cfd_native: CfdQualification | None = None
+    cfd_min_distance: Decimal | None = None
+    cfd_margin_percent: Decimal | None = None
+    cfd_verified_at_utc: datetime | None = None
 
     @property
     def cfd_field(self) -> str | None:
@@ -197,6 +200,26 @@ def _lookup_currency(instrument: dict, account_currency: str | None) -> str | No
     return next(iter(foreign)) if len(foreign) == 1 else None
 
 
+def _explicit_margin_percent(instrument: dict) -> Decimal | None:
+    """Only unambiguous percentage schedules. Never treat a cash amount as a rate."""
+    if instrument.get("marginFactorUnit") != "PERCENTAGE":
+        return None
+    bands = instrument.get("marginDepositBands") or []
+    if not isinstance(bands, list) or not all(isinstance(b, dict) for b in bands):
+        return None
+    try:
+        values = [Decimal(str(instrument.get("marginFactor")))]
+        for band in bands:
+            if band.get("unit", "PERCENTAGE") != "PERCENTAGE":
+                return None
+            values.append(Decimal(str(band.get("margin"))))
+        if all(v.is_finite() and 0 < v <= 100 for v in values):
+            return max(values)
+    except ArithmeticError:
+        pass
+    return None
+
+
 def merge_catalogue_product_details(
     snapshot: CatalogueVM,
     *,
@@ -229,6 +252,13 @@ def merge_catalogue_product_details(
         cfd_terms, cfd_issue = selected.terms, selected.issue
     instrument = details.get("instrument") if isinstance(details, dict) else None
     quote_details = details.get("snapshot") if isinstance(details, dict) else None
+    distance = margin = None
+    if cfd_terms and cfd_terms.expiry == product.expiry and isinstance(instrument, dict):
+        # The exact-contract validator has already checked units and positivity.
+        rule = details["dealingRules"]["minNormalStopOrLimitDistance"]
+        if rule["unit"] == "POINTS":
+            distance = Decimal(str(rule["value"]))
+        margin = _explicit_margin_percent(instrument)
     point_value = ig_contract_point_value(instrument, quote_details) if (
         classified_exactly and isinstance(instrument, dict) and isinstance(quote_details, dict)
     ) else None
@@ -283,6 +313,8 @@ def merge_catalogue_product_details(
                 exact_identity=classified_exactly,
                 cfd_terms=cfd_terms, cfd_issue=cfd_issue,
                 cfd_account=account, cfd_native=native,
+                cfd_min_distance=distance, cfd_margin_percent=margin,
+                cfd_verified_at_utc=status_received_at_utc if cfd_terms else None,
                 fx_lookup_currency=(
                     _lookup_currency(instrument, account_currency)
                     if cfd_issue in ("CFD_PRICE_UNIT_UNVERIFIED", "CFD_CURRENCY_UNVERIFIED",
