@@ -10,7 +10,7 @@ from PyQt5 import QtCore as C
 from PyQt5 import QtWidgets as W
 
 from trading_ig_assistant.ui.pages.indicators_v2 import IndicatorsV2
-from trading_ig_assistant.ui.pages.readiness_v2 import PREF, Preparation, money
+from trading_ig_assistant.ui.pages.readiness_v2 import PARIS, PREF, Preparation, money
 from trading_ig_assistant.ui.pages.risk_v2 import RiskSettings
 from trading_ig_assistant.ui.pages.session_v2 import PlanPanel, fmt
 from trading_ig_assistant.ui.pages.strategy_health import StrategyHealthPage
@@ -35,6 +35,7 @@ class DecisionBinding(C.QObject):
         )
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decision-v2")
         self.future = None
+        self._stop_receipt = None
         self.closed = False
         self.commands = []
         self.scope = ""
@@ -47,6 +48,7 @@ class DecisionBinding(C.QObject):
         self._last_config = None
         self.session = None
         self._bindings = None
+        self._connection_interrupted = False
         self.plans.v2_result.connect(self._analysis)
         self.plans.openai_activity_received.connect(self._usage, C.Qt.QueuedConnection)
         self._timer = C.QTimer(self, interval=350)
@@ -87,13 +89,21 @@ class DecisionBinding(C.QObject):
         self.tabs.setUsesScrollButtons(True)
         self.preparation = Preparation()
         self.preparation.configure.connect(self._risks_for)
+        self.preparation.prospective.clicked.connect(self._prospective)
+        self.preparation_page = W.QSplitter(C.Qt.Horizontal)
+        overview = W.QScrollArea()
+        overview.setFrameShape(W.QFrame.NoFrame)
+        overview.setWidgetResizable(True)
+        overview.setWidget(self.preparation)
+        self.preparation_page.addWidget(overview)
+        self.preparation.table.currentCellChanged.connect(self._select_preparation)
         self.pages = [
             w.split,
             self.indicators,
             self.health,
             self._parameters(),
             self.history,
-            self.preparation,
+            self.preparation_page,
         ]
         for name, page in zip(
             ("Marchés", "Indicateurs", "Santé", "Risque", "Journal", "Préparation"),
@@ -121,14 +131,34 @@ class DecisionBinding(C.QObject):
         self.apply.clicked.connect(self._activate)
         w._header_layout.addWidget(self.apply)
         self.stop = W.QPushButton("Suspendre les entrées")
-        self.stop.clicked.connect(lambda: self.queue(("pause_all",)))
+        self.stop.clicked.connect(lambda: self.queue(("pause_entries",)))
+        self.stop.setToolTip(
+            "Suspend aussi la reprise aux prochaines connexions. "
+            "Maintient la gestion protectrice déjà autorisée."
+        )
+        self.revoke = W.QPushButton("Tout révoquer")
+        self.revoke.setToolTip(
+            "Arrête les commandes automatiques et suspend la reprise aux prochaines connexions. "
+            "Les protections chez IG restent en place."
+        )
+        self.revoke.clicked.connect(lambda: self.queue(("pause_all",)))
+        w._header_layout.addWidget(self.revoke)
         w._header_layout.addWidget(self.stop)
         self.status = W.QLabel()
         self.status.setTextFormat(C.Qt.PlainText)
         self.status.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
-        self.status.setWordWrap(True)
-        self.status.setMaximumHeight(42)
-        w.layout().insertWidget(1, self.status)
+        self.status.setWordWrap(False)
+        self.status.setFixedHeight(2 * self.status.fontMetrics().lineSpacing() + 6)
+        line = W.QHBoxLayout()
+        line.addWidget(self.status, 1)
+        self.check_status = W.QPushButton("Vérifier la préparation")
+        self.check_status.clicked.connect(lambda: self.tabs.setCurrentIndex(5))
+        line.addWidget(self.check_status)
+        w.layout().insertLayout(1, line)
+        self.times = W.QLabel()
+        self.times.setWordWrap(True)
+        self.times.setTextFormat(C.Qt.PlainText)
+        self.preparation.layout().addWidget(self.times)
         w.followed_table.doubleClicked.connect(lambda _: self._tab(0))
         w.contract_focused.connect(lambda _: self._show())
         window.account_header.authority_v2 = "Observation"
@@ -141,15 +171,22 @@ class DecisionBinding(C.QObject):
         self.risk_settings.changed.connect(lambda: self.queue(("pause_all",)))
         right = W.QWidget()
         form = W.QFormLayout(right)
+        form.setRowWrapPolicy(W.QFormLayout.WrapLongRows)
+        form.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow)
         self.instrument = W.QComboBox()
         self.instrument.currentIndexChanged.connect(self._load)
-        form.addRow("Contrat exact", self.instrument)
+        bar = W.QHBoxLayout()
+        bar.addWidget(self.instrument, 1)
+        self.close_editor = W.QPushButton("Réduire")
+        self.close_editor.setToolTip("Masquer ce formulaire dans Préparation")
+        self.close_editor.clicked.connect(lambda: self.contract_editor.hide())
+        self.close_editor.hide()
+        bar.addWidget(self.close_editor)
+        form.addRow("Contrat exact", bar)
         note = W.QLabel(
-            "Renseignez les montants vérifiés pour ce compte et ce CFD en EUR. "
-            "Une valeur de zéro exige une justification. Les trois références de capital "
-            "sont communes au compte, corrigées des flux. "
-            "Les estimations de coûts expirent à minuit à Paris. "
-            "Un enregistrement impose de confirmer de nouveau le mode de séance."
+            "Capitaux du compte corrigés des flux. Confirmez les frais en EUR, y compris "
+            "les zéros. Les frais expirent à minuit à Paris. Après modification, "
+            "vérifiez le mode de séance et le droit d’ouverture."
         )
         note.setWordWrap(True)
         form.addRow(note)
@@ -162,8 +199,17 @@ class DecisionBinding(C.QObject):
         self.assumptions_info.setTextFormat(C.Qt.PlainText)
         form.addRow(self.assumptions_info)
         self._input_key = None
+        self._shown_minimum = None
         self._capital_key = None
         self.inputs = {}
+        self.capital_source = W.QLineEdit()
+        self.capital_source.setMaxLength(120)
+        self.capital_source.setPlaceholderText("Relevé et date, sans identifiant de compte")
+        self.capital_source.textChanged.connect(self._input_status)
+        self.minimum_only = W.QCheckBox("Minimum exact uniquement")
+        self.minimum_only.toggled.connect(self._input_status)
+        self.hypothetical = W.QCheckBox("Sans preuve · simulation hypothétique uniquement")
+        self.hypothetical.toggled.connect(self._input_status)
         self.save_capital = W.QPushButton("Confirmer les capitaux du compte")
         self.save_capital.clicked.connect(self._save_capital)
         self.size_step_source = W.QLineEdit()
@@ -174,16 +220,23 @@ class DecisionBinding(C.QObject):
         self.size_step_source.textChanged.connect(self._input_status)
         self.size_step_until = W.QLineEdit()
         self.size_step_until.setPlaceholderText("AAAA-MM-JJ inclus · par défaut ce jour")
+        self.distance_until = W.QLineEdit()
+        self.distance_until.setPlaceholderText("AAAA-MM-JJ inclus · par défaut ce jour")
         for key, label in FIELDS.items():
             box = W.QLineEdit()
             self.inputs[key] = box
             box.textChanged.connect(self._input_status)
             form.addRow(label, box)
             if key == "peak":
+                form.addRow("Source des capitaux", self.capital_source)
                 form.addRow(self.save_capital)
             if key == "size_step":
-                form.addRow("Source du pas", self.size_step_source)
-                form.addRow("Pas vérifié jusqu’au", self.size_step_until)
+                form.addRow(self.minimum_only)
+                form.addRow(self.hypothetical)
+                form.addRow("Fiche du pas ou du minimum admis", self.size_step_source)
+                form.addRow("Taille vérifiée jusqu’au", self.size_step_until)
+            if key == "min_limit":
+                form.addRow("Distances vérifiées jusqu’au", self.distance_until)
         btn = self.verify_inputs = W.QPushButton("Enregistrer les hypothèses vérifiées")
         btn.setEnabled(False)
         btn.clicked.connect(self._save)
@@ -196,6 +249,8 @@ class DecisionBinding(C.QObject):
             area.setWidgetResizable(True)
             area.setWidget(widget)
             page.addWidget(area)
+            if widget is right:
+                self.contract_editor = area
         page.setSizes([470, 470])
         return page
 
@@ -294,7 +349,37 @@ class DecisionBinding(C.QObject):
 
     def _risks_for(self, epic):
         self.instrument.setCurrentText(epic)
-        self.tabs.setCurrentIndex(3)
+        if self.tabs.currentIndex() != 5:
+            self.tabs.setCurrentIndex(5)
+        self.preparation_page.addWidget(self.contract_editor)
+        self.close_editor.show()
+        self.contract_editor.show()
+        self.preparation_page.setSizes([600, 440])
+        self.contract_editor.verticalScrollBar().setValue(0)
+
+    def _select_preparation(self, row, *_):
+        if (
+            0 <= row < len(self.preparation.lines)
+            and self.contract_editor.parent() == self.preparation_page
+            and not self.contract_editor.isHidden()
+        ):
+            self.instrument.setCurrentText(self.preparation.lines[row][0])
+
+    def _prospective(self):
+        scope = self.scope
+        if not scope:
+            return
+        answer = W.QMessageBox.question(
+            self.workspace,
+            "Évaluation prospective",
+            "Commencer aujourd’hui une simulation locale sur la valorisation DÉMO rapprochée ? "
+            "Cette référence datée ne permet aucune ouverture chez IG. "
+            "Le mode reste en Observation jusqu’à votre choix.",
+            W.QMessageBox.Yes | W.QMessageBox.No,
+            W.QMessageBox.No,
+        )
+        if answer == W.QMessageBox.Yes and self.scope == scope:
+            self.queue(("prospective", scope))
 
     def _save_capital(self):
         try:
@@ -304,12 +389,19 @@ class DecisionBinding(C.QObject):
         except ArithmeticError:
             W.QMessageBox.warning(self.workspace, "Risque", "Vérifiez les capitaux saisis.")
             return
+        values["capital_source"] = self.capital_source.text().strip()
         self.queue(("references", values, self.settings.get("@guidance", {}).get("day")))
 
     def _input_status(self, *_):
-        self.save_capital.setEnabled(
-            bool(self.scope and all(self.inputs[k].text().strip() for k in REFERENCES))
+        known = self.settings.get("", {})
+        capital = all(self.inputs[k].text().strip() for k in REFERENCES)
+        source = getattr(self, "capital_source", None)
+        need_source = (
+            source is not None
+            and len(source.text().strip()) < 5
+            and any(k not in known or self.inputs[k].isModified() for k in REFERENCES)
         )
+        self.save_capital.setEnabled(bool(self.scope and capital and not need_source))
         epic = self.instrument.currentText()
         info = self.settings.get("@guidance", {})
         if not epic or epic not in info:
@@ -317,29 +409,62 @@ class DecisionBinding(C.QObject):
             self.assumptions_info.setText("En attente des caractéristiques du contrat exact.")
             return
         expiry, hints, _ = info[epic]
+        fixed = getattr(self, "minimum_only", None)
+        single = bool(fixed and fixed.isChecked())
+        local = bool(info.get("prospective") and not capital)
+        renewed = single and info.get("fixed", {}).get(epic)
+        simulated = bool(single and self.hypothetical.isChecked())
+        if fixed is not None:
+            self.hypothetical.setEnabled(single)
+            self.inputs["size_step"].setEnabled(bool(expiry and not single))
+            self.size_step_source.setEnabled("size_step" not in hints and not simulated)
+            self.size_step_until.setEnabled(self.size_step_source.isEnabled())
         missing = [
             k
             for k, b in self.inputs.items()
-            if not b.text().strip() and (k not in OPTIONAL or k == "size_step" and k not in hints)
+            if not b.text().strip()
+            and (k not in OPTIONAL or k == "size_step" and k not in hints)
+            and not (k == "size_step" and single or k in REFERENCES and local)
         ]
-        if "size_step" not in hints and len(self.size_step_source.text().strip()) < 5:
+        if need_source and not local:
+            missing.append("source des capitaux")
+        if (
+            "size_step" not in hints
+            and not simulated
+            and not (renewed and renewed["documented"])
+            and len(self.size_step_source.text().strip()) < 5
+        ):
             missing.append("size_step_source")
         self.verify_inputs.setEnabled(not missing)
+        todo = [FIELDS.get(k, "fiche de taille" if k == "size_step_source" else k) for k in missing]
+        self.assumptions_info.setToolTip("\n".join(todo))
         label = " · ".join(
             filter(
                 None,
                 (
                     "Échéance " + expiry if expiry != "-" else "",
                     "Vérifiez les suggestions. Survolez chaque champ pour sa source.",
-                    (
+                    "Minimum fixe · joindre la preuve distincte de son admission."
+                    if single and not simulated
+                    else (
                         "Pas de quantité à justifier par la référence datée de la fiche du "
                         "contrat exact. La quantité minimale ne suffit pas."
                     )
-                    if "size_step" not in hints
+                    if "size_step" not in hints and not simulated
+                    else "",
+                    "Simulation uniquement · aucun droit d’ouverture IG"
+                    if local or simulated
+                    else "",
+                    "Source en vigueur · "
+                    + renewed["source"]
+                    + " · fin UTC "
+                    + renewed["valid_until"]
+                    if renewed
                     else "",
                     (
                         f"{len(missing)} à compléter · "
-                        + ", ".join(FIELDS.get(k, "source du pas") for k in missing)
+                        + ", ".join(todo[:3])
+                        + ("… (survol pour le détail)" if len(todo) > 3 else "")
                     )
                     if missing
                     else "Champs requis renseignés",
@@ -351,11 +476,25 @@ class DecisionBinding(C.QObject):
 
     def _load(self, *_, refresh=False):
         epic = self.instrument.currentText()
+        if (
+            hasattr(self, "preparation_page")
+            and hasattr(self, "contract_editor")
+            and self.contract_editor.parent() == self.preparation_page
+            and not refresh
+        ):
+            for i, line in enumerate(self.preparation.lines):
+                if line[0] == epic:
+                    self.preparation.table.setCurrentCell(i, 0)
+                    break
         info = self.settings.get("@guidance", {})
         day = info.get("day")
         expiry, hints, sources = info.get(epic, (None, {}, {}))
         key = day, epic, expiry
-        preserve = refresh and self._input_key == key
+        if epic in info.get("identity", {}):
+            key = (*key, info["identity"][epic])
+        minimum = info.get("minimum", {}).get(epic)
+        preserve = refresh and self._input_key == key and self._shown_minimum == minimum
+        self._shown_minimum = minimum
         self._input_key = key
         capital_key = self.scope, day
         preserve_capital = bool(day and self._capital_key == capital_key)
@@ -371,14 +510,34 @@ class DecisionBinding(C.QObject):
         message = info.get("note", "")
         floor = info.get("peak_floor")
         if floor is not None and "peak" not in common:
-            minimum = money(floor.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+            peak_label = money(floor.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
             notice = (
-                f"Plus haut au moins égal à {minimum}. Vérifiez le sommet corrigé des flux "
+                f"Plus haut au moins égal à {peak_label}. Vérifiez le sommet corrigé des flux "
                 "sur vos relevés avant de le saisir."
             )
             message = " · ".join(filter(None, (message, notice)))
         self.capital_info.setText(message)
         doc = bool(expiry and "size_step" not in hints)
+        if hasattr(self, "minimum_only"):
+            if not preserve:
+                self.distance_until.clear()
+            if not preserve_capital:
+                with C.QSignalBlocker(self.capital_source):
+                    self.capital_source.clear()
+            proof = info.get("fixed", {}).get(epic)
+            allowed = bool(doc and minimum and minimum > 0)
+            self.minimum_only.setEnabled(allowed)
+            self.minimum_only.setText(
+                f"Minimum fixe de {minimum} uniquement".replace(".", ",")
+                if allowed
+                else "Minimum fixe indisponible"
+            )
+            if not preserve or not allowed:
+                with C.QSignalBlocker(self.minimum_only), C.QSignalBlocker(self.hypothetical):
+                    self.minimum_only.setChecked(bool(allowed and proof))
+                    self.hypothetical.setChecked(
+                        bool(allowed and proof and not proof["documented"])
+                    )
         for edit in (self.size_step_source, self.size_step_until):
             if not preserve or not doc:
                 with C.QSignalBlocker(edit):
@@ -387,6 +546,8 @@ class DecisionBinding(C.QObject):
         for name, box in self.inputs.items():
             reference = name in REFERENCES
             cfg = common if reference else saved
+            if name in ("min_stop", "min_limit") and hints.get(name, 0) > cfg.get(name, 0):
+                cfg = {}
             hint = refs if reference else hints
             source = "Référence de capital à confirmer" if reference else sources.get(name, "")
             keep = preserve_capital if reference else preserve
@@ -434,15 +595,31 @@ class DecisionBinding(C.QObject):
         self._input_status()
 
     def _save(self):
+        info = self.settings.get("@guidance", {})
+        single = self.minimum_only.isChecked()
+        local = bool(
+            info.get("prospective") and not all(self.inputs[k].text().strip() for k in REFERENCES)
+        )
         try:
             values = {
                 k: Decimal(b.text().strip().replace(",", "."))
                 for k, b in self.inputs.items()
                 if b.text().strip()
+                and not (k == "size_step" and single or k in REFERENCES and local)
             }
         except ArithmeticError:
             W.QMessageBox.warning(self.workspace, "Risque", "Vérifiez les décimales saisies.")
             return
+        if not local:
+            values["capital_source"] = self.capital_source.text().strip()
+        if self.distance_until.text().strip():
+            values["distance_until"] = self.distance_until.text().strip()
+        if single:
+            values.update(
+                minimum_only=True,
+                minimum_confirmed=self._shown_minimum,
+                hypothetical=self.hypothetical.isChecked(),
+            )
         if self.size_step_source.isEnabled():
             values["size_step_source"] = self.size_step_source.text().strip()
             if self.size_step_until.text().strip():
@@ -451,6 +628,11 @@ class DecisionBinding(C.QObject):
 
     def _tab(self, index):
         w = self.workspace
+        if index == 3 and self.contract_editor.parent() != self.pages[3]:
+            self.pages[3].addWidget(self.contract_editor)
+            self.close_editor.hide()
+            self.contract_editor.show()
+            self.pages[3].setSizes([470, 470])
         w.body.setCurrentWidget(self.pages[index])
         w.followed_table.setVisible(index == 0)
         w._followed_empty.setVisible(index == 0 and not w._followed_model.rows)
@@ -488,10 +670,25 @@ class DecisionBinding(C.QObject):
         if not self.scope:
             return
         scope, identity = self.scope, self._identity()
+        connection = self.service.connection
+        recover = mode == Mode.AUTO and self.preparation.recover.isChecked()
         if mode in (Mode.AUTO, Mode.MANUAL):
             data = self.settings.get("@readiness")
             if not data:
                 self.status.setText("Vérification en cours · attendre le bilan de préparation")
+                return
+            if mode == Mode.AUTO and not data.can_activate:
+                if self.settings.get("@protectable") and W.QMessageBox.question(
+                    self.workspace, "Positions DÉMO",
+                    "Nouvelles ouvertures bloquées. Reprendre uniquement la gestion protectrice "
+                    "des positions automatiques déjà rapprochées pour ce compte ?",
+                    W.QMessageBox.Yes | W.QMessageBox.No, W.QMessageBox.No,
+                ) == W.QMessageBox.Yes:
+                    if scope == self.scope and identity == self._identity():
+                        self.queue(("protection_only", scope, connection))
+                    return
+                self.queue(("mode_blocked", mode, scope, " · ".join(data.auto_blockers)))
+                self.tabs.setCurrentIndex(5)
                 return
             blockers = [s for s in data.causes if not s.startswith("Aucune autorisation")]
             if (
@@ -500,11 +697,12 @@ class DecisionBinding(C.QObject):
                 and data.preference != "automatic"
             ):
                 blockers.append("Paramètres → vérifier l’autorisation du compte")
-            blockers.extend(
-                item.epic + " · " + " · ".join(item.missing)
-                for item in data.contracts
-                if item.missing
-            )
+            if not any(item.qualified for item in data.contracts):
+                blockers.extend(
+                    item.epic + " · " + " · ".join(item.missing)
+                    for item in data.contracts
+                    if item.missing
+                )
             warning = (
                 ("\n\nContrôles en attente · voir Préparation puis Risque\n" + "\n".join(blockers))
                 if blockers
@@ -516,6 +714,14 @@ class DecisionBinding(C.QObject):
                 "Les limites financières et les suspensions restent actives."
                 "\nL’autorisation ne crée pas de plan et ne lève aucun blocage." + warning
             )
+            if mode == Mode.AUTO and self.settings.get("@restart_enrolled"):
+                message += "\nReprise au démarrage sur ce compte uniquement si tout est vérifié."
+            if mode == Mode.AUTO:
+                message += (
+                    "\nReprise autorisée sur incident temporaire, seulement pendant cette "
+                    "connexion DÉMO et après rapprochement complet."
+                    if recover else "\nRéarmement manuel après interruption."
+                )
             if (
                 W.QMessageBox.question(
                     self.workspace,
@@ -530,7 +736,8 @@ class DecisionBinding(C.QObject):
                     self.queue(("mode_cancelled", mode, scope))
                 return
         if scope == self.scope and identity == self._identity():
-            self.queue(("mode", mode, scope))
+            self.queue(("mode", mode, scope, recover, connection))
+            self.preparation.recover.setChecked(False)
 
     @C.pyqtSlot(object)
     def _usage(self, row):
@@ -550,11 +757,21 @@ class DecisionBinding(C.QObject):
         self.queue(("analysis", result))
 
     def queue(self, cmd):
-        if cmd[0] in ("pause_all", "mode", "configure", "references", "flow"):
+        if cmd[0] in ("pause_all", "pause_entries", "mode", "configure", "references", "flow"):
             self.service.valid = False
         if self.service.desk and cmd[0] in ("pause", "cancel", "analysis", "edit"):
             self.service.desk.epoch += 1
-        if cmd[0] == "pause_all":
+        if cmd[0] in ("pause_all", "pause_entries"):
+            if self.scope and self.settings.get("@restart_enrolled") and not self.closed:
+                # The UI command batch can be dropped on a disconnect. Keep this
+                # scoped stop on the same serial worker, ahead of any reconnect.
+                self._stop_receipt = self.worker.submit(
+                    self.service.log.append,
+                    self.scope,
+                    self.service.clock(),
+                    "suspension de reprise",
+                    reason="Reprise suspendue par l’utilisateur",
+                )
             self.commands = [c for c in self.commands if c[0] not in ("mode", "confirm", "resume")]
             self.commands.insert(0, cmd)
         else:
@@ -562,6 +779,8 @@ class DecisionBinding(C.QObject):
 
     def _clear(self):
         self.cards = {}
+        self.plans.v2_book.update_active(())
+        self.times.clear()
         self._active_mode = None
         self._selected = ""
         self._review.clear()
@@ -587,9 +806,19 @@ class DecisionBinding(C.QObject):
         self.history.clear()
         self.preparation.clear()
         self.save_capital.setEnabled(False)
-        for edit in [*self.inputs.values(), self.size_step_source, self.size_step_until]:
+        for edit in [
+            *self.inputs.values(),
+            self.size_step_source,
+            self.size_step_until,
+            self.capital_source,
+            self.distance_until,
+        ]:
             with C.QSignalBlocker(edit):
                 edit.clear()
+        self.minimum_only.setChecked(False)
+        self.minimum_only.setEnabled(False)
+        self._shown_minimum = None
+        self.hypothetical.setChecked(False)
         self.panel.render(None)
         self.risk_settings.bind(None, None)
 
@@ -607,16 +836,28 @@ class DecisionBinding(C.QObject):
         if self._last_config != cfg:
             if self._last_config:
                 service.valid = False
+                self._bindings = None
+                if self._last_config[0] and self._last_config[0] != identity:
+                    # A stream may already be live again when the last worker completes.
+                    self._connection_interrupted = True
                 self.commands = [
                     c
                     for c in self.commands
                     if c[0] == "analysis" and identity == self._last_config[0]
                 ]
-                self.commands.insert(
-                    0, ("pause_all", "Compte, favoris ou préférences modifiés · réarmement requis")
-                )
+                # A new identity gets its own fresh desk and reconciliation in Session.change.
+                # A pause belonging to the former scope cannot apply to the incoming account.
+                if identity and identity == self._last_config[0]:
+                    self.commands.insert(
+                        0, ("pause_all", "Favoris ou préférences modifiés · réarmement requis")
+                    )
                 self._clear()
             self._last_config = cfg
+        if self._stop_receipt and self._stop_receipt.done():
+            if self._stop_receipt.exception():
+                self.status.setText("Suspension de reprise non enregistrée · vérifier le journal")
+                LOGGER.error("Échec du journal de suspension de reprise DÉMO")
+            self._stop_receipt = None
         if self.future:
             if not self.future.done():
                 return
@@ -650,7 +891,9 @@ class DecisionBinding(C.QObject):
             targets,
             dict(feed._loaded),
             batch,
+            reconcile=self._connection_interrupted,
         )
+        self._connection_interrupted = False
 
     def _show(self):
         w = self.workspace
@@ -674,6 +917,7 @@ class DecisionBinding(C.QObject):
 
     def render(self, result):
         scope, hs, mode, a, b, reason, cards, settings, notice, rows = result
+        durations = settings.pop("@durations", {})
         changed = scope != self.scope
         self.scope = scope
         if self.scope_id != hs:
@@ -693,11 +937,15 @@ class DecisionBinding(C.QObject):
             for k, v in cards.items()
         )
         self.cards = cards
+        self.plans.v2_book.update_active(cards.values())
         if refresh and self.tabs.currentIndex() == 0:
             self.workspace._render_market()
-        if self._active_mode != mode:
+        transition = settings["@readiness"].transition
+        if self._active_mode != mode or transition != getattr(self, "_last_transition", None):
             self.mode.setCurrentText(mode.value)
             self._active_mode = mode
+            self._last_transition = transition
+            self.preparation.recover.setChecked(False)
         self.indicators.set_cards(cards)
         if self.workspace.chart_page:
             self.workspace.chart_page.set_session_levels(
@@ -705,6 +953,8 @@ class DecisionBinding(C.QObject):
             )
         self.risk_settings.bind(self.service.risk, a)
         label = mode.value if self.service.valid else "Observation"
+        if settings.get("@protect") and self.service.valid:
+            label = "Protection uniquement"
         head = self.window.account_header
         head.authority_v2 = label
         head._render_modes()
@@ -743,14 +993,47 @@ class DecisionBinding(C.QObject):
                 ],
             )
         )
-        self.status.setText(msg)
-        self.status.setToolTip(
-            msg + "\n" + indicators.world.toolTip() + "\n" + indicators.economy.text()
+        allowed = data.authorized and self.service.valid
+        self.apply.setText(
+            "Réarmer…" if settings.get("@incident") and mode == Mode.OBSERVE else "Appliquer"
         )
-        self.status.setStyleSheet("color: #ffb585" if b.reasons else "color: #72dfc4")
+        due = self.plans.next_automatic
+        next_ai = due.astimezone(PARIS).strftime("%d/%m %H:%M Paris") if due else "non programmé"
+        self.times.setText(
+            "Durées observées · "
+            + " · ".join(f"{k} {v}" for k, v in durations.items())
+            + " · Hors interruptions de plus de 5 s"
+        )
+        alert = settings.get("@incident") or notice
+        alert = f" · {alert}" if alert else ""
+        if mode == Mode.AUTO and settings.get("@restart_enrolled"):
+            label += " · reprise au démarrage"
+        if mode == Mode.AUTO and settings.get("@recovery"):
+            label += " · reprise de séance"
+        pause = getattr(self.plans, "provider_status", "")
+        active = sum(not c.ended and c.state != "Suspendu" for c in cards.values())
+        line = (
+            f"Séance {label} · {data.summary} · Mobilisable {money(data.usable)}"
+            f" · {active} plan(s) actif(s)"
+        )
+        detail = (
+            f"Ouverture {'autorisée sous contrôles' if allowed else 'bloquée'}"
+            f" · Préférence {PREF.get(data.preference, 'inconnue')} · Budget {data.status.lower()}"
+            f" · IA {pause or next_ai}{alert}"
+        )
+        width = max(1, self.status.contentsRect().width())
+        shorten = self.status.fontMetrics().elidedText
+        self.status.setText(
+            shorten(line, C.Qt.ElideRight, width) + "\n" + shorten(detail, C.Qt.ElideRight, width)
+        )
+        self.status.setToolTip(
+            "\n".join((line, detail, msg, indicators.world.toolTip(), indicators.economy.text()))
+        )
+        self.status.setStyleSheet("color: #72dfc4" if allowed and not pause else "color: #ffb585")
         if self.tabs.currentIndex() == 4:
             text = "\n\n".join(
-                f"{r['stamp']}   {r['epic']}   {r['stage']}   {r['revision'][:10]}\n"
+                f"{r['stamp']}   {r['epic']}   {r['stage']}   {r.get('idea', '')[:10]} / "
+                f"{r['revision'][:10]} / {r.get('attempt', '')[:10]}\n"
                 + str(r["payload"].get("reason") or r["payload"].get("progress", ""))
                 for r in rows
             )
@@ -776,6 +1059,8 @@ class DecisionBinding(C.QObject):
     def close(self):
         self.service.valid = False
         self._timer.stop()
+        if self._stop_receipt and not self._stop_receipt.done():
+            return False
         self.worker.shutdown(wait=False, cancel_futures=True)
         self.closed = True
         return not self.future or self.future.done()

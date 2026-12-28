@@ -37,9 +37,12 @@ _REVISION = "market_plan_revision"
 _ANALYSIS = "market_plan_analysis"
 _OUTCOME = "market_plan_outcome"
 _CYCLE = "market_plan_cycle"
+_REVIEW = "market_plan_review"
 _SIMULATION = "market_plan_simulation"
 _INDICATORS = "market_indicators_v2"
-_OWN_EVENT_TYPES = frozenset({_REVISION, _ANALYSIS, _OUTCOME, _CYCLE, _SIMULATION, _INDICATORS})
+_OWN_EVENT_TYPES = frozenset({
+    _REVISION, _ANALYSIS, _OUTCOME, _CYCLE, _SIMULATION, _INDICATORS, _REVIEW,
+})
 _ANALYSIS_SCOPE = "market-plans:analysis"
 _RECOVERY_LIMIT = 128
 
@@ -263,7 +266,7 @@ def cycle_event(
     markets: tuple[str, ...], retained: int, cached_at: datetime | None,
     refusals: tuple[str, ...] = (), failure_code: str = "",
     scheduled_at: datetime | None = None, next_due: datetime | None = None,
-    trigger: str = "",
+    trigger: str = "", scheduling: dict | None = None,
 ) -> JournalEvent:
     """A usage entry is independent of the automatic budget and has no account identity."""
     return _event(_CYCLE, _ANALYSIS_SCOPE, cycle_id, _ANALYSIS_SCOPE, ended_at_utc, {
@@ -273,7 +276,17 @@ def cycle_event(
         "refusals": refusals, "failure_code": failure_code,
         "scheduled_at_utc": scheduled_at, "ended_at_utc": ended_at_utc,
         "next_due_utc": next_due, "trigger": trigger,
+        "scheduling": scheduling or {},
     })
+
+
+def review_event(scope, review_id, now, *, epic, reason, until, due, cause, cycle=""):
+    """Public level or closed M15 awaiting a permitted combined analysis."""
+    return _event(_REVIEW, _local_scope(scope), review_id, epic, now, {
+        "reason": reason, "until_utc": until, "next_due_utc": due,
+        "remaining_seconds": max(0, (until - now).total_seconds()),
+        "cause": cause, "cycle": cycle,
+    }, cause, cycle)
 
 
 def indicators_event(scope, result, cycle_id: str, *, applied: bool) -> JournalEvent:

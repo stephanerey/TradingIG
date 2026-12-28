@@ -557,7 +557,13 @@ def render_market_plans(panel: MarketPlansPanel, controller: MarketPlansControll
     markets = {item.market: item for item in analysis.plans} if analysis else {}
     terms = controller.terms()
     rows = []
+    feed = getattr(controller, "seance", None)
+    tracked = None
+    if getattr(feed, "v2_monitoring", False) and hasattr(feed, "_targets"):
+        tracked = {market for market, _ in feed._targets.values()}
     for market, epic in controller.references:
+        if tracked is not None and market not in tracked:
+            continue
         name = _NAMES[market] if not english else {
             CanonicalUnderlyingId.GERMANY_40: "Germany 40",
             CanonicalUnderlyingId.SPOT_GOLD: "Spot Gold",

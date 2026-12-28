@@ -920,7 +920,8 @@ class Ledger:
         for period, key, reason in ((day, "day", "Jour"), (week, "week", "Semaine")):
             if state.get(key) != period:
                 if reason in state["locks"]:
-                    state["locks"].remove(reason)
+                    # Expiration without a new attested boundary cannot unlock the account.
+                    state[key + "_lock_pending"] = True
                 state.pop(key + "_start", None)
                 state.pop(key + "_start_raw", None)
                 state[key] = period
@@ -964,6 +965,16 @@ class Ledger:
                     elif label not in state:
                         state[label] = str(number(provided))
                         state[label + "_raw"] = state[label]
+            for key, reason in (("day", "Jour"), ("week", "Semaine")):
+                if (
+                    state.get(key + "_lock_pending")
+                    and state.get(key + "_start")
+                    and a.reconciled
+                    and not blocks
+                ):
+                    if reason in state["locks"]:
+                        state["locks"].remove(reason)
+                    state.pop(key + "_lock_pending")
             a = replace(
                 a,
                 **{

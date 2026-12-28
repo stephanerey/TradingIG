@@ -2,6 +2,8 @@
 
 import json
 import socket
+from concurrent.futures import Future
+from datetime import timedelta
 
 import pytest
 from PyQt5 import QtWidgets
@@ -21,6 +23,8 @@ from trading_ig_assistant.domain.trading_preferences import TradingMode
 from trading_ig_assistant.ui.shell import decision_v2
 from trading_ig_assistant.ui.shell import main_window_v2 as gui
 from trading_ig_assistant.v2.dealing import Desk, Mode
+from trading_ig_assistant.v2.demo_restart import FILE_NAME
+from trading_ig_assistant.v2.ledger import digest, source
 from trading_ig_assistant.v2.runtime import Session
 
 
@@ -61,7 +65,7 @@ def _assert_migration(config, favorites):
     assert config.read_only and not config.enable_live_trading
 
 
-def _observe_twice(window, gateway):
+def _observe_twice(window, gateway, enrolled=False):
     bridge = window.decisions
     assert bridge._timer.isActive() and bridge.plans.seance._timer.isActive()
     bridge._timer.stop()
@@ -69,6 +73,15 @@ def _observe_twice(window, gateway):
     runtime = service.runtime
     assert runtime.active_ig_connection is None and not runtime.manual_live_enabled
     assert bridge.mode.currentText() == Mode.OBSERVE.value and not bridge.apply.isEnabled()
+
+    if enrolled:
+        scope = "DEMO:" + digest(opaque_ig_account_ref(ACCOUNT))
+        service.log.append(scope, gateway.now - timedelta(days=1), "mode", value=Mode.AUTO.value)
+        with source(service.log.path) as db:
+            (event,) = db.execute("SELECT event FROM cycle WHERE stage='mode'").fetchone()
+        (service.log.path.parent / FILE_NAME).write_text(
+            json.dumps(dict(version=1, confirmation=event)), encoding="utf-8"
+        )
 
     def cycle():
         plans = bridge.plans
@@ -107,12 +120,42 @@ def _observe_twice(window, gateway):
             bridge.render(result)
             assert result[3].confirmed and result[3].reconciled
             assert result[7]["@readiness"].preference == TradingMode.AUTOMATIC.value
-            assert service.desk.mode == result[2] == Mode.OBSERVE
-            assert window.account_header.authority_v2 == bridge.mode.currentText() == "Observation"
-            assert bridge.status.text().startswith("Observation")
+            expected = Mode.OBSERVE
+            assert service.desk.mode == result[2] == expected
+            assert window.account_header.authority_v2 == bridge.mode.currentText() == expected.value
+            assert f"Séance {expected.value}" in bridge.status.text()
+            assert "Préparation incomplète" in bridge.status.text()
+            if enrolled:
+                assert not service.budget.ok and not bridge.settings["@readiness"].authorized
+                assert not service.restart_pending and not service.log.rows(
+                    service.desk.scope, ["envoi"]
+                )
+            assert "Préférence Automatique" in bridge.status.text()
+            assert "Ouverture bloquée" in bridge.status.text()
             events = service.log.rows(result[0], ["ouverture de séance"])
             assert len(events) == index
             assert all(e["payload"]["value"] == Mode.OBSERVE.value for e in events)
+            if index == 2 and enrolled:
+                from trading_ig_assistant.v2.demo_restart import restart_choice
+
+                # A short interruption can come and go before the previous worker ends.
+                old = service.desk
+                pending = bridge.future = Future()
+                bridge.plans._stream_live = False
+                bridge.poll()
+                assert not service.valid and not bridge.scope
+                bridge.plans._stream_live = True
+                bridge.poll()
+                pending.set_result(result)
+                gateway.advance(121)
+                resumed = cycle()
+                assert not bridge.scope  # the stale result was discarded
+                bridge.render(resumed)
+                assert service.desk is not old and service.desk.ready and service.valid
+                assert resumed[2] == Mode.OBSERVE and resumed[3].reconciled
+                bridge.stop.click()
+                bridge._stop_receipt.result(timeout=5)
+                assert restart_choice(service.log, result[0], gateway.now) == (True, False)
             runtime.replace_ig_connection_for_legacy_migration(None)
             runtime.begin_generation()
             assert cycle() is None
@@ -122,7 +165,10 @@ def _observe_twice(window, gateway):
 
 
 @pytest.mark.parametrize("favorites", [("IX.D.CAC.IMF.IP",), ()], ids=("france-40", "no-favorites"))
-def test_real_v2_startup_migrated_profile_and_reconnection(tmp_path, monkeypatch, favorites):
+@pytest.mark.parametrize("enrolled", [False, True], ids=("legacy", "demo-restart"))
+def test_real_v2_startup_migrated_profile_and_reconnection(
+    tmp_path, monkeypatch, favorites, enrolled
+):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     before = set(app.topLevelWidgets())
     profile = tmp_path / "settings.json"
@@ -142,7 +188,8 @@ def test_real_v2_startup_migrated_profile_and_reconnection(tmp_path, monkeypatch
         attempts.append(True)
         raise AssertionError("Aucun transport externe ni armement autorisé")
 
-    monkeypatch.setattr(Desk, "activate", forbidden)
+    if not enrolled:
+        monkeypatch.setattr(Desk, "activate", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
     monkeypatch.delenv("TRADINGIG_X_BEARER_TOKEN", raising=False)
@@ -175,7 +222,7 @@ def test_real_v2_startup_migrated_profile_and_reconnection(tmp_path, monkeypatch
             assert f"v{__version__}" in window.windowTitle()
             _assert_migration(window._config, favorites)
             monkeypatch.setattr(window.decisions.plans, "_now", lambda: gateway.now)
-            _observe_twice(window, gateway)
+            _observe_twice(window, gateway, enrolled)
         finally:
             window.close()
             _wait_for(lambda: not window.isVisible())
@@ -190,6 +237,7 @@ def test_real_v2_startup_migrated_profile_and_reconnection(tmp_path, monkeypatch
         assert gateway.reads == 2 and not attempts
         assert sorted(simulated) == sorted(
             [("GET", "accounts"), ("GET", "positions"), ("GET", "workingorders")] * 2
+            + ([("GET", "positions"), ("GET", "workingorders")] if enrolled else [])
         )
         persisted = json.loads(profile.read_text(encoding="utf-8"))
         assert persisted["connection_profiles"]["demo"]["selected_account_id"] == ACCOUNT

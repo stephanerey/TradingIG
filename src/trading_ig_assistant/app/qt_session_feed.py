@@ -219,12 +219,19 @@ class SessionFeed(QtCore.QObject):
                 )
             ),
             urgent=any(v.urgent for v in self.views.values())
+            or bool(getattr(c, "_priority", None))
             or bool(c._new_leads(now))
             or c._research_reason.startswith("événement"),
             remaining=c._allowance.remaining if c._allowance else None,
             limit=c._preferences.ai_daily_limit,
             scheduled=bool(c._preferences.plan_priority),
         )
+        if getattr(self,"v2_monitoring",False) and self._targets:
+            opening = min(c._preferences.next_session(market.value, now)
+                          for market,_ in self._targets.values())
+            if opening > now:
+                self.wait_reason = "Hors des plages automatiques des favoris"
+                due = max(due, opening)
         # Distribute routine comparisons across the remaining local trading hours.
         # A near confirmation or a published change can use the reserved cycle sooner.
         if (
@@ -234,6 +241,7 @@ class SessionFeed(QtCore.QObject):
             and c._last_request.date() == now.date()
             and c._allowance
             and c._research_reason == "cycle"
+            and not getattr(c, "_priority", None)
             and not any(v.urgent for v in self.views.values())
         ):
             slots = max(1, c._allowance.remaining // 2)

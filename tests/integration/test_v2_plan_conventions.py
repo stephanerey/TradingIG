@@ -82,7 +82,7 @@ def test_replay_nasdaq_rejections(tmp_path, i, text, code):
 
 def _retour(sell):
     d, inputs = inputs_for_case(sell=sell)
-    payload = make_payload({}, d, inputs, {}, None, NOW)
+    payload = make_payload({}, d, inputs, {}, None, NOW, selection_only=False)
     packet = verify_packet(json.dumps(payload).encode())
     assert packet["dossier"]["markets"][0]["session"]["plan_blocker"] is None
     response = answer_for(packet, sell=sell)

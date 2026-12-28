@@ -281,7 +281,7 @@ def session(demo, tmp_path):
     )
     s = Session(tmp_path / "session", runtime, config, None, clock=lambda: NOW)
     s.risk.close()
-    s.identity = (1, "demo")
+    s.identity = (1, "demo", opaque_ig_account_ref(ACCOUNT))
     s.connection = connection
     s.manual = d.guard
     s.risk = d.b
@@ -292,29 +292,65 @@ def session(demo, tmp_path):
     s.settings[PILOT_EPIC] = dict(
         day="2026-12-10", commission_close=1, slippage=1, financing=0, conversion=0, other=0
     )
-    s.desk = Desk(s.log, d.b, d.account, s.clock, s.snapshot)
+    def preparation():
+        assessment = d.guard.preview(d.ticket)
+        return SimpleNamespace(can_activate=assessment.ok, auto_blockers=assessment.reasons)
+
+    s.desk = Desk(s.log, d.b, d.account, s.clock, s.snapshot, preparation=preparation)
     try:
         yield s
     finally:
         s.health.close()
 
 
+def test_runtime_cannot_cancel_without_explicit_demo_activation(demo, session):
+    d, s = demo, session
+    d.guard.submit(d.execution, d.ticket, openings_blocked=False)
+    assert s.desk.sync(d.broker)
+    s._sync_manual(d.broker)
+    s._cancel_entries(s.account())
+    assert len(d.execution.working_orders()) == 1
+    assert [r[0] for r in d.transport.calls if r[0] != "GET"] == ["POST"]
+
+
+def test_protection_only_requires_confirmed_demo_account_and_owned_exposure(demo, session):
+    s = session
+    assert s.desk.sync(demo.broker)
+    command = ("protection_only", s.desk.scope)
+    with pytest.raises(ValueError, match="Protection non confirmée"):
+        s.action(command)
+    s.desk.pending["owned"] = {"protected": True, "mode": "AUTO"}
+    s.runtime.generation_id += 1
+    assert not s.account().confirmed
+    with pytest.raises(ValueError, match="Protection non confirmée"):
+        s.action(command)
+    assert not s.desk.protect_only
+    s.runtime.generation_id -= 1
+    assert s.account().confirmed
+    s.action(command)
+    assert s.desk.protect_only and s.desk.mode == Mode.OBSERVE
+    assert not [r for r in demo.transport.calls if r[0] != "GET"]
+
+
 def test_runtime_only_cancels_owned_entries_after_explicit_demo_activation(demo, session):
     d, s = demo, session
+    assert s.desk.sync(d.broker)
+    s._cancel_entries(s.account())
+    assert not [r for r in d.transport.calls if r[0] != "GET"]
+    s.action(("mode", Mode.AUTO, s.desk.scope))
+    assert s.desk.mode == Mode.AUTO
     d.guard.submit(d.execution, d.ticket, openings_blocked=False)
     assert s.desk.sync(d.broker)
     s._sync_manual(d.broker)
     assert s.desk.ready and not s.account().additional_blocks
     d.b.observe(replace(d.account, equity=9800), NOW)
     assert d.b.observe(s.account(), NOW).locks
-    s._cancel_entries(s.account())
     assert len(d.execution.working_orders()) == 1
     extra = replace(s.desk.orders[0], deal_id="EXTERNAL")
     s.desk.orders += (extra,)
     assert s.account().additional_blocks
     assert not d.guard.managed(s.account(), extra)
     assert s.desk.sync(d.broker)
-    s.action(("mode", Mode.AUTO, s.desk.scope))
     s._cancel_entries(s.account())
     assert d.execution.working_orders() == (), s.desk.reason
     assert [r[0] for r in d.transport.calls if r[0] != "GET"] == ["POST", "DELETE"]

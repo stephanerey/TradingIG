@@ -163,7 +163,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             references = tuple(market for market, _epic in INITIAL_IG_REFERENCE_EPICS)
             markets = tuple(dict.fromkeys((*followed, *references)))
             self.watch.configure_automatic_analysis(
-                self._automatic_news_scope or None, markets=markets,
+                None if getattr(self.controller, "session_decisions", False)
+                else self._automatic_news_scope or None, markets=markets,
                 max_requests_per_day=preferences.ai_daily_limit, locale=self.language.locale,
                 priority_hours_utc=preferences.plan_priority,
             )
@@ -324,7 +325,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             status=workflow_status(snapshot.status, language=self.language, environment=env),
         )
         scanner, catalogue = self.runtime.read_scanner(), self.runtime.read_catalogue()
-        assisted = self._checked_demo_news(header, now)
+        v2 = getattr(self.workspace, "v2_binding", None)
+        assisted = {} if v2 else self._checked_demo_news(header, now)
         neutral_markets = frozenset(
             market for market, evidence in assisted.items() if evidence.neutral_sources
         )
@@ -399,6 +401,8 @@ class TradingWorkspaceBinding(QtCore.QObject):
             quote=quote, ai_notes=notes, can_manage=mode is not TradingMode.READ_ONLY,
             environment=env, now=now,
         )
+        if v2:
+            return
         watch = self._watched
         sentiments = watch.sentiments if watch is not None and not watch.error else ()
         if assisted and scanner.generation_id == header.generation_id:
@@ -427,6 +431,21 @@ class TradingWorkspaceBinding(QtCore.QObject):
         followed = tuple(dict.fromkeys(
             reference.market for reference in self._display_references.values()
         ))
+        if hasattr(self.workspace, "v2_binding"):
+            products = {p.epic: p for p in catalogue.rows
+                        if catalogue.generation_id == header.generation_id}
+            targets = self.workspace.v2_binding.plans.seance._targets
+            rows = []
+            for epic in self._followed:
+                ref = self._display_references.get(epic)
+                market = targets.get(epic, (ref.market if ref else None,))[0]
+                product = products.get(epic)
+                rows.append(FollowedMarketRow(
+                    epic, product.name if product else epic, market=market.value if market else "",
+                    reference_epic=ref.reference_epic if ref else "",
+                ))
+            self.workspace.set_market(followed=tuple(rows))
+            return
         brief = project_trading_market_brief(
             self._watched, scanner if scanner.generation_id == header.generation_id else None,
             now_utc=now, followed_markets=followed,

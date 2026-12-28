@@ -8,6 +8,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
+from trading_ig_assistant import __version__
 from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.market_data import opaque_ig_account_ref
 from trading_ig_assistant.domain.risk import RiskLimits
@@ -15,14 +16,18 @@ from trading_ig_assistant.domain.trading_preferences import TradingMode
 from trading_ig_assistant.services.cfd_fx import IG_FR_STANDARD_CONVERSION_RATE
 from trading_ig_assistant.services.manual_demo_execution import ManualDemoExecution
 
+from . import exits
 from .assumptions import (
     catalogue_facts,
     confirmed_references,
     current_contract,
     current_references,
     cutoff,
+    documented_minimum,
     documented_step,
+    form_identity,
     prepare_contract,
+    previous_costs,
     protection_settings,
     refresh_references,
     restore,
@@ -33,6 +38,8 @@ from .dealing import Desk, Mode, Snapshot
 from .funding import REFERENCES, contract_of, floors, guidance, matches
 from .health import HealthJournal
 from .ledger import Ledger, digest
+from .observability import ObservedReadiness
+from .references import can_prepare_references
 from .risk import RiskBook, Terms
 from .trigger import Event
 
@@ -58,6 +65,18 @@ FIELDS = {
 OPTIONAL = {"breakeven", "trail", "size_step"}
 
 
+def _temporary(exc):
+    for _ in range(5):
+        if exc is None:
+            return False
+        if isinstance(exc, (TimeoutError, ConnectionError)) or (
+            isinstance(exc, RuntimeError) and str(exc) == "manual_demo.error.busy"
+        ):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 class Session:
     def __init__(self, path, runtime, config, guard, *, clock=lambda: datetime.now(UTC)):
         self.clock = clock
@@ -70,17 +89,27 @@ class Session:
         self.desk = None
         self.identity = None
         self.enable_reference_lookup = False
+        self.restart_enrolled = self.restart_pending = False
         self.references = None
+        self.boundary = None
+        self.prospective = None
         self.contracts = {}
         self.settings = {}
         self.market = {}
         self.followed = ()
+        self.expiries = {}
+        self.preparation = {}
+        self.first_demo = True
+        self.recovery = None
+        self.allow_recovery = False
+        self.preparation_reason = ""
         self.stamps = {}
         self.experiment = None
         self.notice = ""
         self.valid = False
         self.changes = 0
-        self.exits = set()
+        self.exits = {}
+        self.review_after = {}
         self.prices = {}
         self.pending_review = set()
         self.histories = {}
@@ -124,22 +153,34 @@ class Session:
         equity, available = self._valuation(header, now, timedelta(minutes=1))
         fresh = equity is not None and available is not None
         if fresh:
+            self.valuation_transient = False
             self.valuation_issue = ""
+            day, _ = periods(now)
+            around_midnight = (
+                self.boundary is not None
+                and "peak" in self.settings.get("", {})
+                and (
+                    periods(now + timedelta(minutes=2))[0] != day
+                    or periods(now - timedelta(minutes=2))[0] != day
+                )
+            )
             # A partial ACCOUNT tick can refresh equity and available funds while
             # the balance, margin and P&L required to verify a flat book go stale.
             if (
-                self.references is None
-                or self.desk.mode != Mode.OBSERVE
+                not around_midnight
+                and (self.references is None or not can_prepare_references(self))
                 or equity != available
                 or self.desk.positions
                 or self.desk.orders
                 or self.desk.pending
-                or {"day_start", "week_start"}
+                or not around_midnight
+                and {"day_start", "week_start"}
                 <= current_references(self.settings.get("", {}), now).keys()
                 or all(
                     amount
                     and (stamp := amount.provenance.received_at_utc)
                     and timedelta(0) <= now - stamp <= timedelta(minutes=1)
+                    and (not around_midnight or periods(stamp)[0] == day)
                     for amount in (
                         header.account_balance,
                         header.account_profit_loss,
@@ -151,6 +192,7 @@ class Session:
         if now < self.next_valuation:
             return
         try:
+            self.valuation_transient = False
             bound = self.desk.account.account_id == opaque_ig_account_ref(header.account_id)
             renewed = bound and self.runtime.refresh_demo_account(
                 self.identity[0], self.connection, header.account_id
@@ -165,6 +207,7 @@ class Session:
         except Exception as exc:
             if not fresh:
                 self.valuation_issue = f"Lecture du compte DÉMO impossible · {type(exc).__name__}"
+                self.valuation_transient = _temporary(exc)
         self.next_valuation = self.clock() + timedelta(seconds=30)
 
     def account(self):
@@ -197,6 +240,10 @@ class Session:
                 self.runtime.active_ig_connection is conn
                 and self.runtime.generation_id == header.generation_id == self.identity[0]
                 and header.account_id == conn.current_account_id
+                and self.identity == (
+                    header.generation_id, "demo", opaque_ig_account_ref(header.account_id)
+                )
+                and conn.environment is IGEnvironment.DEMO
                 and header.ig_rest_status == "connected"
                 and header.ig_stream_status == "live"
                 and header.product_account_type == "CFD"
@@ -428,7 +475,13 @@ class Session:
             "references": partial | refs,
             "partial_references": partial,
             "peak_floor": floor,
-            "note": note,
+            "note": " · ".join(filter(None, (self.boundary.reason if self.boundary else "", note))),
+            "prospective": (
+                self.prospective if self.prospective and self.prospective["day"] == day else None
+            ),
+            "minimum": {},
+            "fixed": {},
+            "identity": {},
         }
         cat = self.runtime.read_catalogue()
         if cat.generation_id != self.identity[0] or not self.current_account.confirmed:
@@ -454,7 +507,28 @@ class Session:
                         if fx and fx.spread_at(now) is not None:
                             rate = 1 / fx.bid
             hints, sources = guidance(row, self.config, ask, rate)
+            result["minimum"][row.epic] = contract.minimum_size
+            result["identity"][row.epic] = form_identity(contract)
+            saved = self.settings.get(row.epic, {})
+            for key, amount in previous_costs(saved, self.desk.scope, contract, now).items():
+                if key not in hints:
+                    hints[key] = amount
+                    sources[key] = "Dernière provision du " + saved["day"] + " · à reconfirmer"
+            trusted = current_contract(saved, self.desk.scope, contract, now)
+            for key in ("min_stop", "min_limit"):
+                if key in trusted:
+                    hints[key] = max(trusted[key], hints.get(key, D(0)))
+                    proof = saved.get("evidence", {}).get(key)
+                    if proof:
+                        sources[key] = (
+                            "Distance vérifiée et minimum IG · fin UTC " + proof["valid_until"]
+                        )
             if contract.size_step is None:
+                fixed, minimum_proof = documented_minimum(
+                    self.settings.get(row.epic, {}), self.desk.scope, contract, now
+                )
+                if fixed is not None:
+                    result["fixed"][row.epic] = minimum_proof.copy()
                 step, proof = documented_step(
                     self.settings.get(row.epic, {}), self.desk.scope, contract, now
                 )
@@ -483,14 +557,23 @@ class Session:
             evidence=refs["evidence"],
         )
         self.settings[""] = refs
-        self.desk.deactivate("Références de capital vérifiées · réarmement requis")
+        self._after_preparation("Références de capital vérifiées")
+
+    def _after_preparation(self, reason):
+        # Even with a standing DEMO choice, no existing plan keeps its confirmations.
+        d = self.desk
+        self.recovery = None
+        self.allow_recovery = False
+        d.deactivate(reason + " · réexamen requis", keep_protection=True)
         self.valid = True
-        self.notice = "Capitaux enregistrés · vérifier les contrats puis réarmer la séance"
+        self.notice = reason + " · vérifier les contrats et réarmer la séance"
 
     def _capital_inputs(self, now, values):
         a = self.account()
         if (
             not a.confirmed
+            or not a.reconciled
+            or a.available is None
             or a.equity is None
             or self.valuation_issue
             or a.scope != self.desk.scope
@@ -515,25 +598,42 @@ class Session:
         if not contract or cat.generation_id != self.identity[0]:
             raise ValueError("Contrat exact en attente de vérification")
         expiry = contract.expiry
-        if expected is not None and expected != (day, epic, expiry):
+        if expected is not None and expected not in (
+            (day, epic, expiry),
+            (day, epic, expiry, form_identity(contract)),
+        ):
             raise ValueError("Jour ou échéance modifié · vérifiez de nouveau le contrat")
-        refs = self._capital_inputs(now, values)
+        local = (
+            self.prospective is not None
+            and self.prospective["day"] == day
+            and not any(k in values for k in REFERENCES)
+        )
+        refs = None if local else self._capital_inputs(now, values)
         actual = {k: number(values[k]) for k in FIELDS if values.get(k) is not None}
-        actual.update({k: refs[k] for k in REFERENCES})
-        missing = [k for k in FIELDS if k not in actual and k not in OPTIONAL]
+        if refs:
+            actual.update({k: refs[k] for k in REFERENCES})
+        missing = [
+            k for k in FIELDS if k not in actual and k not in OPTIONAL and k not in REFERENCES
+        ]
         if missing:
             raise ValueError("À compléter · " + " · ".join(FIELDS[k] for k in missing))
         if (
             any(not v.is_finite() or v < 0 for v in actual.values())
             or ("size_step" in actual and actual["size_step"] <= 0)
-            or any(actual[k] <= 0 for k in ("day_start", "week_start", "peak", "margin_per_unit"))
+            or actual["margin_per_unit"] <= 0
         ):
             raise ValueError("Champs incomplets ou incorrects")
         minimum = getattr(row, "cfd_min_distance", None)
         if minimum and min(actual["min_stop"], actual["min_limit"]) < minimum:
             raise ValueError(f"Minimum IG pour le stop et la limite · {minimum} points")
         cfg = prepare_contract(
-            self.desk.scope, now, contract, actual, values, self.settings.get(epic, {})
+            self.desk.scope,
+            now,
+            contract,
+            actual,
+            values,
+            self.settings.get(epic, {}),
+            profile_version=self.risk.get_profile(self.desk.account).version,
         )
         self.log.append(
             self.desk.scope,
@@ -545,29 +645,87 @@ class Session:
             day=day,
             week=week,
             source="Saisie confirmée",
-            evidence=refs["evidence"] | cfg["evidence"],
+            evidence=(refs["evidence"] if refs else {}) | cfg["evidence"],
         )
         self.settings[epic] = cfg
-        self.settings[""] = refs
-        self.desk.deactivate("Hypothèses modifiées · réexamen requis")
-        # No authority survives the edit. Keep the read-only valuation available.
-        self.valid = self.desk.mode == Mode.OBSERVE
-        self.notice = (
-            "Hypothèses vérifiées · coûts valables jusqu’à minuit à Paris · réarmement requis"
-        )
+        if refs:
+            self.settings[""] = refs
+        self._after_preparation("Hypothèses modifiées")
 
-    def snapshot(self, p):
+    def preview(self, epic):
+        product = SimpleNamespace(
+            epic=epic,
+            market=self.market.get(epic, ""),
+            expiry=self.expiries.get(epic),
+            direction="BUY",
+        )
+        snap = self.snapshot(product, for_activation=True)
+        if snap and snap.alert:
+            # A one-sided hold must not suppress the other direction. The ticket
+            # always rechecks the exact direction of its plan in snapshot().
+            product.direction = "SELL"
+            other = self.snapshot(product, for_activation=True)
+            if other and not other.alert:
+                return other
+        return snap
+
+    def activation_report(self):
+        from .readiness import report
+
+        return report(self, {}, self.clock(), {}, check=True)
+
+    def _preflight(self, p, latest, at):
+        # The reservation is already included, so the exact recheck in Desk.final
+        # must exclude that reservation. Do not book the same risk a second time.
+        from trading_ig_assistant.adapters.ig_manual_demo import DemoPreflightError
+
+        from .readiness import instrument
+
+        if (
+            not self.valid
+            or self.valuation_issue
+            or not latest.account.confirmed
+            or not latest.account.reconciled
+            or not self.desk.ready
+            or not self.desk.connected
+            or self.identity != (self.runtime.generation_id, "demo", latest.account.account_id)
+            or self.connection.environment is not IGEnvironment.DEMO
+            or self.expiries.get(p.epic) != p.expiry
+            or self.market.get(p.epic) != p.market
+            or self.preferences().mode != TradingMode.AUTOMATIC
+        ):
+            raise DemoPreflightError("Autorisation, identité ou rapprochement à vérifier")
+        cat = self.runtime.read_catalogue()
+        row = next((r for r in cat.rows if r.epic == p.epic), None)
+        item = instrument(
+            self,
+            p.epic,
+            row,
+            None,
+            at,
+            latest.account,
+            self.budget,
+            self.risk.get_profile(latest.account),
+            latest,
+        )
+        if cat.generation_id != self.identity[0] or not item.qualified:
+            raise DemoPreflightError(" · ".join(item.missing) or "Catalogue remplacé")
+
+    def snapshot(self, p, *, for_activation=False):
+        # During Desk._load the previous connection has ended and the new book
+        # is still being restored. No quote is eligible for a ticket yet.
+        if self.desk is None:
+            return None
         if not self.identity or (
             p.epic not in self.followed
-            and not (
-                self.desk
-                and any(x["definition"]["epic"] == p.epic for x in self.desk.pending.values())
-            )
+            and not any(x["definition"]["epic"] == p.epic for x in self.desk.pending.values())
         ):
             return None
         a = self.account()
-        if self.desk and self.desk.mode == Mode.SIM:
-            a = replace(a, exposures=(), active=0, additional_blocks=())
+        if self.desk.mode == Mode.SIM and not for_activation:
+            from .references import local_account
+
+            a = local_account(self, a, self.clock())
         now = self.clock()
         cat = self.runtime.read_catalogue()
         if cat.generation_id != self.identity[0] or not a.confirmed:
@@ -619,6 +777,9 @@ class Session:
             cfg.get("conversion"),
             cfg.get("other"),
             max_size=contract.max_size,
+            fixed_minimum=cfg.get("fixed_minimum"),
+            hypothetical=cfg.get("hypothetical", False),
+            fixed_profile=cfg.get("fixed_profile", ""),
             market_open=e.tradeable,
             account_currency=a.currency,
             version=digest(str(sorted(cfg.items())))[:12],
@@ -649,6 +810,10 @@ class Session:
             ),
             "",
         )
+        if (
+            for_activation or self.desk.mode == Mode.AUTO
+        ) and not self.config.trading_preferences.session_open(p.market, now):
+            hold = hold or "Hors plage d’ouverture automatique · Paris"
         permission = (
             self.valid
             and self.desk
@@ -665,16 +830,23 @@ class Session:
             bool(permission),
             hold,
             prefs.max_amount if prefs.limit_kind.value == "amount" else None,
+            contract_identity=form_identity(contract),
+            fx_offer=fx.offer if contract.currency != a.currency else None,
         )
 
     def change(self, identity, connection):
         self.valid = False
+        self.restart_enrolled = self.restart_pending = False
         self.contracts.clear()
+        self.recovery = None
+        self.allow_recovery = False
+        self.preparation_reason = ""
         if self.desk:
             self.desk.deactivate("Fin de connexion ou changement de compte")
         self.settings = {}
         self.experiment = None
         self.exits.clear()
+        self.review_after.clear()
         self.stamps.clear()
         self.prices.clear()
         self.pending_review.clear()
@@ -684,12 +856,15 @@ class Session:
         self.connection = connection
         self.identity = identity
         self.references = None
+        self.boundary = None
+        self.prospective = None
         if self.enable_reference_lookup:
             from .references import ReferenceHints
 
             self.references = ReferenceHints()
         self.valuation_issue = ""
         self.next_valuation = self.clock()
+        self.valuation_transient = False
         self.desk = None
         self.notice = ""
         if not identity or connection is None or connection.environment != IGEnvironment.DEMO:
@@ -699,6 +874,12 @@ class Session:
             return
         self.settings = restore(self.log, a, self.clock())
         refresh_references(self.settings, self.risk, a, self.clock())
+        from .references import Boundary
+
+        self.boundary = Boundary(self.log, a.scope, self.clock())
+        rows = self.log.rows(a.scope, ["évaluation prospective"], limit=1)
+        if rows and datetime.fromisoformat(rows[0]["stamp"]) <= self.clock():
+            self.prospective = rows[0]["payload"]
         a = self.account()
         from .ledger import historical_conditions
 
@@ -706,18 +887,144 @@ class Session:
         self.archive = historical_conditions(getattr(store, "path", None), a.account_id)
         self.guard.load(self.clock())
         self.desk = Desk(
-            self.log, self.risk, a, self.clock, self.snapshot, self.broker, self.health
+            self.log,
+            self.risk,
+            a,
+            self.clock,
+            self.snapshot,
+            self.broker,
+            self.health,
+            preparation=self.activation_report,
+            preflight=self._preflight,
         )
+        self.exits = exits.restore_exits(self.desk, self.review_after)
+        self.observed = ObservedReadiness()
+        self.session_day = periods(self.clock())[0]
         self.log.append(
             self.desk.scope,
             self.clock(),
             "ouverture de séance",
+            version=__version__.split("+")[0],
+            build=__version__,
             value=Mode.OBSERVE.value,
             reason=self.desk.transition[1],
         )
         self.next_sync = self.next_mark = self.clock()
         self.next_review = self.clock()
         self.valid = True
+        from .demo_restart import restart_choice
+
+        try:
+            self.restart_enrolled, enabled = restart_choice(self.log, a.scope, self.clock())
+        except ValueError as exc:
+            self.notice = f"Reprise DÉMO refusée · {exc}"
+            return
+        if self.restart_enrolled and enabled:
+            if self.preferences().mode != TradingMode.AUTOMATIC:
+                self.desk.deactivate("Préférence automatique retirée", suspend_restart=True)
+            elif self.first_demo:
+                self.restart_pending = True
+            else:
+                self.notice = "Connexion remplacée · confirmer pour cette séance"
+        self.first_demo = False
+
+    def _startup(self, commands):
+        """Stored opt-in is scoped to the first DEMO desk, never a click in waiting."""
+        if not self.restart_pending:
+            return
+        d = self.desk
+        if (
+            not self.valid
+            or d.mode != Mode.OBSERVE
+            or self.preferences().mode != TradingMode.AUTOMATIC
+            or any(c[0] not in ("usage", "analysis") for c in commands)
+            or self.valuation_issue
+            or self.exits
+            or d.pending
+            or d.positions
+            or d.orders
+        ):
+            self.restart_pending = False
+            return
+        if not d.ready or not d.connected:
+            self.notice = "Reprise DÉMO · rapprochement du carnet requis"
+            return
+        if not self.account().confirmed:
+            self.restart_pending = False
+            return
+        # A first quote may postdate the opening of the session. A change to the
+        # proofs, a blocked click or a stop cancels this one-shot startup choice.
+        result = self.activation_report()
+        if not result.can_activate:
+            self.notice = "Reprise DÉMO bloquée · " + result.auto_blockers[0]
+            if result.status != "Disponible":
+                self.restart_pending = False
+            return
+        self.restart_pending = False
+        try:
+            d.activate(Mode.AUTO, d.scope, restarting=True)
+        except ValueError as exc:
+            self._refuse_mode(Mode.AUTO, str(exc))
+            return
+        self.notice = "Reprise DÉMO vérifiée · nouvelle analyse requise"
+        self.next_mark = self.next_review = self.clock()
+
+    def _incident(self, reason, *, transient=False):
+        d = self.desk
+        if d.mode in (Mode.AUTO, Mode.MANUAL):
+            allow = (
+                transient
+                and d.mode == Mode.AUTO
+                and self.allow_recovery
+                and self.valid
+                and not self.exits
+                and not d.pending
+            )
+            d.deactivate(reason, keep_protection=True)
+            self.recovery = (self.identity, self.connection, d.epoch) if allow else None
+            self.preparation_reason = reason
+            self.notice = reason + " · rapprochement requis"
+        elif not transient:
+            if self.recovery:
+                self.preparation_reason = reason
+            self.recovery = None
+        if not transient:
+            self.allow_recovery = False
+
+    def _recover_session(self, commands):
+        """One recovery per proven interruption, only under this session's opt-in."""
+        if not self.recovery:
+            return
+        d = self.desk
+        key, connection, epoch = self.recovery
+        if (
+            key != self.identity
+            or connection is not self.connection
+            or d.epoch != epoch
+            or self.preferences().mode != TradingMode.AUTOMATIC
+            or not self.allow_recovery
+            or not self.valid
+            or d.mode != Mode.OBSERVE
+            or d.pending
+            or self.exits
+            or d.positions
+            or d.orders
+            or any(c[0] not in ("usage", "analysis") for c in commands)
+        ):
+            self.recovery = None
+            return
+        if self.valuation_issue or not d.ready or not d.connected:
+            return
+        self.recovery = None
+        try:
+            d.activate(Mode.AUTO, d.scope, restarting=True)
+        except ValueError as exc:
+            self.notice = "Réarmement manuel requis · " + str(exc)
+            self.log.append(d.scope, self.clock(), "reprise refusée", reason=self.notice)
+            return
+        self.preparation_reason = ""
+        self.next_mark = self.next_review = self.clock()
+        self.notice = "Compte rapproché · nouvelle analyse et confirmations requises"
 
     def _experiment(self, a):
         scope = self.desk._scope()
@@ -737,6 +1044,39 @@ class Session:
             stored = rows[0]["payload"].get("profile")
             profile = Profile.from_json(stored) if stored else Profile()
         self.experiment = Experiment(self.health, scope, start, profile=profile)
+        # Each mode owns an independent study. An unchanged history object will
+        # not pass _history a second time. Seed the descriptive context only.
+        if self.histories:
+            self._prime_comparison(self.clock())
+
+    def _prime_comparison(self, now):
+        from .analysis_packet import _h4
+
+        study = self.experiment
+        for epic, h in self.histories.items():
+            market = self.market.get(epic)
+            if not market or h.basis != "BID" or h.expiry != self.expiries.get(epic):
+                continue
+            rows = [
+                b
+                for b in h.bars
+                if b.minutes in (5, 15, 60)
+                and b.ready <= now
+                and b.end <= now
+                and not b.source.startswith("REST")
+            ]
+            rows.extend(_h4([b for b in rows if b.minutes == 60]))
+            for minutes, label in ((240, "H4"), (60, "H1"), (15, "M15"), (5, "M5")):
+                known = study.bars[epic, label]
+                # A single M5 cannot trigger the comparator. Never replay a
+                # second historical close onto an existing M5 series.
+                if minutes == 5 and known:
+                    continue
+                count = 1 if minutes == 5 else 6
+                frame = sorted((b for b in rows if b.minutes == minutes), key=lambda b: b.end)
+                for b in frame[-count:]:
+                    if not known or b.end > known[-1][0]:
+                        study.bar(market, epic, label, b.end, now, b.high, b.low, b.close)
 
     def _observe(self, now):
         a = self.account()
@@ -744,8 +1084,10 @@ class Session:
         self._experiment(a)
         scope = d._scope()
         if d.mode == Mode.SIM:
+            from .references import local_account
+
             self.risk.observe(a, now)
-            a = replace(a, environment="SIMULATION", exposures=(), active=0, additional_blocks=())
+            a = replace(local_account(self, a, now), environment="SIMULATION")
         b = self.risk.observe(a, now)
         if b.locks:
             reason = "Suspension · " + " · ".join(b.locks)
@@ -765,7 +1107,9 @@ class Session:
             a = replace(a, **current)
         self.current_account = a
         if now >= self.next_mark or not hasattr(self, "active_fraction"):
-            self.active_fraction = self.risk.get_profile(a).max_trade_risk_fraction
+            active_profile = self.risk.get_profile(a)
+            self.active_fraction = active_profile.max_trade_risk_fraction
+            self.active_profile_version = active_profile.version
         if a.equity and now >= self.next_mark:
             capital = self.risk.capital(a)
             self.health.record(
@@ -789,15 +1133,68 @@ class Session:
             review(self.health, scope, now)
             self.next_review = now + timedelta(hours=1)
 
+    def _refuse_mode(self, mode, reason):
+        d = self.desk
+        d.deactivate("Activation refusée · " + reason, keep_protection=True, suspend_restart=True)
+        self.log.append(
+            d.scope, self.clock(), "activation refusée", value=mode.value, reason=reason
+        )
+        self.next_mark = self.clock()
+        self.valid = True
+        self.notice = "Préparation à compléter · voir Préparation"
+
     def action(self, cmd):
         d = self.desk
         if not d:
             return
         now = self.clock()
         verb = cmd[0]
+        if verb in (
+            "mode",
+            "mode_blocked",
+            "protection_only",
+            "pause_all",
+            "pause_entries",
+            "flow",
+            "configure",
+            "references",
+        ):
+            self.restart_pending = False
+            self.recovery = None
+            self.allow_recovery = False
+        if verb == "protection_only":
+            if len(cmd) > 2 and (
+                cmd[2] is not self.connection or cmd[2] is not self.runtime.active_ig_connection
+            ):
+                raise ValueError("Connexion remplacée · confirmer pour cette séance")
+            a = self.account()
+            if (
+                cmd[1] != d.scope
+                or not d.ready
+                or not d.connected
+                or not a.confirmed
+                or a.scope != d.scope
+                or self.valuation_issue
+                or self.exits
+                or self.preferences().mode != TradingMode.AUTOMATIC
+                or not any(x.get("protected") and x["mode"] == "AUTO" for x in d.pending.values())
+            ):
+                raise ValueError("Protection non confirmée · vérifier le carnet")
+            d.deactivate("Gestion protectrice seule confirmée", suspend_restart=True)
+            d.protect_only = True
+            self.valid = True
+            self.notice = "Gestion protectrice active · aucune nouvelle entrée"
+            self.log.append(d.scope, now, "protection seule", reason=self.notice)
+            return
+        if verb == "mode_blocked":
+            # Never turn a failed click into an opt-in, even if a quote arrived since.
+            if cmd[2] == d.scope:
+                self._refuse_mode(cmd[1], cmd[3])
+            return
         if verb == "mode_cancelled":
             if cmd[2] == d.scope:
                 self.log.append(d.scope, now, "demande de mode", value=cmd[1].value)
+                self.notice = "Annulation de la confirmation · mode inchangé"
                 self.log.append(
                     d.scope,
                     now,
@@ -809,6 +1206,15 @@ class Session:
         if verb == "mode":
             mode = cmd[1]
             self.log.append(d.scope, now, "demande de mode", value=mode.value)
+            # A confirmation is tied to the connection shown when the dialog opened.
+            if len(cmd) > 4 and (
+                cmd[4] is not self.connection or cmd[4] is not self.runtime.active_ig_connection
+            ):
+                reason = "Connexion remplacée · confirmer pour cette séance"
+                self._refuse_mode(mode, reason)
+                self.valid = self.account().confirmed
+                self.notice = reason
+                return
             try:
                 pref = self.preferences().mode
                 if (mode == Mode.AUTO and pref != TradingMode.AUTOMATIC) or (
@@ -819,16 +1225,25 @@ class Session:
                     raise ValueError("Nouvelle autorisation après actualisation du compte")
                 d.activate(mode, cmd[2])
             except ValueError as exc:
-                self.valid = False
-                d.deactivate("Activation refusée · " + str(exc))
+                self._refuse_mode(mode, str(exc))
+                return
+            self.allow_recovery = mode == Mode.AUTO and len(cmd) >= 4 and cmd[3] is True
+            if self.allow_recovery:
                 self.log.append(
-                    d.scope, now, "activation refusée", value=mode.value, reason=str(exc)
+                    d.scope,
+                    now,
+                    "reprise de séance autorisée",
+                    reason="Même connexion DÉMO · incident transitoire uniquement",
                 )
-                self.next_mark = now
-                raise
+            self.preparation_reason = ""
             self.valid = True
             self.notice = "Anciennes conditions suspendues · reprendre après réexamen"
             self.next_mark = self.next_review = now
+        elif verb == "prospective":
+            from .references import start_prospective
+
+            start_prospective(self, cmd[1], now)
+            self.notice = "Évaluation locale datée · choisir Simulation locale pour l’utiliser"
         elif verb == "references":
             self._confirm_capital(*cmd[1:])
         elif verb == "configure":
@@ -879,8 +1294,20 @@ class Session:
             plan = prepare(self.market[epic], epic, self.expiries[epic], now, values)
             d.arm(plan, now, manual=True)
             self.notice = "Plan local enregistré · aucune transmission au courtier"
-        elif verb == "pause_all":
-            d.deactivate(cmd[1] if len(cmd) > 1 else "Entrées suspendues · réarmement requis")
+        elif verb in ("pause_all", "pause_entries"):
+            keep = verb == "pause_entries" and (d.mode == Mode.AUTO or d.protect_only)
+            reason = (
+                "Entrées suspendues · gestion protectrice maintenue"
+                if keep
+                else (cmd[1] if len(cmd) > 1 else "Commandes automatiques révoquées")
+            )
+            d.deactivate(
+                reason,
+                keep_protection=keep,
+                suspend_restart=len(cmd) == 1 or self.preferences().mode != TradingMode.AUTOMATIC,
+            )
+            self.preparation_reason = ""
+            self.notice = reason
             self.valid = True
             self.next_mark = self.next_review = now
         elif verb == "flow":
@@ -1073,7 +1500,7 @@ class Session:
         )
         s = self.snapshot(p)
         if hasattr(self, "preparation"):
-            self.preparation[epic] = s
+            self.preparation[epic] = self.preview(epic) if s and s.alert else s
         if w and not w.ended and not w.check_time(now) and w.ended:
             self.log.append(d.scope, now, "expiré", w.plan)
             d._show(w)
@@ -1119,6 +1546,8 @@ class Session:
             self._manage(s)
 
     def _manage(self, s):
+        from contextlib import ExitStack
+
         from .dealing import _restore
         from .risk import ExitPolicy, manage_position
 
@@ -1132,6 +1561,8 @@ class Session:
             ):
                 continue
             p = _restore(data["definition"])
+            if not exits.due(self, key, p):
+                continue
             cfg = protection_settings(self.settings.get(p.epic, {}), data, p.expiry, self.clock())
             stop_floor = s.terms.min_stop
             if stop_floor is None and cfg and data.get("terms", {}).get("min_stop") is not None:
@@ -1171,20 +1602,26 @@ class Session:
                 self.pending_review.add(key)
             if (
                 action.action not in ("TIGHTEN", "CLOSE")
-                or d.mode != Mode.AUTO
-                or not s.permission
+                or not (d.mode == Mode.AUTO and s.permission or d.protect_only)
                 or not d.connected
                 or not self.valid
             ):
                 continue
-            with self.broker() as broker:
-                exact = broker.for_manual_cfd(
-                    p.epic, currency=s.currency, account_currency=s.account.currency
-                )
+            epoch = d.epoch
+            with ExitStack() as stack:
+                try:
+                    broker = stack.enter_context(self.broker())
+                    exact = broker.for_manual_cfd(
+                        p.epic, currency=s.currency, account_currency=s.account.currency
+                    )
+                    positions = broker.positions()
+                except Exception as exc:
+                    exits.read_failed(self, key, p, action, exc)
+                    continue
                 pos = next(
                     (
                         x
-                        for x in broker.positions()
+                        for x in positions
                         if x.deal_reference == key
                         and digest(x.deal_id) == data["link"]
                         and x.epic == p.epic
@@ -1192,27 +1629,44 @@ class Session:
                     None,
                 )
                 if not pos:
+                    self.next_sync = self.clock()
+                    self.notice = "Position absente · rapprochement requis"
                     continue
 
-                def guard():
-                    if not self.valid or d.mode != Mode.AUTO or not self.account().confirmed:
-                        raise ValueError("Changement de session")
+                if (
+                    pos.stop_level != D(data.get("stop", p.stop))
+                    or pos.limit_level != p.target
+                    or pos.size != D(data.get("left", data["size"]))
+                    or pos.direction.value != p.direction
+                    or pos.expiry != p.expiry
+                ):
+                    self.notice = "Position modifiée · relecture nécessaire"
+                    self.next_sync = self.clock()
+                    continue
 
-                self.exits.add(key)
-                self.log.append(d.scope, self.clock(), "gestion", p, key, action=action.action)
-                if action.action == "TIGHTEN":
-                    ref = exact.tighten_stop(pos, action.stop, before_send=guard)
-                else:
-                    ref = exact.close_position(pos, before_send=guard)
-                confirm = exact.confirmation(ref)
-                if confirm.deal_status == "ACCEPTED" and action.action == "TIGHTEN":
-                    data["stop"] = action.stop
-                    self.exits.discard(key)
-                self.next_sync = self.clock()
+                def guard(expected_epoch=epoch):
+                    if (
+                        not self.valid
+                        or self.desk is not d
+                        or d.epoch != expected_epoch
+                        or not (d.mode == Mode.AUTO or d.protect_only)
+                        or not self.account().confirmed
+                        or not s.price.fresh(self.clock())
+                        or (
+                            self.config is not None
+                            and self.preferences().mode != TradingMode.AUTOMATIC
+                        )
+                    ):
+                        raise ValueError("Changement de session ou prix périmé")
 
-    def update(self, identity, connection, followed, targets, histories, commands):
+                exits.submit(self, exact, pos, key, p, action, guard)
+
+    def update(
+        self, identity, connection, followed, targets, histories, commands, *, reconcile=False
+    ):
         if (
-            identity != self.identity
+            reconcile
+            or identity != self.identity
             or connection is not getattr(self, "connection", None)
             or (not self.desk and identity and identity[1] == "demo")
         ):
@@ -1224,11 +1678,13 @@ class Session:
         self.market = {e: m for e, (m, _) in targets.items()}
         self.expiries = {e: x for e, (_, x) in targets.items()}
         now = self.clock()
+        reconciled = False
         if now >= self.next_sync:
             self.next_sync = now + timedelta(seconds=30)
             try:
                 with self.broker() as broker:
                     d.sync(broker)
+                    exits.reconcile(self, broker)
                     if getattr(self, "manual", None):
                         self._sync_manual(broker)
             except Exception as exc:
@@ -1238,11 +1694,32 @@ class Session:
                     d.reason = "Carnet occupé · entrées suspendues jusqu’à la prochaine lecture"
                 else:
                     d.reason = "Lecture du carnet impossible · " + type(exc).__name__
-                    if d.mode in (Mode.AUTO, Mode.MANUAL):
-                        d.deactivate(d.reason)
+                self._incident(d.reason, transient=_temporary(exc))
+            else:
+                reconciled = d.ready
+                if not reconciled:
+                    self._incident(d.reason)
+        day = periods(self.clock())[0]
+        if day != self.session_day:
+            self.restart_pending = False
+            self.allow_recovery = False
+            self.recovery = None
+            self.session_day = day
+            if d.mode in (Mode.AUTO, Mode.MANUAL):
+                d.deactivate("Nouvelle journée Paris · confirmer la séance", keep_protection=True)
+                self.notice = d.transition[1]
+                commands = [c for c in commands if c[0] not in ("mode", "confirm", "resume")]
         self._renew_valuation()
-        if self.valuation_issue and d.mode in (Mode.AUTO, Mode.MANUAL):
-            d.deactivate(self.valuation_issue)
+        if not self.account().confirmed:
+            self._incident("Identité, génération ou connexion DÉMO à vérifier")
+        elif self.valuation_issue:
+            self._incident(self.valuation_issue, transient=self.valuation_transient)
+        self._startup(commands)
+        if reconciled:
+            self._recover_session(commands)
+        # A queued choice invalidates the previous worker. It never grants authority.
+        if any(c[0] == "mode" and c[2] == d.scope for c in commands):
+            self.valid = self.account().confirmed
         for cmd in commands:
             try:
                 self.action(cmd)
@@ -1254,8 +1731,11 @@ class Session:
                     d.deactivate("Vérification non enregistrée · réarmement requis")
                     self.valid = True
                     self.next_mark = now
+        if self.boundary:
+            self.boundary.poll(self, self.clock())
         self._observe(self.clock())
         self.preparation = {}
+        commitments_before = frozenset(d.pending)
         targets = dict(targets)
         for data in d.pending.values():
             p = data["definition"]
@@ -1268,8 +1748,14 @@ class Session:
             self._monitor(epic, market, expiry, now)
         from .readiness import report
 
+        if commitments_before != d.pending.keys() and d.mode != Mode.SIM:
+            # The trigger may just have created a position or an uncertain
+            # reservation. Project the new exposure before returning to Qt.
+            self.current_account = self.account()
+            self.budget = self.risk.observe(self.current_account, self.clock())
         guidance = self._suggestions(self.clock())
         readiness = report(self, guidance, self.clock(), histories)
+        durations = self.observed.sample(d, readiness, self.clock())
         return (
             d.scope,
             d._scope(),
@@ -1278,7 +1764,20 @@ class Session:
             self.budget,
             " · ".join(filter(None, (d.reason, self.valuation_issue))),
             dict(d.cards),
-            {**self.settings, "@guidance": guidance, "@readiness": readiness},
+            {
+                **self.settings,
+                "@guidance": guidance,
+                "@readiness": readiness,
+                "@durations": durations,
+                "@protect": d.protect_only,
+                "@restart_enrolled": self.restart_enrolled,
+                "@recovery": self.allow_recovery,
+                "@incident": self.preparation_reason,
+                "@protectable": d.ready
+                and not self.exits
+                and not d.protect_only
+                and any(x.get("protected") and x["mode"] == "AUTO" for x in d.pending.values()),
+            },
             self.notice,
             [*self.log.rows(d.scope, limit=60), *self.archive],
         )

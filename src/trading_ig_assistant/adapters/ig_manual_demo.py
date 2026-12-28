@@ -373,6 +373,13 @@ class IGManualDemoAdapter:
     def _for_verified_cfd(
         self, epic: str, *, currency: str, account_currency: str | None, manual: bool,
     ) -> IGManualDemoAdapter:
+        return self._bind_cfd(
+            epic, currency=currency, account_currency=account_currency, manual=manual
+        )[0]
+
+    def _bind_cfd(
+        self, epic: str, *, currency: str, account_currency: str | None, manual: bool,
+    ) -> tuple[IGManualDemoAdapter, DemoMarket]:
         """Bind one exact CFD and order route to the original authenticated account."""
         _identifier(epic, _EPIC)
         _currency(currency)
@@ -385,8 +392,7 @@ class IGManualDemoAdapter:
                 self._account_currency, self._manual_cfd,
             ):
                 raise DemoScopeError("The exact CFD scope cannot be widened.")
-            self.market(epic)
-            return self
+            return self, self.market(epic)
         accounts = tuple(
             account for account in self.accounts() if account.account_id == self._account_id
         )
@@ -403,7 +409,7 @@ class IGManualDemoAdapter:
             market, instrument, currency, environment=self.environment,
         )
         verified._require_scope()
-        return verified
+        return verified, market
 
     def accounts(self) -> tuple[Account, ...]:
         return tuple(
@@ -646,8 +652,50 @@ class IGManualDemoAdapter:
             ))
         return IGClosedTrades(tuple(trades), truncated=total_pages > 1)
 
+    def open_session_position(
+        self, *, account_currency: str,
+        check_market: Callable[[VerifiedCfdContract, DemoMarket], None],
+        **order,
+    ) -> str:
+        """One DEMO preflight for one guarded opening, with no cross-attempt cache."""
+        if (
+            self.environment is not IGEnvironment.DEMO or self._cfd_contract is not None
+            or order.get("fixed_levels") is None or order.get("before_send") is None
+        ):
+            raise DemoPreflightError("Ouverture de séance DÉMO non vérifiée")
+        exact, market = self._bind_cfd(
+            order["epic"], currency=order["currency"], account_currency=account_currency,
+            manual=True,
+        )
+        if exact.cfd_contract is None:
+            raise DemoPreflightError("Contrat DÉMO non qualifié")
+        check_market(exact.cfd_contract, market)
+        return exact._open_position(market, **order)
+
     def open_position(
         self,
+        *,
+        epic: str,
+        expiry: str,
+        currency: str,
+        direction: OrderDirection,
+        size: Decimal,
+        stop_distance: Decimal,
+        deal_reference: str,
+        limit_distance: Decimal | None = None,
+        before_send: Callable[[], None] | None = None,
+        fixed_levels: tuple[Decimal, Decimal] | None = None,
+    ) -> str:
+        return self._open_position(
+            None, epic=epic, expiry=expiry, currency=currency, direction=direction, size=size,
+            stop_distance=stop_distance, deal_reference=deal_reference,
+            limit_distance=limit_distance, before_send=before_send, fixed_levels=fixed_levels,
+        )
+
+    def _open_position(
+        self,
+        bound_market: DemoMarket | None,
+        /,
         *,
         epic: str,
         expiry: str,
@@ -671,9 +719,9 @@ class IGManualDemoAdapter:
             _require_cfd_instrument(contract, epic, expiry, currency)
             if not contract.accepts_size(size, manual=self._manual_cfd):
                 raise DemoScopeError("IG trade size is outside the verified CFD scope.")
-            market = self.market(epic)
+            market = bound_market if bound_market is not None else self.market(epic)
             if not (
-                market.status == "TRADEABLE" and market.delay_minutes == 0
+                market.epic == epic and market.status == "TRADEABLE" and market.delay_minutes == 0
                 and market.force_open_allowed and market.stops_limits_allowed
                 and market.market_order_allowed
             ):

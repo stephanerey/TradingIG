@@ -27,7 +27,16 @@ def _prepare(*, now=NOW, epic=EPIC, release=None, extras=(), previous=None):
     if release:
         dossier["sources"].append(release)
         row["events"].append({"source_id": release["source_id"]})
-    payload = make_payload({"model": "fixture"}, dossier, inputs, {}, None, now, previous=previous)
+    payload = make_payload(
+        {"model": "fixture"},
+        dossier,
+        inputs,
+        {},
+        None,
+        now,
+        previous=previous,
+        selection_only=False,
+    )
     packet = verify_packet(json.dumps(payload).encode())
     answer = answer_for(packet)
     check_fields(answer, payload["text"]["format"]["schema"])

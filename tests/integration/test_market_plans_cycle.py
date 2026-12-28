@@ -83,7 +83,8 @@ def waiting_analysis(rows):
 
 
 class Replay:
-    def __init__(self, path, *, automatic=False, limit=0, elapsed=0, desktop=False):
+    def __init__(self, path, *, automatic=False, limit=0, elapsed=0, desktop=False,
+                 account="OFFLINE"):
         self.elapsed = elapsed
         self.web_seconds = 65
         self.synthesis_seconds = 20
@@ -144,7 +145,7 @@ class Replay:
             self.panel.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
             self.panel.show()
         self.controller.set_session(AccountHeaderVM(
-            1, "OFFLINE", "demo", "CFD", "read_only", None, None, None, None, None,
+            1, account, "demo", "CFD", "read_only", None, None, None, None, None,
             0, "connected", "live", "configured", AT,
         ))
 

@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -12,6 +13,7 @@ from tests.unit.test_v2_account_refresh import NOW
 from tests.unit.test_v2_account_refresh import desk as desk
 from trading_ig_assistant.adapters.ig_rest import HttpResponse
 from trading_ig_assistant.app.config import IGEnvironment
+from trading_ig_assistant.domain.trading_preferences import AccountTradingPreferences, TradingMode
 from trading_ig_assistant.v2.capital import periods
 from trading_ig_assistant.v2.dealing import Mode
 from trading_ig_assistant.v2.references import ReferenceHints
@@ -210,3 +212,335 @@ def test_paris_clock_change_and_bounded_reads(flat, month, day, hours):
     for _ in range(12):
         assert hints.poll(session, api.now) == {}
     assert len(api.intervals) == 7
+
+
+@pytest.mark.parametrize("already_read", [0, 1])
+def test_busy_before_acquisition_retries_only_the_missing_day(flat, already_read):
+    api, _, session, _, hints = flat
+    hints.poll(session, api.now)
+    if already_read:
+        hints.poll(session, api.now)
+    with session.broker():  # a concurrent desktop read owns the pinned IG session
+        for second in range(62, 78):
+            api.advance(second)
+            assert not hints.poll(session, api.now)
+            assert "occupé" in hints.reason
+    assert len(api.intervals) == hints._reads == already_read
+    assert not hints.poll(session, api.now)  # acquisition backoff, no sleep
+    assert len(api.intervals) == already_read
+    for second in (80, 81):
+        api.advance(second)
+        result = hints.poll(session, api.now)
+    assert result == {"day_start": Decimal("3187.50"), "week_start": Decimal("3208.25")}
+    assert len(api.intervals) == hints._reads == 2
+    assert not session.settings
+
+
+def test_busy_error_after_acquisition_never_retries_a_started_get(flat):
+    api, _, session, _, hints = flat
+
+    def fail(_body):
+        raise RuntimeError("manual_demo.error.busy")
+
+    api.modify = fail
+    for second in (62, 63, 66, 70):
+        api.advance(second)
+        assert not hints.poll(session, api.now)
+    assert len(api.intervals) == hints._reads == 1
+    assert "non vérifié" in hints.reason
+
+
+def _prefer_automatic(session):
+    session.config.trading_preferences = session.config.trading_preferences.with_account(
+        "demo",
+        session.connection.current_account_id,
+        AccountTradingPreferences(mode=TradingMode.AUTOMATIC, approved_strategies=("breakout",)),
+    )
+
+
+def test_premature_auto_stays_in_observation_and_keeps_reconstruction_available(flat):
+    api, _, session, tick, hints = flat
+    session.references = hints
+    _prefer_automatic(session)
+    for second in (62, 63, 64):
+        commands = [("mode", Mode.AUTO, session.desk.scope)] if second == 62 else []
+        result = tick(second, commands)
+        assert result[2] == Mode.OBSERVE and not result[4].ok
+        assert result[3].day_start is result[3].week_start is result[3].peak is None
+    assert result[7]["@guidance"]["references"] == {
+        "day_start": Decimal("3187.50"),
+        "week_start": Decimal("3208.25"),
+    }
+    assert len(api.intervals) == 2 and not session.settings
+    assert "day_start" not in session.risk._state(session.desk.scope)
+    assert not session.log.rows(session.desk.scope, ["mode", "réservé", "envoi"])
+    assert session.prospective is None
+
+
+@pytest.mark.parametrize("block", ["budget_ready", "open_position", "live"])
+def test_auto_history_lookup_remains_limited_to_unfunded_flat_demo(flat, block):
+    api, _, session, tick, hints = flat
+    _prefer_automatic(session)
+    if block == "budget_ready":
+        refs = dict(day_start=3200, week_start=3220, peak=3300, capital_source="Relevés fictifs")
+        row = tick(62, [("references", refs, periods(api.now)[0])])
+        assert row[4].ok
+    elif block == "open_position":
+        session.desk.positions = (
+            SimpleNamespace(deal_id="external", deal_reference="unknown", epic="other"),
+        )
+    else:
+        session.connection.environment = IGEnvironment.LIVE
+    for _ in range(3):
+        values = hints.poll(session, api.now)
+        assert bool(values) == (block == "budget_ready")
+        assert "Error" not in hints.reason
+    assert not api.intervals
+
+
+@pytest.mark.parametrize("error", [TimeoutError, ConnectionResetError])
+@pytest.mark.parametrize("missing", [1, 2])
+def test_temporary_read_failure_retries_missing_slice_without_arming(flat, error, missing):
+    api, _, session, tick, hints = flat
+    session.references = hints
+
+    def fail_once(_):
+        if len(api.intervals) == missing:
+            raise error("PRIVATE")
+
+    api.modify = fail_once
+    for second in range(62, 64 + missing):
+        result = tick(second)
+    guide = result[7]["@guidance"]
+    assert len(api.intervals) == missing
+    assert "Connexion interrompue" in guide["note"] and "2 s" in guide["note"]
+    assert "PRIVATE" not in guide["note"]
+    expected = {} if missing == 1 else {"day_start": Decimal("3187.50")}
+    assert guide["references"] == guide["partial_references"] == expected
+    for second in range(64 + missing, 67):
+        result = tick(second)
+    guide = result[7]["@guidance"]
+    assert len(api.intervals) == 3 and api.intervals[missing - 1] == api.intervals[missing]
+    assert set(guide["references"]) == {"day_start", "week_start"}
+    if missing == 2:
+        assert guide["references"] == {
+            "day_start": Decimal("3187.50"),
+            "week_start": Decimal("3208.25"),
+        }
+    assert not guide["partial_references"]
+    assert result[3].day_start is result[3].week_start is result[3].peak is None
+    assert not result[4].ok and result[2] == Mode.OBSERVE and not session.settings
+
+
+def test_transport_retries_bounded_even_when_polled_continuously(flat):
+    api, _, session, tick, hints = flat
+    session.references = hints
+
+    def offline(_):
+        raise TimeoutError("PRIVATE")
+
+    api.modify = offline
+    for second in range(62, 88):
+        result = tick(second)
+        assert len(api.intervals) == sum(second >= due for due in (63, 65, 69))
+        guide = result[7]["@guidance"]
+        assert "PRIVATE" not in guide["note"] and not guide["references"]
+        assert result[2] == Mode.OBSERVE and not result[4].ok
+    assert "reprises épuisées" in guide["note"]
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_only_transient_http_errors_retry_a_sanitized_history_read(flat, status):
+    api, _, session, tick, hints = flat
+    session.references = hints
+    request = api.request
+    attempts = []
+
+    def unavailable(method, url, **kwargs):
+        if urlsplit(url).path.endswith("/history/transactions"):
+            attempts.append(api.now)
+            if len(attempts) == 1:
+                return HttpResponse(status, {}, {"error": "PRIVATE"})
+        return request(method, url, **kwargs)
+
+    api.request = unavailable
+    for second in (62, 63, 64, 65, 66, 70):
+        guide = tick(second)[7]["@guidance"]
+        assert "PRIVATE" not in guide["note"]
+    if status == 503:
+        assert len(attempts) == 3 and attempts[1] - attempts[0] == timedelta(seconds=2)
+        assert set(guide["references"]) == {"day_start", "week_start"}
+    else:
+        assert len(attempts) == 1 and not guide["references"]
+        expected = "Accès au relevé refusé" if status == 403 else "Limite de lecture IG"
+        assert expected in guide["note"]
+
+
+def test_sunday_timeout_does_not_consume_the_last_weekly_slice(flat):
+    api, _, session, tick, hints = flat
+    session.references = hints
+    sunday = datetime(2026, 12, 13, 16, tzinfo=UTC)
+
+    def fail_monday(_):
+        if len(api.intervals) == 7:
+            raise TimeoutError
+
+    api.modify = fail_monday
+    for second in range(12):
+        result = tick((sunday - NOW).total_seconds() + second)
+    assert len(api.intervals) == 8 and api.intervals[-1] == api.intervals[-2]
+    assert set(result[7]["@guidance"]["references"]) == {"day_start", "week_start"}
+    assert not result[4].ok and result[2] == Mode.OBSERVE
+
+
+@pytest.mark.parametrize(
+    ("issue", "reason"),
+    [
+        ("transfer", "Flux à rapprocher"),
+        ("pages", "incomplet"),
+        ("overnight", "Position de nuit"),
+        ("impossible", "incohérents"),
+        ("unknown", "non vérifié"),
+    ],
+)
+def test_unverifiable_or_inconsistent_history_has_a_distinct_hard_stop(flat, issue, reason):
+    api, _, session, tick, hints = flat
+    session.references = hints
+
+    def malformed(body):
+        row = body["transactions"][0]
+        if issue == "transfer":
+            row["cashTransaction"] = True
+        elif issue == "pages":
+            body["metadata"]["pageData"]["totalPages"] = 2
+        elif issue == "overnight":
+            row["openDateUtc"] = "2026-12-05T05:30:00"
+        elif issue == "impossible":
+            row["profitAndLoss"] = "€9000.00"
+        else:
+            raise RuntimeError("PRIVATE")
+
+    api.modify = malformed
+    for second in range(62, 80):
+        result = tick(second)
+        assert not result[7]["@guidance"]["references"] and not result[4].ok
+    assert len(api.intervals) == (2 if issue == "impossible" else 1)
+    assert reason in hints.reason and "PRIVATE" not in hints.reason
+
+
+def test_monday_day_and_week_share_one_history_read_and_preserve_confirmed_peak(flat):
+    api, _, session, tick, hints = flat
+    session.references = hints
+    day, _ = periods(api.now)
+    session.action(("references", {"day_start": 3180, "week_start": 3190, "peak": 3400}, day))
+    tick(62)
+    evidence = session.settings[""]["evidence"]["peak"]
+    start = datetime(2026, 12, 13, 23, tzinfo=UTC)
+    offset = (start - NOW).total_seconds()
+    one = tick(offset + 120)
+    assert one[3].day_start is None and one[3].week_start is None
+    assert one[3].peak == 3400
+    assert not one[4].ok
+    two = tick(offset + 121)
+    assert len(api.intervals) == 1 and api.intervals[0][0] == start
+    guide = two[7]["@guidance"]
+    amount = Decimal("3187.50")
+    assert guide["references"] == {"day_start": amount, "week_start": amount, "peak": 3400}
+    assert "lundi" in guide["note"].lower()
+    assert two[2] == Mode.OBSERVE and not two[4].ok
+    confirmed = tick(offset + 122, [("references", guide["references"], guide["day"])])
+    assert confirmed[2] == Mode.OBSERVE and confirmed[4].ok
+    proof = session.settings[""]["evidence"]
+    assert proof["peak"] == evidence
+    assert proof["day_start"]["history_days"] == proof["week_start"]["history_days"] == 1
+
+
+@pytest.mark.parametrize("existing", ["day_start", "week_start"])
+def test_monday_proposes_confirmed_boundary_once_without_new_ledger_query(flat, existing):
+    api, _, session, tick, hints = flat
+    monday = datetime(2026, 12, 14, 8, tzinfo=UTC)
+    tick((monday - NOW).total_seconds())
+    session.risk.observe(replace(session.account(), **{existing: Decimal(3280)}), monday)
+    assert hints.poll(session, monday) == {"day_start": 3280, "week_start": 3280}
+    assert hints.peak_floor == 3280 and not api.intervals
+    unknown = "week_start" if existing == "day_start" else "day_start"
+    assert session.risk._state(session.account().scope).get(unknown) is None
+
+
+def test_sunday_timeout_cannot_reuse_sunday_account_stamp_for_monday(flat):
+    api, _, session, tick, hints = flat
+    session.references = hints
+    midnight = datetime(2026, 12, 13, 23, tzinfo=UTC)
+    offset = (midnight - NOW).total_seconds()
+
+    def once(body):
+        if len(api.intervals) == 1:
+            raise TimeoutError("PRIVATE")
+
+    api.modify = once
+    tick(offset - 10)
+    before = tick(offset - 9)[7]["@guidance"]
+    assert "nouvelle lecture dans 2 s" in before["note"] and len(api.intervals) == 1
+    for seconds in (1, 21, 49):
+        guide = tick(offset + seconds)[7]["@guidance"]
+        assert not guide["references"] and not guide["partial_references"]
+        assert "minuit" in guide["note"] and len(api.intervals) == 1
+    tick(offset + 51)
+    guide = tick(offset + 52)[7]["@guidance"]
+    assert len(api.intervals) == 2 and api.intervals[-1][0] == midnight
+    assert guide["references"] == {
+        "day_start": Decimal("3220.75"),
+        "week_start": Decimal("3220.75"),
+    }
+
+
+@pytest.mark.parametrize("status", [401, 429, 503])
+def test_http_read_retries_do_not_repeat_auth_or_quota_failures(flat, status):
+    api, _, session, tick, hints = flat
+    session.references = hints
+
+    def once(body):
+        if len(api.intervals) == 1:
+            raise HTTPError("offline", status, "PRIVATE", {}, None)
+
+    api.modify = once
+    for t in (62, 63, 64, 65, 66, 67, 68):
+        response = tick(t)
+        guide = response[7]["@guidance"]
+        assert "PRIVATE" not in guide["note"]
+        if 63 <= t < 65:
+            assert len(api.intervals) == 1
+    assert len(api.intervals) == (3 if status == 503 else 1)
+    assert ("week_start" in guide["references"]) == (status == 503)
+
+
+def test_previous_day_peak_requires_non_expiring_matching_evidence(flat):
+    api, _, session, _, hints = flat
+    session.settings[""] = {
+        "day": "2026-12-06",
+        "week": "2026-11-30",
+        "peak": "3400",
+        "evidence": {
+            "peak": {"scope": "other", "verified_at": NOW.isoformat(), "valid_until": None}
+        },
+    }
+    assert "peak" not in hints.poll(session, api.now)
+    session.settings[""]["evidence"]["peak"]["scope"] = session.account().scope
+    assert hints.poll(session, api.now)["peak"] == 3400
+    proof = session.settings[""]["evidence"]["peak"]
+    proof["valid_until"] = NOW.isoformat()
+    assert "peak" not in hints.poll(session, api.now)
+    proof["valid_until"] = None
+    for stamp in (None, "invalid", "2026-12-01", (api.now + timedelta(seconds=1)).isoformat()):
+        proof["verified_at"] = stamp
+        assert "peak" not in hints.poll(session, api.now)
+
+
+def test_observed_high_invalidates_lower_peak_without_proposing_a_replacement(flat):
+    api, _, session, _, hints = flat
+    day, week = periods(api.now)
+    session.risk.observe(replace(session.account(), equity=Decimal(3500)), api.now)
+    session.settings[""] = dict(day=day, week=week, day_start=3100, week_start=3050, peak=3400)
+    assert hints.poll(session, api.now) == {"day_start": 3100, "week_start": 3050}
+    assert hints.peak_floor == 3500 and "sommet" in hints.reason
+    assert session.settings[""]["peak"] == 3400

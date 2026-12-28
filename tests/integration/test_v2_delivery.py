@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 import pytest
 from PyQt5 import QtWidgets
@@ -141,6 +142,12 @@ class Case:
         self.display()
 
     def restart(self):
+        def preparation():
+            # Standalone Desk fixture. The Qt suite exercises the Session supplier.
+            self.terms.checked("BUY", self.account, self.time)
+            b = self.risk.observe(self.account, self.time)
+            return SimpleNamespace(can_activate=b.ok, auto_blockers=b.reasons)
+
         self.desk = Desk(
             self.log,
             self.risk,
@@ -149,6 +156,7 @@ class Case:
             lambda p: Snapshot(self.account, self.terms, self.quote, "EUR"),
             lambda: nullcontext(self.adapter),
             self.health,
+            preparation=preparation,
         )
         assert self.desk.mode == Mode.OBSERVE
         assert self.desk.sync(self.adapter)
@@ -186,6 +194,15 @@ class Case:
 
     def tick(self, ask=8319, seconds=1):
         return self.send(15, D(str(ask)) - D("1.5"), ask, seconds, "TICK")
+
+
+def test_auto_without_preparation_supplier_is_refused(tmp_path):
+    c = Case(tmp_path, mode=Mode.OBSERVE)
+    desk = Desk(c.log, c.risk, c.account, lambda: c.time, c.desk.latest)
+    assert desk.sync(c.adapter)
+    with pytest.raises(ValueError, match="préparation indisponible"):
+        desk.activate(Mode.AUTO, c.account.scope)
+    assert desk.mode == Mode.OBSERVE and not c.http.writes
 
 
 def test_france(tmp_path):

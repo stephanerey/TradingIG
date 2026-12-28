@@ -12,7 +12,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from test_market_plans_cycle import Replay, wait_until
 from test_market_plans_five import _collect, _watch
 
-from tests.fixtures.v2_france import NOW, answer_for, envelope, inputs_for_case
+from tests.fixtures.v2_france import NOW, envelope, inputs_for_case, selection_for
 from trading_ig_assistant.adapters.openai_market_context import OpenAIHttpResponse
 from trading_ig_assistant.app.projections.catalogue import ProductRowVM
 from trading_ig_assistant.app.qt_market_plans_controller import _journal_scope
@@ -41,6 +41,7 @@ _BIASES = {
 
 class Review(Replay):
     partial = False
+    sell = False
 
     def now(self):
         return NOW + timedelta(seconds=self.elapsed)
@@ -58,9 +59,15 @@ class Review(Replay):
         # L'idée France 40 est la seule piste conditionnelle. Les quatre autres attendent.
         subset = json.loads(payload["input"])
         subset["dossier"]["markets"] = [
-            r for r in subset["dossier"]["markets"] if r["market"] == "FRANCE_40"
+            r
+            for r in subset["dossier"]["markets"]
+            if r["market"] == "FRANCE_40"
+            and any(
+                i["direction"] == ("SELL" if self.sell else "BUY") and i["scenario"] == "breakout"
+                for i in r["session"]["ideas"]
+            )
         ]
-        answer = answer_for(subset)
+        answer = selection_for(subset, sell=self.sell)
         if not self.partial:
             release = next(r for r in packet["dossier"]["sources"] if "ECB" in r["title"])
             answer["global"] = [
@@ -78,7 +85,7 @@ class Review(Replay):
             ]
         for row in packet["dossier"]["markets"]:
             name = row["market"]
-            if name == "FRANCE_40":
+            if name == "FRANCE_40" and subset["dossier"]["markets"]:
                 continue
             h = row["session"]
             expiry = self.now() + timedelta(minutes=3 if name == "US_TECH_100" else 60)
@@ -106,6 +113,7 @@ class Review(Replay):
                     "expiry": h["expiry"],
                     "observations": notes,
                     "plan": None,
+                    "manage": None,
                     "contracts": [],
                 }
             )
@@ -155,7 +163,9 @@ def _prepare(replay):
     histories = {}
     for market, p in _PRICES.items():
         epic = epics[market]
-        _, data = inputs_for_case(epic=epic, market=market)
+        _, data = inputs_for_case(
+            epic=epic, market=market, sell=replay.sell and market == "FRANCE_40"
+        )
         history = data[market].history
         shift = Decimal(p - 8310)
         if shift:

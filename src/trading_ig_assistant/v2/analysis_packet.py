@@ -24,11 +24,19 @@ from trading_ig_assistant.services.openai_activity import (
     _private_key,
 )
 from trading_ig_assistant.services.session_advice import _price, utc
-from trading_ig_assistant.services.session_history import Bar, SessionHistory, _consecutive
+from trading_ig_assistant.services.session_history import (
+    Bar,
+    SessionHistory,
+    _consecutive,
+    _evidence,
+    check_requested_levels,
+)
 from trading_ig_assistant.v2.analysis import packet_digest, plan_blocker
 from trading_ig_assistant.v2.level_review import resolve_request
+from trading_ig_assistant.v2.structures import FAMILIES, POLICY, propose
 
-VERSION = "tradingig:2.0"
+LEGACY = "tradingig:2.0"
+VERSION = "tradingig:2.1"
 PARIS = ZoneInfo("Europe/Paris")
 GLOBAL = ("climate", "evolution", "rates", "dollar", "oil", "volatility", "geopolitics", "event")
 MARKET = (
@@ -86,52 +94,40 @@ Les EMA observed_* H1/H4 sont indicatives sur clôtures disponibles malgré les 
 Horizon INTRADAY. Une donnée absente ne justifie aucun biais. N'utilise jamais les prix
 d'un contrat différent. Seul le contrat des séries de session est éligible au plan.
 bias LONG/SHORT/NEUTRAL distinct de action WATCH/WAIT/REQUEST_LEVEL.
-WATCH prépare un plan complet AVANT le mouvement si la thèse est étayée. Une cassure
-conditionnelle peut attendre des clôtures M5 futures dans steps, sans les présumer acquises.
-WAIT si la thèse, les preuves ou le potentiel au premier obstacle sont insuffisants.
+Lis indépendamment le graphique et confronte ta thèse aux idées de session.ideas.
+WATCH sélectionne une idée AVANT le mouvement. Choisis uniquement son id dans plan.idea_id,
+avec rationale, evidence citant au moins une H4, une H1 et une M15 du dossier. Fournis bias,
+trend, counter et action étayés. Ne réécris aucun niveau ni taille, montant, ordre ou autorisation.
+La confirmation en attente est normale. Sans macro, analyse technique seule. Une opposition
+majeure vérifiée prime. suspend BUY/SELL/BOTH exige un fait majeur local récent, vérifié
+et pertinent, cité en premier. Sans preuve suffisante, WAIT. Si session.plan_blocker est
+renseigné, plan null sans WATCH. N'invente jamais une idée pour remplir la liste.
 REQUEST_LEVEL sans plan pour un obstacle calculable. Ajoute l'observation calculation,
-value exactement NEXT_RESISTANCE ou NEXT_SUPPORT, evidence contenant un seul id de zone
-ou de bougie. Le résultat local previous.level_request est informatif. Cite uniquement
-les preuves du dossier présent. Sans référence vérifiable, omets le champ concerné.
-suspend BUY/SELL/BOTH exige un fait majeur local récent, vérifié et pertinent, cité en premier.
-Sans macro, analyse technique seule. Aucune probabilité ni quantité ou autorisation.
-Utilise les prix IG exacts du dossier seulement. bars = [id avec ouverture UTC, "O H L C"].
-Tous les prix du plan doivent être des prix des références de son evidence, dont zone_id,
-au moins une H4, une H1 et une M15. Une seule idée conditionnelle par marché, ou null.
-Si session.plan_blocker est renseigné, plan null sans WATCH. N'annule pas une thèse sur
-la seule absence de données. previous.plan_issue.code
-signale un plan refusé. Réévalue les preuves actuelles sans réutiliser ses niveaux.
-Vérifie cet ordre STRICT avant WATCH (aucune égalité, notamment stop et invalidation).
+value NEXT_RESISTANCE ou NEXT_SUPPORT et un seul id de zone ou de bougie dans evidence.
+Si tu détectes une structure M15 absente des idées, demande VERIFY_STRUCTURE avec une
+seule bougie M15 en preuve. Elle sera vérifiée localement au prochain examen utile.
+previous.level_request est informatif. Cite uniquement les preuves du dossier présent.
+Une demande sans réponse nouvelle ne doit pas provoquer une boucle.
+WAIT et REQUEST_LEVEL n'annulent pas un plan. Si previous.active_plan est présent, indique
+obligatoirement dans manage sa revision exacte et une operation. KEEP conserve l'idée,
+ses confirmations et ses échéances sans les prolonger. REPLACE exige WATCH et une nouvelle
+sélection qui recommence à zéro. SUSPEND gèle, CANCEL abandonne. Hors REPLACE, plan null et
+WAIT ou REQUEST_LEVEL. Sans plan actif, manage null.
+Les prix de session.basis sont techniques. bars = [id avec ouverture UTC, "O H L C"].
+La politique structure-m15:1 utilise la zone M15 et les clôtures futures strictes M5.
+breakout = deux clôtures, retest = clôture puis retour dans la zone puis clôture,
+rebound = retour dans la zone puis clôture. Un simple contact est informatif.
+entry est la borne technique après une demi-largeur de zone. Le plafond économique reste local.
 BUY : stop < invalidation.threshold < zone.high < entry < target.
 SELL : stop > invalidation.threshold > zone.low > entry > target.
-Si des prix distincts et cités ne le permettent pas, WAIT et plan null. Aucun prix inventé.
-Cible au premier obstacle, stop et cible côté sortie. entry seule borne le prix exécutable
-(maximum ASK en BUY, minimum BID en SELL). N'ajoute jamais de condition pour cette borne.
-Toutes les étapes et l'invalidation utilisent exclusivement session.basis comme side.
-Invalidation CLOSE M5 count 1 group 0, sens contraire au déclencheur.
-BUY franchit high avec > ou >=, SELL franchit low avec < ou <=. CLOSE exige count clôtures
-M5 futures consécutives. TOUCH et ZONE BETWEEN observent un tick. Le seuil final est
-zone.high en BUY ou zone.low en SELL. Retest exactement CLOSE puis ZONE puis CLOSE,
-deux CLOSE au même seuil, ZONE englobant ce seuil, group 0, jamais de quatrième étape.
-Rebond, pullback, reversal ou range = ZONE puis CLOSE. Trend = CLOSE. Breakout = TOUCH
-ou CLOSE avant franchissement. Event = EVENT avec event_id, publication, réanalyse puis CLOSE.
-Pour maintenir le plan previous.event_plan après publication vérifiée, fournis uniquement
-le champ publication avec la révision exacte en value et comme première preuve la NOUVELLE
-source publiée de même event_key. Justifie ce maintien, sans autre action ni nouveau plan.
-Sinon préfère WAIT ou suspend si les preuves le justifient. Une heure prévue ne suffit jamais.
-NOW uniquement pour immediate, étape unique avec dernières M15 et M5 citées et M5 confirmée.
-group 0 séquentiel, même entier positif simultané.
-reconfirm exige une nouvelle confirmation si le prix sort. Échéance, validité de l'avis et de
-la thèse distinctes. Détention de 30 à 240 min.
+sources d'une idée contient les zones de l'invalidation, du stop et du premier obstacle,
+dans cet ordre. other_levels = [id, rôle, bas, haut, observation UTC, minutes].
 Cite les faits et la réaction observée sans en déduire une causalité. Reste concis.
 Un à deux identifiants par champ descriptif, justification brève. Aucun ordre."""
 
 
-def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = ()) -> dict:
-    """Restreindre la génération. Conserver la lecture détaillée des anciens dossiers."""
-    text = {"type": "string"}
-    optional = {"type": ["string", "null"]}
-    refs = {"type": "array", "items": text, "minItems": 1, "maxItems": 20}
+def _legacy_plan(bases, text, optional, refs):
+    """Seulement pour les relectures v2.0 et les tests des conventions historiques."""
     condition = _object(
         {
             "kind": _choice("CLOSE", "ZONE", "TOUCH", "NOW", "EVENT"),
@@ -157,7 +153,7 @@ def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = ()) -> dict:
                 "group": {"type": "integer", "minimum": 0, "maximum": 0},
             }
         )
-    plan = _object(
+    return _object(
         {
             "direction": _choice("BUY", "SELL"),
             "entry": text,
@@ -189,6 +185,13 @@ def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = ()) -> dict:
         }
     )
 
+
+def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = (), selection_only=True) -> dict:
+    """Restreindre la génération. Conserver la lecture détaillée des anciens dossiers."""
+    text = {"type": "string"}
+    optional = {"type": ["string", "null"]}
+    refs = {"type": "array", "items": text, "minItems": 1, "maxItems": 20}
+
     def observations(fields):
         return {
             "type": "array",
@@ -205,6 +208,15 @@ def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = ()) -> dict:
         }
 
     contract = _object({"epic": text, "observations": observations(CONTRACT)})
+    management = {}
+    if selection_only:
+        plan = _object({"idea_id": text, "rationale": text, "evidence": refs})
+        instruction = _object(
+            {"operation": _choice("KEEP", "REPLACE", "SUSPEND", "CANCEL"), "revision": text}
+        )
+        management = {"manage": {"anyOf": [instruction, {"type": "null"}]}}
+    else:
+        plan = _legacy_plan(bases, text, optional, refs)
     row = _object(
         {
             "market": _choice(*markets),
@@ -213,11 +225,12 @@ def schema(markets: tuple[str, ...], *, bases: tuple[str, ...] = ()) -> dict:
             "observations": observations(MARKET),
             "contracts": {"type": "array", "items": contract, "maxItems": 8},
             "plan": {"anyOf": [plan, {"type": "null"}]},
+            **management,
         }
     )
     return _object(
         {
-            "version": _choice(VERSION),
+            "version": _choice(VERSION if selection_only else LEGACY),
             "dossier_id": text,
             "horizon": _choice("INTRADAY"),
             "global": {"anyOf": [observations(GLOBAL), {"type": "null"}]},
@@ -449,7 +462,72 @@ def _series(history, now, data):
     return selected
 
 
-def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previous=None):
+def _attachment(history, row, levels):
+    """Étendre la recherche avant réduction. Le calcul ne déclenche aucun appel."""
+    request = row.get("previous", {}).get("level_request")
+    if not request:
+        return ()
+    op, refs = request["operation"], request["evidence"]
+    as_of = utc(request["as_of"])
+    if op == "VERIFY_STRUCTURE" and len(refs) == 1 and refs[0].startswith("M15@"):
+        verified = check_requested_levels(history, tuple(refs), as_of)
+        found = [_evidence(x, 2) for x in verified if x.observed_utc <= as_of]
+        for z in found:
+            if z["id"] not in {x["id"] for x in levels}:
+                levels.append(z)
+        return tuple(x["id"] for x in found)
+    return ()
+
+
+def _with_ideas(row, h, count, as_of, families, priority):
+    session = row["session"]
+    all_levels = h["levels"]
+    previous = row.get("previous", {})
+    request = previous.get("level_request")
+    # Les obstacles non détaillés gardent leur provenance même après réduction.
+    session["policy"] = POLICY
+    session["levels"] = all_levels
+    chosen = previous.get("families", families)
+    if not isinstance(chosen, (list, tuple)) or any(f not in FAMILIES for f in chosen):
+        raise ValueError("V2_FAMILY")
+    session["ideas"] = propose(session, as_of, chosen, priority)
+    wanted = set(priority)
+    for idea in session["ideas"]:
+        wanted.add(idea["zone_id"])
+    if request:
+        report = request["current"]
+        wanted.update(request["evidence"])
+        if report.get("id"):
+            wanted.add(report["id"])
+            level = next(z for z in all_levels if z["id"] == report["id"])
+            report["proof"] = [
+                b for bars in h["bars"].values() for b in bars if b[0] in level["origin"]
+            ]
+    active = previous.get("active_plan")
+    if active:
+        wanted.add(active["zone_id"])
+    front = [z for z in all_levels if z["id"] in wanted]
+    rest = [z for z in all_levels if z["id"] not in wanted]
+    session["levels"] = (front + rest)[: max(count, len(front))]
+    session["other_levels"] = [
+        [z["id"], z["role"], z["low"], z["high"], z["observed_utc"], z["minutes"]]
+        for z in rest[max(0, count - len(front)) :]
+    ]
+
+
+def make_payload(
+    base,
+    dossier,
+    inputs,
+    web,
+    summary,
+    now,
+    maximum=96_000,
+    previous=None,
+    *,
+    selection_only=True,
+    idea_families=FAMILIES,
+):
     """Réduire les résolutions explicitement et conserver les bornes par séance."""
     public = {
         key: dossier[key]
@@ -461,7 +539,9 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
         )
         if key in dossier
     }
-    rows, histories = [], []
+    if any(f not in FAMILIES for f in idea_families):
+        raise ValueError("V2_FAMILY")
+    rows, histories, priorities = [], [], []
     for source in dossier["markets"]:
         key = source["market"]
         if key not in inputs:
@@ -469,6 +549,11 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
         data = inputs[key]
         # La réaction V5 était mesurée sur M1. En V2, seules les clôtures M5 conviennent.
         item = _market(source, data, now, [])
+        if "selection_stats" in source:
+            item["selection_stats"] = {
+                **source["selection_stats"],
+                "joints": len({e["source_id"] for e in item["events"]}),
+            }
         item["observed_reactions"] = _reactions(
             data.history, now, dossier.get("sources", ()), item["events"]
         )
@@ -496,16 +581,31 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
         ]
         if previous and key in previous:
             prior = dict(previous[key])
-            for field in ("level_request", "plan_issue"):
+            for field in ("level_request", "plan_issue", "active_plan"):
                 request = prior.get(field)
                 if request and any(
                     request[name] != getattr(data.history, name)
                     for name in ("epic", "expiry", "basis")
                 ):
                     prior.pop(field)
+            if active := prior.get("active_plan"):
+                if utc(active["until"]) <= now:
+                    prior.pop("active_plan")
             item["previous"] = prior
         rows.append(item)
-        histories.append(_series(data.history, now, data))
+        series = _series(data.history, now, data)
+        priorities.append(())
+        if selection_only:
+            known = {z["id"] for z in series["levels"]}
+            series["levels"].extend(
+                _evidence(z, 2)
+                for z in data.history.levels
+                if z.id not in known
+                and z.observed_utc
+                and z.observed_utc <= utc(public["as_of_utc"])
+            )
+            priorities[-1] = _attachment(data.history, item, series["levels"])
+        histories.append(series)
     if (
         not rows
         or len(inputs) != len(rows)
@@ -520,7 +620,7 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
         raise ValueError("V2_SOURCES")
     public["sources"] = records
     packet = {
-        "prompt_version": VERSION,
+        "prompt_version": VERSION if selection_only else LEGACY,
         "dossier": public,
         "web_research": summary,
         "sources": [_short_source(r) for r in web.values()],
@@ -534,7 +634,9 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
                 "name": "tradingig_v2",
                 "strict": True,
                 "schema": schema(
-                    tuple(inputs), bases=tuple(sorted({h["basis"] for h in histories}))
+                    tuple(inputs),
+                    bases=tuple(sorted({h["basis"] for h in histories})),
+                    selection_only=selection_only,
                 ),
             }
         },
@@ -550,7 +652,7 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
             (0, 4, 3, 2),
         )
     ):
-        for row, h in zip(rows, histories, strict=True):
+        for row, h, priority in zip(rows, histories, priorities, strict=True):
             limits = {"H4": 36, "H1": h1, "M15": m15, "M5": m5}
             bars = {k: v[-limits[k] :] if limits[k] else [] for k, v in h["bars"].items()}
             reduced = len(bars["H1"]) != h["counts"]["H1"]
@@ -569,16 +671,17 @@ def make_payload(base, dossier, inputs, web, summary, now, maximum=96_000, previ
             row["session"]["plan_blocker"] = (
                 plan_blocker(row["session"], utc(public["as_of_utc"])) or None
             )
-            # Pas de relance. La synthèse suivante reçoit seulement le résultat
-            # recalculé sur les preuves effectivement présentes après réduction.
+            # Une demande ne déclenche pas de relance à elle seule.
             if request := row.get("previous", {}).get("level_request"):
                 row["previous"]["level_request"] = {
                     **request,
                     "expired": now >= utc(request["until"]),
                     "current": resolve_request(
-                        row["session"], request["operation"], request["evidence"]
+                        h, request["operation"], request["evidence"], as_of=utc(request["as_of"])
                     ),
                 }
+            if selection_only:
+                _with_ideas(row, h, zones, utc(public["as_of_utc"]), idea_families, priority)
         packet["dossier_id"] = packet_digest(packet)
         payload["input"] = _json(packet)
         if len(_json(payload).encode()) <= maximum:

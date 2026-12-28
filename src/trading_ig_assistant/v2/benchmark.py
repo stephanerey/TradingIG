@@ -99,6 +99,17 @@ class Holding:
         )
 
 
+class _StudyOutput:
+    """Rebuild virtual state from immutable inputs without republishing old results."""
+
+    def __init__(self):
+        self.journal: HealthJournal | None = None
+
+    def record(self, scope, kind, event_id, at, **data):
+        if self.journal is not None:
+            self.journal.record(scope, kind, event_id, at, **data)
+
+
 class _Portfolio:
     def __init__(self, journal, scope, arm, initial, profile):
         self.scope = virtual(scope, arm)
@@ -375,8 +386,12 @@ class Experiment:
         self.profile = profile
         self.latency = timedelta(milliseconds=latency_ms)
         self._lock = RLock()
-        self.tech = _Portfolio(journal, scope, TECH, self.initial, profile)
-        self.gpt = _Portfolio(journal, scope, GPT, self.initial, profile)
+        # Old versions may describe the same refusal differently. Historical
+        # projections belong to their original version. Only new observations
+        # may generate new journal entries, with the usual strict duplicate check.
+        self._output = _StudyOutput()
+        self.tech = _Portfolio(self._output, scope, TECH, self.initial, profile)
+        self.gpt = _Portfolio(self._output, scope, GPT, self.initial, profile)
         self.books = (self.tech, self.gpt)
         self.bars = defaultdict(lambda: deque(maxlen=6))
         self.opinions = {}
@@ -387,6 +402,7 @@ class Experiment:
             if e.data["config"] != self.config:
                 raise ValueError("Paramètres modifiés · créer une expérience distincte")
             self._apply(e)
+        self._output.journal = journal
 
     def _accept(self, at, kind, **data):
         timestamp(at)
@@ -494,7 +510,7 @@ class Experiment:
         if d["kind_name"] == "bar":
             self._bar(e)
         elif d["kind_name"] == "advice":
-            self.journal.record(self.gpt.scope, "analysis", e.event_id, at, **d)
+            self._output.record(self.gpt.scope, "analysis", e.event_id, at, **d)
             self.opinions[epic] = e
             if d["action"] in {"allow", "veto", "waiting"}:
                 self.forecasts[epic].setdefault(d["idea"], e)
@@ -614,7 +630,7 @@ class Experiment:
             ):
                 move = (bid - number(o["reference"])) * (1 if o["side"] == "BUY" else -1)
                 outcome = "inchangé" if not move else "juste" if move > 0 else "contraire"
-            self.journal.record(
+            self._output.record(
                 self.gpt.scope,
                 "direction",
                 opinion.event_id,

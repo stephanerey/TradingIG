@@ -114,65 +114,96 @@ def primary_market_url(url: str) -> bool:
 
 
 def select_market_sources(
-    market: Market, items: tuple[WatchItem, ...], now: datetime,
+    market: Market, items: tuple[WatchItem, ...], now: datetime, *, stats=None,
 ) -> tuple[WatchItem, ...]:
     """Screen the entire eligible feed before the existing eight-source packet cap."""
-    ranked = []
+    ranked = {}
+    rejected = {}
+    seen_ids = set()
+    dated = set()
+
+    def reject(key):
+        rejected[item.item_id] = key
+
     for item in items:
+        seen_ids.add(item.item_id)
+        if (item.published_at_utc or item.published_date
+                or item.scheduled_at_utc or item.scheduled_date):
+            dated.add(item.item_id)
         if (
             market not in item.markets or item.observed_at_utc > now
             or (item.evidence_received_at_utc and item.evidence_received_at_utc > now)
             or not trusted_market_source(item.title, item.source_url, item.verification)
         ):
+            reject("source_ou_reception")
             continue
         title = normalize_headline(item.title)
         topic = _topic(title)
         rank = market_news_relevance_rank(market, item)
         if not rank and topic not in _MARKET_TOPICS[market]:
+            reject("pertinence")
             continue
         if topic == "tech" and not _ACTION.search(title):
+            reject("sans_action")
             continue
         if (
             item.category is ContextCategory.CENTRAL_BANK and not monetary_policy_change(item)
             and not item.scheduled_at_utc and not item.scheduled_date and "fomc" not in title
         ):
+            reject("banque_sans_decision")
             continue
         if item.scheduled_at_utc is not None:
             distance = item.scheduled_at_utc - now
             if not -FED_HOLD_AFTER < distance <= _INTRADAY:
+                reject("hors_fenetre")
                 continue
             age = abs(distance.total_seconds())
             imminent = -FED_HOLD_AFTER < distance <= FED_HOLD_BEFORE
         elif item.scheduled_date is not None:
             if item.scheduled_date != now.date():
+                reject("autre_jour")
                 continue
             age, imminent = _INTRADAY.total_seconds(), False
         else:
             published = item.published_at_utc or item.updated_at_utc
             if published is None:
                 if item.published_date != now.date():
+                    reject("date_absente_ou_hors_jour")
                     continue
                 age = _INTRADAY.total_seconds()
             elif now - _INTRADAY < published <= now:
                 age = (now - published).total_seconds()
             else:
+                reject("publication_hors_fenetre")
                 continue
             imminent = False
         key = (not imminent, not primary_market_url(item.source_url), -rank, age,
                title, item.item_id)
-        ranked.append((key, topic, title, item))
+        ranked[item.item_id] = (key, topic, title, item)
+    for accepted in ranked:
+        rejected.pop(accepted, None)
     selected = []
     topics = set()
     seen = set()
     extras = []
-    for _, topic, title, item in sorted(ranked, key=lambda row: row[0]):
+    for _, topic, title, item in sorted(ranked.values(), key=lambda row: row[0]):
         event = (title, item.scheduled_at_utc or item.scheduled_date)
         if event in seen:
+            reject("doublon")
             continue
         seen.add(event)
         (extras if topic in topics else selected).append(item)
         topics.add(topic)
-    return tuple((selected + extras)[:_PER_MARKET])
+    result = tuple((selected + extras)[:_PER_MARKET])
+    if stats is not None:
+        from collections import Counter
+
+        motifs = dict(Counter(rejected.values()))
+        if len(seen) > len(result):
+            motifs["plafond_dossier"] = len(seen) - len(result)
+        stats.update(lus=len(seen_ids), dates=len(dated), pertinents=len(ranked),
+                     joints=len(result), exclus=len(seen_ids)-len(result), motifs=motifs)
+    return result
 
 
 def research_leads(dossier: Mapping[str, object]) -> list[dict[str, object]]:

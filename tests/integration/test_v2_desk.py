@@ -11,6 +11,7 @@ from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import test_v2_delivery as wire
 from PyQt5 import QtGui, QtWidgets
 from test_market_plans_cycle import wait_until
@@ -33,7 +34,8 @@ from trading_ig_assistant.ui.theme.theme_manager import ThemeManager
 from trading_ig_assistant.v2.dealing import Mode
 
 
-def test_desktop_v2(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fixed", [False, True])
+def test_desktop_v2(tmp_path, monkeypatch, fixed):
     from trading_ig_assistant.ui.shell.main_window_v2 import MainWindowV2
 
     assert MainWindowV2
@@ -50,7 +52,9 @@ def test_desktop_v2(tmp_path, monkeypatch):
             QtGui.QFontDatabase.addApplicationFont(str(Path(os.environ["Windir"]) / "Fonts" / name))
         app.setFont(QtGui.QFont("Segoe UI", 10))
     ThemeManager().apply(app)
-    replay = Review(tmp_path / "data.sqlite", desktop=True, limit=10, automatic=True)
+    replay = Review(
+        tmp_path / "data.sqlite", desktop=True, limit=10, automatic=True, account=wire.ACCOUNT
+    )
     win = replay.window
     win.resize(1450, 980)
     c = replay.controller
@@ -182,6 +186,17 @@ def test_desktop_v2(tmp_path, monkeypatch):
         tick()
         assert bridge.service.desk.mode == Mode.OBSERVE
         assert not http.writes
+        monkeypatch.setattr(
+            QtWidgets.QMessageBox, "question", lambda *args: QtWidgets.QMessageBox.Yes
+        )
+        bridge.mode.setCurrentText(Mode.AUTO.value)
+        bridge.apply.click()
+        tick()
+        assert bridge.service.desk.mode == Mode.OBSERVE and bridge.service.valid
+        assert bridge.service.log.rows(bridge.scope, ["activation refusée"])
+        assert bridge.settings["@readiness"].usable is None and not http.writes
+        assert bridge.mode.currentText() == Mode.OBSERVE.value
+        bridge.tabs.setCurrentIndex(0)
         proof = os.getenv("TRADINGIG_RECETTE_PROOF")
         if proof:
             bridge.tabs.setCurrentIndex(5)
@@ -204,16 +219,31 @@ def test_desktop_v2(tmp_path, monkeypatch):
         bridge.instrument.setCurrentText(epic)
         for k, b in bridge.inputs.items():
             b.setText(values[k])
+        if fixed:
+            assert bridge.minimum_only.isEnabled()
+            bridge.minimum_only.click()
+            assert not bridge.inputs["size_step"].isEnabled()
+            assert not bridge.verify_inputs.isEnabled()
         bridge.size_step_source.setText("Fiche IG fictive du 22/12/2026")
-        bridge._save()
+        bridge.capital_source.setText("Relevés fictifs et sommet depuis origine")
+        assert bridge.verify_inputs.isEnabled()
+        if fixed and folder:
+            bridge.tabs.setCurrentIndex(3)
+            bridge.minimum_only.setFocus()
+            app.processEvents()
+            capture("quantite-fixe")
+            bridge.tabs.setCurrentIndex(0)
+        bridge.verify_inputs.click()
         tick()
+        assert bridge.settings["@readiness"].ready_contracts == (epic,)
+        terms = bridge.service.preparation[epic].terms
+        assert (terms.fixed_minimum is not None) is fixed
+        if fixed:
+            assert terms.size_step is None and terms.fixed_minimum == terms.min_size
         bridge.mode.setCurrentText(Mode.AUTO.value)
-        monkeypatch.setattr(
-            QtWidgets.QMessageBox, "question", lambda *args: QtWidgets.QMessageBox.Yes
-        )
         bridge.apply.click()
         tick()
-        assert bridge.service.desk.mode == Mode.AUTO
+        assert bridge.service.desk.mode == Mode.AUTO, bridge.service.notice
         c._tick()
         wait_until(lambda: c._research is None)
         assert len(replay.calls) == 2
@@ -261,10 +291,14 @@ def test_desktop_v2(tmp_path, monkeypatch):
                 json.dumps(trace, default=str, ensure_ascii=False, indent=2), encoding="utf-8"
             )
         # A new IG connection object cannot reuse the previous authority.
+        bridge.mode.setCurrentText(Mode.AUTO.value)
+        bridge.apply.click()
+        assert bridge.commands[-1][0] in ("mode", "protection_only")
         conn = SimpleNamespace(current_account_id=wire.ACCOUNT, environment=IGEnvironment.DEMO)
         port.active_ig_connection = conn
         tick()
         assert bridge.service.desk.mode == Mode.OBSERVE
+        assert "remplacée" in bridge.service.notice
         assert bridge.service.desk.ready and len(bridge.service.desk.pending) == 1
         bridge.stop.click()
         tick()

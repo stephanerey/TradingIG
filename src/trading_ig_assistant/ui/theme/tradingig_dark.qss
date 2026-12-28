@@ -3,11 +3,11 @@ QMainWindow, QWidget#AppShell {
     color: @TEXT_PRIMARY@;
 }
 
-QMessageBox#ManualDemoConfirmation {
+QMessageBox, QMessageBox#ManualDemoConfirmation {
     background: @SURFACE_1@;
 }
 
-QMessageBox#ManualDemoConfirmation QLabel {
+QMessageBox QLabel, QMessageBox#ManualDemoConfirmation QLabel {
     color: @TEXT_PRIMARY@;
 }
 

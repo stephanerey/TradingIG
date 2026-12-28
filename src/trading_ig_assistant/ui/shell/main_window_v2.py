@@ -65,6 +65,7 @@ from trading_ig_assistant.app.qt_research_read_model_controller import ResearchR
 from trading_ig_assistant.app.qt_runtime_bridge import RuntimeQtBridge
 from trading_ig_assistant.app.qt_scan_queue import ScanQueue
 from trading_ig_assistant.app.qt_scanner_session_controller import ScannerSessionController
+from trading_ig_assistant.app.qt_session_archive import SessionArchive
 from trading_ig_assistant.app.qt_strategy_lab_controller import StrategyLabController
 from trading_ig_assistant.app.qt_technical_journal import TechnicalJournalWriter
 from trading_ig_assistant.app.qt_trading_workspace_controller import TradingWorkspaceController
@@ -99,9 +100,6 @@ from trading_ig_assistant.services.market_intelligence_runtime import (
 )
 from trading_ig_assistant.services.market_intelligence_scheduler import (
     IntelligenceFreshnessPolicy,
-)
-from trading_ig_assistant.services.market_navigation_catalog_service import (
-    IGProductMarketBindingRegistry,
 )
 from trading_ig_assistant.services.market_news_analysis import MarketNewsAnalysisRequest
 from trading_ig_assistant.services.market_watch_service import MarketWatchService
@@ -154,6 +152,7 @@ class MainWindowV2(QtWidgets.QMainWindow):
         catalogue_controller: CatalogueSearchController | None = None,
         market_stream_controller: CatalogueMarketStreamController | None = None,
         scanner_session_controller: ScannerSessionController | None = None,
+        session_archive: SessionArchive | None = None,
         technical_writer: TechnicalJournalWriter | None = None,
         scan_queue: ScanQueue | None = None,
         paper_session_controller: PaperSessionController | None = None,
@@ -187,7 +186,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._market_stream_controller = market_stream_controller
         self._scanner_session_controller = scanner_session_controller
         self._scan_queue = scan_queue
-        self._scanner_history = getattr(scanner_session_controller, "history_queue", None)
+        self._session_archive = session_archive
+        self._scanner_history = getattr(
+            session_archive or scanner_session_controller, "history_queue", None
+        )
         if self._scanner_history is not None:
             self._scanner_history.ready_to_close.connect(
                 self.close, type=QtCore.Qt.QueuedConnection,
@@ -399,12 +401,17 @@ class MainWindowV2(QtWidgets.QMainWindow):
                 self._scanner_session_controller.enable_product_quote_fallback
             )
             self._scanner_session_controller.error.connect(self._on_connection_error)
+        if self._session_archive is not None:
+            controller.chart_update_received.connect(self._session_archive.ingest_chart_update)
+            controller.chart_market_unavailable.connect(self._session_archive.enable_product_fallback)
         controller.chart_update_received.connect(self.router.apply_chart_update)
         controller.quote_received.connect(self._on_market_quote)
         if self._intraday is not None:
             controller.intraday_observation.connect(self._intraday.observe)
         if self._market_plans is not None:
-            minutes = getattr(self._scanner_session_controller, "contract_minutes", None)
+            minutes = getattr(
+                self._session_archive or self._scanner_session_controller, "contract_minutes", None
+            )
             if minutes is not None:
                 minutes.connect(self._market_plans.ingest_contract_minutes)
             controller.quote_received.connect(self._market_plans.ingest_quote)
@@ -536,6 +543,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self._activate_watchlist_context(environment, account_id)
         if self._scanner_session_controller is not None:
             self._scanner_session_controller.reset_context()
+        if self._session_archive is not None:
+            self._session_archive.reset_context()
         self.router.set_chart_environment(environment.value.upper())
         if self._catalogue_controller is not None:
             self._catalogue_controller.load_cached_inventory(environment)
@@ -652,6 +661,11 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.router.locale_requested.connect(self.set_locale)
         self.sidebar.page_selected.connect(self.router.open_page)
         self.router.page_changed.connect(self.sidebar.select_page)
+        if self._session_archive is not None and self._research_reads:
+            self._research_reads.set_visible(False)
+            self.router.page_changed.connect(
+                lambda page: self._research_reads.set_visible(page in ("history", "diagnostics"))
+            )
         body_layout.addWidget(self.sidebar)
         body_layout.addWidget(self.stack, stretch=1)
         root_layout.addWidget(body, stretch=1)
@@ -728,7 +742,10 @@ class MainWindowV2(QtWidgets.QMainWindow):
         self.language.set_locale(locale)
 
     def retranslate_ui(self) -> None:
-        self.setWindowTitle(self.language.text("app.title").format(version=__version__))
+        title = self.language.text("app.title").format(version=__version__)
+        if self._session_archive is not None:
+            title += " · Bureau V2 · profil " + self._watchlist_environment.value.upper()
+        self.setWindowTitle(title)
         self.sidebar.retranslate_ui()
         self.account_header.retranslate_ui()
         self.macro_bar.retranslate_ui()
@@ -808,6 +825,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             self.router.apply_chart_update(update)
             if self._scanner_session_controller is not None:
                 self._scanner_session_controller.ingest_product_chart_update(update)
+            if self._session_archive is not None:
+                self._session_archive.ingest_product_chart_update(update)
 
     @QtCore.pyqtSlot(object)
     def _on_followed_product_epics_changed(self, epics: object) -> None:
@@ -846,6 +865,8 @@ class MainWindowV2(QtWidgets.QMainWindow):
             else IGEnvironment(str(environment).lower())
         )
         self._watchlist_environment = normalized_environment
+        if self._session_archive is not None:
+            self.retranslate_ui()
         self._watchlist_account_id = account_id
         self.router.set_market_context(normalized_environment.value.upper(), account_id)
         epics = self._config.followed_epics_for(normalized_environment, account_id)
@@ -1286,6 +1307,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         profile_catalog=config.scanner_profiles,
         cfd_fee_reader=lambda: config.scanner_execution_costs.cash_or_dfb_fee_per_unit_per_side,
     )
+    trading_controller.session_decisions = True
     manual_demo_controller = ManualDemoController(
         runtime, JournalEventRepository(candle_store),
         cfd_fee_reader=lambda: config.scanner_execution_costs.cash_or_dfb_fee_per_unit_per_side,
@@ -1294,15 +1316,9 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             environment.value, account_id,
         ),
     )
-    scan_queue = ScanQueue()
-    scanner_session_controller = ScannerSessionController(
-        runtime,
-        IGProductMarketBindingRegistry(config.product_market_bindings),
-        config,
-        reference_epics=initial_ig_reference_epics(),
-        research_recorder=technical_writer, scan_queue=scan_queue,
-        market_candle_repository=MarketCandleRepository(candle_store),
-        market_data_event_repository=MarketDataEventRepository(candle_store),
+    archive = SessionArchive(
+        runtime, config, initial_ig_reference_epics(), MarketCandleRepository(candle_store),
+        MarketDataEventRepository(candle_store),
     )
     paper_session_controller = PaperSessionController(
         runtime=runtime,
@@ -1395,20 +1411,16 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
             SQLiteStore(default_paper_database_path())
         ),
     )
-    from trading_ig_assistant.app.intraday_monitor import IntradayMonitor
-
     ThemeManager().apply(application)
-    intraday = IntradayMonitor(default_paper_database_path())
     window = MainWindowV2(
-        intraday_monitor=intraday,
+        session_archive=archive,
         config=config,
         config_path=config_path,
         facade=facade,
         connection_controller=connection_controller,
         catalogue_controller=catalogue_controller,
         market_stream_controller=market_stream_controller,
-        scanner_session_controller=scanner_session_controller,
-        technical_writer=technical_writer, scan_queue=scan_queue,
+        technical_writer=technical_writer,
         paper_session_controller=paper_session_controller,
         macro_context_controller=macro_context_controller,
         market_watch_controller=market_watch_controller,
@@ -1419,7 +1431,7 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         api_credentials_controller=api_credentials_controller,
         ig_profiles_controller=ig_profiles_controller,
         research_read_model_service=ResearchReadModelService(candle_store),
-        strategy_lab_runner=StrategyLabRunner(
+        strategy_lab_runner=lambda: StrategyLabRunner(
             StrategyLabDatasetService(
                 MarketCandleRepository(candle_store),
                 event_repository=MarketDataEventRepository(candle_store),
@@ -1449,10 +1461,6 @@ def run_gui_v2(*, manual_live_enabled: bool = False, x_watch_enabled: bool = Fal
         responsiveness.stop()
         # Covers an application-wide quit that bypasses the window close event.
         window.decisions.close()
-        intraday.close()
-        if scanner_session_controller.history_queue is not None:
-            scanner_session_controller.history_queue.finish_after_event_loop()
-        scanner_session_controller.flush_pending_analysis()
-        scan_queue.finish_after_event_loop()
+        archive.history_queue.finish_after_event_loop()
         technical_writer.close()
         technical_writer.wait()

@@ -99,3 +99,22 @@ def test_quantity_step_needs_current_proof_and_manual_edits_are_preserved(form):
     assert not step.text() and not step.isReadOnly()
     assert form.size_step_source.isEnabled() and not form.size_step_source.text()
     assert not form.verify_inputs.isEnabled()
+
+
+def test_minimum_checkbox_resets_on_changed_amount_or_published_step(form):
+    info = form.settings["@guidance"]
+    info["minimum"] = {"ONE": Decimal("0.2")}
+    form._load(refresh=True)
+    form.minimum_only.click()
+    form.size_step_source.insert("Fiche fictive du 23 décembre")
+    form._load(refresh=True)
+    assert form.minimum_only.isChecked() and "0,2" in form.minimum_only.text()
+    assert not form.inputs["size_step"].isEnabled()
+    info["minimum"]["ONE"] = Decimal("0.3")
+    form._load(refresh=True)
+    assert not form.minimum_only.isChecked() and not form.size_step_source.text()
+    form.minimum_only.click()
+    info["ONE"][1]["size_step"] = Decimal("0.1")
+    form._load(refresh=True)
+    assert not form.minimum_only.isChecked() and not form.minimum_only.isEnabled()
+    assert form.inputs["size_step"].isEnabled() and form.inputs["size_step"].isReadOnly()

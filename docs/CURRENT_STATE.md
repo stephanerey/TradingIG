@@ -1,5 +1,27 @@
 # CURRENT_STATE.md — TradingIG
 
+[TradingIG 2.1 · correctif du 28 décembre et vérifications hors ligne](codex/tasks/2026-12-28_publication_github/verification.md)
+
+## TradingIG DÉMO · 28 décembre 2026 · correctif local sur 2.1.0+20261224.4
+
+Le bureau V2 refuse une confirmation liée à une connexion remplacée. Les provisions antérieures sont à reconfirmer. La préparation du lundi et les délais du fournisseur IA ont été adaptés en conservant les contrôles du 24 décembre. Le numéro de construction reste inchangé. Le correctif est déjà en place dans le répertoire de lancement, sans ouverture de séance.
+
+## TradingIG 2.1 · 24 décembre 2026 · construction 20261224.4
+
+Le bureau et le moteur partagent le bilan de préparation. Une demande prématurée reste en Observation. La reprise du compte DÉMO déjà inscrit exige une capacité vérifiée. L’autorisation de récupération temporaire est séparée et limitée à la connexion. Les incidents du fournisseur et le budget local sont distincts. Aucune migration des données ni modification LIVE.
+
+## TradingIG 2.1 · 24 décembre 2026 · construction 20261224.3
+
+Le consentement local se rapporte à une confirmation explicite existante du compte. Préférence, autorisation et capacité de financer un ticket restent distinctes. Les anciennes préférences automatiques seules ne suffisent pas. Aucun changement LIVE.
+
+## TradingIG 2.1 · 24 décembre 2026 · construction 20261224.2
+
+Le démarrage reconstruit les états sans republier les anciens résultats. Le contrôle strict des doublons reste actif à l’écriture. Une instance déjà lancée en 20261224.1 nécessite une relance volontaire.
+
+## TradingIG 2.1 · 24 décembre 2026 · construction 20261224.1
+
+Le bureau V2 utilise des scénarios M15 identifiés localement, un avis structuré et une confirmation M5 postérieure à l’armement. La préférence enregistrée et le droit de séance sont distincts. Aucune migration destructive. La recette hors ligne est rejouable avec `scripts/recette_20261224.py`. Toute vérification chez IG nécessite une séance volontaire distincte.
+
 ## TradingIG 2.0 · 23 décembre 2026 · construction 20261223.2
 
 [Diagnostic et prise en main](codex/tasks/2026-12-23_conventions/findings.md) · [Contrôles](codex/tasks/2026-12-23_conventions/verification.md)

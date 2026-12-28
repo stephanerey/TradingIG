@@ -219,12 +219,13 @@ def _chart(db, identity, account, epic, now, issues, *, price_active, environmen
             continue
         if price_active and n == 1:
             # PRICE owns the minute and trigger series. A separate, complete
-            # hour of closed BID observations can restore context after a
-            # restart. Never patch a PRICE gap with individual CHART minutes.
-            minutes = (
+            # quarter or hour can restore context without patching any
+            # PRICE gap with individual CHART minutes.
+            minutes = tuple(
                 bar for _, (_, bar) in sorted(series.items())
                 if bar is not None and bar.ready <= now and _valid(bar.ohlc)
             )
+            rows.extend(aggregate(minutes, 15))
             rows.extend(aggregate(minutes, 60))
             continue
         asks = state.rows["ask", n]

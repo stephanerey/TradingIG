@@ -18,6 +18,7 @@ from trading_ig_assistant.persistence.sqlite_store import SQLiteStore
 from trading_ig_assistant.services.openai_activity import (
     OpenAIActivityJournal,
     failure_detail,
+    provider_failure,
 )
 
 _NOW = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
@@ -194,18 +195,28 @@ def test_transport_diagnostics_omit_network_exception_messages(repository, cause
     assert "private" not in repr(repository.list_events())
 
 
-@pytest.mark.parametrize(("status", "code", "detail"), [
-    (401, None, "HTTP 401"), (403, None, "HTTP 403"), (503, None, "HTTP 503"),
-    (429, "insufficient_quota", "HTTP 429 QUOTA"),
-    (429, "rate_limit_exceeded", "HTTP 429 RATE_LIMIT"),
-    (429, "nonstandard", "HTTP 429"),
-])
+@pytest.mark.parametrize(
+    ("status", "code", "detail"),
+    [
+        (401, None, "HTTP 401"),
+        (403, None, "HTTP 403"),
+        (503, None, "HTTP 503"),
+        (429, "insufficient_quota", "HTTP 429 QUOTA"),
+        (429, "credit_balance_exhausted", "HTTP 429 QUOTA"),
+        (429, "project_spend_limit_exceeded", "HTTP 429 SPENDING_LIMIT"),
+        (429, "organization_spend_limit_exceeded", "HTTP 429 SPENDING_LIMIT"),
+        (429, "organization_usage_limit_exceeded", "HTTP 429 USAGE_LIMIT"),
+        (429, "slow_down", "HTTP 429 RATE_LIMIT"),
+        (429, "rate_limit_exceeded", "HTTP 429 RATE_LIMIT"),
+        (429, "nonstandard", "HTTP 429"),
+    ],
+)
 def test_only_safe_http_metadata_survives(repository, status, code, detail):
     def transport(*_args):
         raise HTTPError(
             OPENAI_RESPONSES_URL, status, "private",
             {"retry-after": "9", "X-Request-ID": "req_fixture", "Set-Cookie": "private"},
-            BytesIO(_encoded({"error": {"code": code, "message": "private"}})),
+            BytesIO(_encoded({"error": {"code": code, "type": "requests", "message": "private"}})),
         )
 
     records = []
@@ -222,5 +233,28 @@ def test_only_safe_http_metadata_survives(repository, status, code, detail):
     assert record.delivery == "received"
     assert record.provider_request_id == "req_fixture"
     assert record.detail == detail + " Retry-After 9s"
+    assert record.provider_error_code == (code if code and code != "nonstandard" else "")
+    assert record.provider_error_type == ("requests" if status == 429 else "")
     assert records[-1].response_text == ""
     assert "private" not in repr(repository.list_events())
+
+
+@pytest.mark.parametrize(
+    ("headers", "seconds"),
+    [
+        ({"Retry-After": "Wed, 16 Dec 2026 10:10:00 GMT"}, 600),
+        ({"retry-after-ms": "2450", "Retry-After": "10"}, 2.45),
+        ({"retry-after-ms": "0", "Retry-After": "10"}, 10),
+        ({"retry-after-ms": "1200000000"}, 1_200_000),
+        ({"Retry-After": "private", "retry-after-ms": "-20"}, None),
+        ({"Retry-After": "9" * 100}, None),
+    ],
+)
+def test_429_checks_both_fields_and_reads_error_only_once(headers, seconds):
+    body = _encoded({"error": {"code": "rate_limit_error", "type": "credit_balance_exhausted"}})
+    error = HTTPError(OPENAI_RESPONSES_URL, 429, "private", headers, BytesIO(body))
+    assert failure_detail(error).startswith("HTTP 429 QUOTA")
+    limit = provider_failure(error)
+    assert limit.category == "quota" and limit.error_type == "credit_balance_exhausted"
+    assert limit.deadline(_NOW) == (_NOW + timedelta(seconds=seconds) if seconds else None)
+    assert "private" not in repr(limit)

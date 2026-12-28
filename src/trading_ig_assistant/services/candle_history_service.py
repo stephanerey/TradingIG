@@ -235,6 +235,7 @@ class CandleHistoryService:
                     scope,
                     candle,
                     source=CandleSource.STREAM,
+                    ingested_at_utc=self._now_provider(),
                 )
                 if appended:
                     self._record_new_gaps(scope)

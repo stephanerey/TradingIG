@@ -54,7 +54,7 @@ class Terms:
     point_value: Decimal
     fx: Decimal
     min_size: Decimal
-    size_step: Decimal
+    size_step: Decimal | None
     price_step: Decimal
     min_stop: Decimal
     min_limit: Decimal
@@ -81,6 +81,10 @@ class Terms:
     account_currency: str = ""
     financing_events: tuple[tuple[datetime, Decimal], ...] = ()
     holding_until: datetime | None = None
+    # A singleton, never a lattice inferred from minDealSize.
+    fixed_minimum: Decimal | None = None
+    hypothetical: bool = False
+    fixed_profile: str = ""
 
     def checked(self, side: str, account: Account, at: datetime | None) -> Terms:
         if not self.epic or not self.version or self.product != "CFD":
@@ -96,12 +100,25 @@ class Terms:
         for expiry in (self.valid_until, account.valid_until):
             if expiry and (not at or timestamp(at) >= timestamp(expiry)):
                 raise ValueError("Données du compte, du contrat ou change périmés")
+        fixed = self.fixed_minimum is not None
+        if self.hypothetical and (not fixed or account.environment != "SIMULATION"):
+            raise ValueError("Minimum hypothétique · simulation uniquement, preuve requise")
+        if fixed and (
+            self.size_step is not None or number(self.fixed_minimum) != number(self.min_size)
+        ):
+            raise ValueError("Minimum fixe différent du minimum attesté ou pas contradictoire")
+        unknown = []
         values = {}
         for f in fields(self):
             if not f.type.startswith("Decimal"):
                 continue
             value = getattr(self, f.name)
-            if value is None and f.name in {"max_size", "stop_slippage"}:
+            if value is None and f.name in {"max_size", "stop_slippage", "fixed_minimum"}:
+                continue
+            if fixed and f.name == "size_step":
+                continue
+            if value is None:
+                unknown.append(f.name)
                 continue
             try:
                 value = number(value)
@@ -115,6 +132,8 @@ class Terms:
             ):
                 raise ValueError(f"Valeur invalide · {f.name}")
             values[f.name] = value
+        if unknown:
+            raise ValueError("Donnée inconnue · " + " · ".join(unknown))
         if self.financing_events:
             if (
                 at is None
@@ -243,6 +262,8 @@ def _ticket(
             if min(bid, ask, stop, target, bound) <= 0 or ask < bid:
                 return base.refused("Prix invalides ou inversés")
             t = terms.checked(side, account, at)
+            if t.fixed_minimum is not None and t.fixed_profile != profile.version:
+                return base.refused("Profil modifié · confirmer le minimum fixe dans Préparation")
             tick = t.price_step
             sign = 1 if side == "BUY" else -1
             entry = ask if sign == 1 else bid
@@ -256,7 +277,11 @@ def _ticket(
                 )
             if any(price % tick for price in (bid, ask, stop, target)):
                 return base.refused(f"Prix hors pas · {_fmt(tick)}")
-            if size is not None:
+            if t.fixed_minimum is not None:
+                if size is not None and number(size) != t.min_size:
+                    return base.refused(f"Quantité fixe · minimum uniquement {t.min_size}")
+                size = t.min_size
+            elif size is not None:
                 size = number(size)
                 if size < t.min_size or (size - t.min_size) % t.size_step:
                     return base.refused(
@@ -298,7 +323,11 @@ def _price(
     capacity = max(ZERO, limits.margin_available) / t.margin_per_unit
     if t.max_size is not None:
         capacity = min(capacity, t.max_size)
-    steps = int((capacity - minimum) // step) if capacity >= minimum else -1
+    if step is None:
+        # The fixed size is priced by the requested-quantity path below.
+        steps = 0 if capacity >= minimum else -1
+    else:
+        steps = int((capacity - minimum) // step) if capacity >= minimum else -1
 
     def loss(q: Decimal, d: Decimal) -> Decimal:
         return (
@@ -366,14 +395,17 @@ def _price(
         candidate = requested if requested is not None else minimum
         if t.max_size is not None and candidate > t.max_size:
             reasons.append(f"Taille au-delà du maximum · {candidate}/{t.max_size}")
-        if candidate * t.margin_per_unit > limits.margin_available:
+        if limits.trade and candidate * t.margin_per_unit > limits.margin_available:
             reasons.append(
                 f"Couverture insuffisante · {candidate * t.margin_per_unit} "
                 f"pour {limits.margin_available} disponibles"
             )
+        if not limits.ok:
+            # A missing baseline or an exhausted cap says nothing about the minimum.
+            return replace(base, reasons=tuple(reasons), minimum_risk=min_risk)
         if min_risk > limits.remaining:
             reasons.append(
-                f"Taille minimale trop grande · risque {_fmt(min_risk)}, "
+                f"Minimum trop risqué · perte {_fmt(min_risk)}, "
                 f"budget {_fmt(limits.remaining)} {base.currency}"
             )
         elif requested is not None and loss(requested, distance) > limits.remaining:
@@ -439,6 +471,21 @@ def _fingerprint(*facts: object) -> str:
 class RiskBook(Ledger):
     """Single financial owner for both manual and automated DEMO, isolated simulation."""
 
+    def abandon_quote(self, key: str, at: datetime, cause: str) -> bool:
+        """Only an unclaimed reservation can be tied to a new quote, once."""
+        with self._transaction():
+            order = self._order(key)
+            if (
+                not order or order.state != "RESERVED" or order.native or order.manual
+                or order.filled or order.released or order.incident
+                or cause not in ("PRICE", "FX", "PRICE_FX")
+            ):
+                return False
+            order.released = True
+            order.state = "REPRICE"
+            self._record(order, at, "REPRICE", details={"cause": cause})
+            return True
+
     def quote(
         self,
         account: Account,
@@ -491,6 +538,7 @@ class RiskBook(Ledger):
         native: bool = False,
         revision: str = "",
         retry_reason: str = "",
+        retry_of: str = "",
         manual: ManualLink | None = None,
     ) -> Ticket:
         with self._transaction() as db:
@@ -515,11 +563,32 @@ class RiskBook(Ledger):
                 return result.refused("Identité, idée ou sous-jacent absent")
             if self._order(key):
                 return result.refused("Tentative déjà enregistrée")
-            for (raw,) in db.execute(
+            previous = db.execute(
                 "SELECT body FROM protection_orders WHERE scope=? AND idea=?", (scope, idea)
-            ):
+            ).fetchall()
+            if retry_of:
+                # Atomic link to a single, definitively abandoned attempt.
+                # No free-text explanation can substitute for the recorded proof.
+                old = self._order(retry_of)
+                proof = db.execute(
+                    "SELECT body FROM protection_log WHERE scope=? AND ref=? AND kind='RESERVE'",
+                    (scope, retry_of),
+                ).fetchone()
+                if (
+                    len(previous) != 1 or not revision or not proof or not old
+                    or old.state != "REPRICE" or not old.released or native or manual
+                    or (old.scope, old.idea, old.underlying, old.side)
+                    != (scope, idea, underlying, side)
+                    or json.loads(proof[0])["details"]["revision"] != revision
+                ):
+                    return result.refused("Reprise sans preuve ou déjà consommée")
+                retry_reason = "Cotation réévaluée avant émission"
+            for (raw,) in previous:
                 old = Commitment.read(raw)
-                if old.filled or old.pending or old.incident or not retry_reason.strip():
+                if (
+                    old.filled or old.pending or old.incident or not retry_reason.strip()
+                    or (old.state == "REPRICE" and old.key != retry_of)
+                ):
                     return result.refused("Idée déjà engagée ou réémission non justifiée")
             if not result.ok:
                 self._log(scope, at, "REFUSAL", asdict(result), key)
@@ -561,6 +630,7 @@ class RiskBook(Ledger):
                     "revision": revision,
                     "ticket": asdict(result),
                     "retry_reason": retry_reason,
+                    "retry_of": retry_of,
                 },
             )
             return result
@@ -676,10 +746,13 @@ class RiskBook(Ledger):
         *,
         protected: bool = True,
         price: Decimal | None = None,
+        execution_risk: Decimal | None = None,
     ) -> bool:
         quantity = number(quantity)
         price = number(price) if price is not None else None
         details = {"quantity": quantity, "price": price}
+        if execution_risk is not None:
+            details["execution_risk"] = number(execution_risk)
         with self._transaction():
             order = self._event(key, "FILL", event_id, details)
             if order is None:
@@ -692,6 +765,10 @@ class RiskBook(Ledger):
                 order.incident = "Exécution défavorable · rapprochement des protections requis"
             if order.released or order.state == "RESERVED":
                 order.incident = "Exécution inattendue · rapprochement requis"
+            if execution_risk is not None:
+                if price is None or quantity != order.size or execution_risk < 0:
+                    raise ValueError("Risque d’exécution incohérent")
+                order.entry, order.risk = price, execution_risk
             order.protected = order.protected and protected is True
             order.first_fill = order.first_fill or timestamp(at)
             order.filled += quantity

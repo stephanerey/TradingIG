@@ -96,6 +96,8 @@ class StrategyLabController(QtCore.QObject):
     ) -> bool:
         if self._worker is not None or self._closing:
             return False
+        if callable(self._runner) and not hasattr(self._runner, "run"):
+            self._runner = self._runner()
         worker = _StrategyLabWorker(self._runner, request, capacity, self)
         worker.progress.connect(self.progress)
         worker.completed.connect(self.completed)

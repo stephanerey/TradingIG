@@ -52,6 +52,16 @@ def current_references(saved, now):
 def confirmed_references(scope, now, values, previous):
     """Do not overwrite a prior same-period anchor or lower a confirmed peak."""
     known = current_references(previous, now)
+    source = values.get("capital_source")
+    if source:
+        source = _document(source)
+    elif "capital_source" in values and any(
+        key not in known or key in values and number(values[key]) != known[key]
+        for key in REFERENCES
+    ):
+        raise ValueError("Source requise · indiquer les relevés des capitaux confirmés")
+    else:
+        source = "Capital vérifié par l’utilisateur"
     data = {}
     proofs = {}
     for key in REFERENCES:
@@ -64,9 +74,7 @@ def confirmed_references(scope, now, values, previous):
         data[key] = amount
         old = previous.get("evidence", {}).get(key)
         proofs[key] = (
-            old
-            if old and amount == known.get(key)
-            else _reference(scope, key, now, "Capital vérifié par l’utilisateur")
+            old if old and amount == known.get(key) else _reference(scope, key, now, source)
         )
     if data["peak"] < max(data["day_start"], data["week_start"]):
         raise ValueError("Plus haut inférieur aux références de capital")
@@ -143,15 +151,43 @@ def _contract_key(contract):
     )
 
 
+def form_identity(contract):
+    """Bind the on-screen quantity to its complete current economic identity."""
+    return tuple(_contract_key(contract).items()) + (
+        ("instrument_type", contract.instrument_type),
+        ("size_step", str(contract.size_step)),
+        ("maximum", str(contract.max_size)),
+        ("precision", str(contract.decimal_places)),
+        ("lot_size", str(contract.lot_size)),
+        ("scale", str(contract.scaling_factor)),
+    )
+
+
+def _current_proof(proof, scope, identity, now):
+    """A missing source or malformed interval cannot attest an economic input."""
+    if (
+        not isinstance(proof, dict)
+        or proof.get("scope") != scope
+        or proof.get("contract") != identity
+        or not isinstance(proof.get("source"), str)
+        or not proof["source"].strip()
+    ):
+        return False
+    try:
+        start = datetime.fromisoformat(proof.get("verified_at"))
+        end = datetime.fromisoformat(proof.get("valid_until"))
+        return start <= now < end
+    except (TypeError, ValueError):
+        return False
+
+
 def documented_step(saved, scope, contract, now):
     """A minimum, decimal precision or previous IG suggestion is never a step."""
     proof = saved.get("evidence", {}).get("size_step", {})
     if (
-        proof.get("documented") is True
-        and proof.get("scope") == scope
-        and proof.get("contract") == _contract_key(contract)
-        and proof.get("source")
-        and proof.get("verified_at", "") <= timestamp(now) < proof.get("valid_until", "")
+        saved.get("fixed_minimum") is None
+        and _current_proof(proof, scope, _contract_key(contract), now)
+        and proof.get("documented") is True
         and saved.get("size_step") is not None
         and number(saved["size_step"]) > 0
     ):
@@ -167,24 +203,89 @@ def _document(value):
         or not any(c.isalpha() for c in label)
         or re.search(r"(?i)(?:api.?key|password|token|secret|bearer|sk-|[\w-]{25,})", label)
     ):
-        raise ValueError("Indiquez la référence de la fiche du pas, sans lien ni identifiant privé")
+        raise ValueError("Indiquez la fiche ou le relevé vérifié, sans lien ni identifiant privé")
     return label
 
 
-def prepare_contract(scope, now, contract, actual, inputs, previous):
+def documented_minimum(saved, scope, contract, now):
+    """Only an attestation of this exact singleton can qualify the DEMO contract."""
+    proof = saved.get("evidence", {}).get("fixed_minimum", {})
+    if (
+        contract.size_step is None
+        and saved.get("size_step") is None
+        and _current_proof(proof, scope, _contract_key(contract), now)
+        and proof.get("identity") == dict(form_identity(contract))
+        and proof.get("profile_version")
+        and type(proof.get("documented")) is bool
+        and saved.get("fixed_minimum") is not None
+        and number(saved["fixed_minimum"]) == number(contract.minimum_size) > 0
+    ):
+        return number(saved["fixed_minimum"]), proof
+    return None, None
+
+
+def _fixed_proof(scope, now, contract, inputs, previous, profile_version):
+    minimum = number(contract.minimum_size)
+    if not (
+        profile_version
+        and contract.accepts_size(minimum, manual=True)
+        and contract.accepts_size(minimum, manual=False)
+    ):
+        raise ValueError("Minimum fixe incompatible avec le contrat ou le profil")
+    if minimum <= 0 or number(inputs.get("minimum_confirmed")) != minimum:
+        raise ValueError("Minimum modifié · vérifier de nouveau la fiche exacte")
+    source = inputs.get("size_step_source", "")
+    hypothetical = inputs.get("hypothetical") is True
+    _, prior = documented_minimum(previous, scope, contract, now)
+    if (
+        prior
+        and not source
+        and not inputs.get("size_step_until")
+        and prior["documented"] == (not hypothetical)
+    ):
+        # A fresh user confirmation can bind a new risk profile, not extend the document.
+        return prior | {"profile_version": profile_version}
+    if hypothetical:
+        source = "Minimum hypothétique · simulation uniquement"
+        until = cutoff(now)
+    else:
+        source = _document(source)
+        until = cutoff(now, through=inputs.get("size_step_until", ""))
+    return evidence(source, scope, now, until) | {
+        "documented": not hypothetical,
+        "contract": _contract_key(contract),
+        "identity": dict(form_identity(contract)),
+        "profile_version": profile_version,
+    }
+
+
+def prepare_contract(scope, now, contract, actual, inputs, previous, *, profile_version=""):
     day, week = periods(now)
     limit = cutoff(now)
     document = _contract_key(contract)
     proofs = {}
+    distances_until = cutoff(now, through=inputs.get("distance_until", ""))
     for key in actual:
         if key in REFERENCES or key == "size_step":
             continue
-        proofs[key] = evidence("Hypothèse vérifiée par l’utilisateur", scope, now, limit) | {
+        through = distances_until if key in ("min_stop", "min_limit") else limit
+        proofs[key] = evidence("Hypothèse vérifiée par l’utilisateur", scope, now, through) | {
             "contract": document
         }
-    if contract.size_step is not None:
+    if inputs.get("minimum_only") is True:
+        if contract.size_step is not None:
+            raise ValueError("Pas publié entre-temps · vérifier la nouvelle fiche")
+        if "size_step" in actual or inputs.get("size_step") is not None:
+            raise ValueError("Choisissez entre pas de quantité et minimum fixe")
+        proofs["fixed_minimum"] = _fixed_proof(
+            scope, now, contract, inputs, previous, profile_version
+        )
+        actual["fixed_minimum"] = number(contract.minimum_size)
+    elif contract.size_step is not None:
         actual["size_step"] = number(contract.size_step)
-        step = evidence("IG · dealSizeIncrement", scope, now, limit) | {"contract": document}
+        proofs["size_step"] = evidence("IG · dealSizeIncrement", scope, now, limit) | {
+            "contract": document
+        }
     else:
         saved, proof = documented_step(previous, scope, contract, now)
         if proof and actual.get("size_step", saved) == saved and not inputs.get("size_step_source"):
@@ -196,7 +297,7 @@ def prepare_contract(scope, now, contract, actual, inputs, previous):
             source = _document(inputs.get("size_step_source"))
             until = cutoff(now, through=inputs.get("size_step_until", ""))
             step = evidence(source, scope, now, until) | {"contract": document, "documented": True}
-    proofs["size_step"] = step
+        proofs["size_step"] = step
     return dict(
         {k: v for k, v in actual.items() if k not in REFERENCES},
         day=day,
@@ -219,22 +320,56 @@ def protection_settings(saved, position, expiry, now):
 def current_contract(saved, scope, contract, now):
     """Use only the current day's economic terms and independently attested increment."""
     data = {}
-    if matches(saved, periods(now)[0], contract.expiry):
-        data = {k: v for k, v in saved.items() if k not in ("evidence", "size_step")}
-        for key, proof in saved.get("evidence", {}).items():
-            if key == "size_step":
-                continue
-            if (
-                proof.get("scope") != scope
-                or proof.get("contract") != _contract_key(contract)
-                or not proof["verified_at"] <= timestamp(now) < proof["valid_until"]
-            ):
-                return {}
+    today = matches(saved, periods(now)[0], contract.expiry)
+    identity = _contract_key(contract)
+    if saved.get("fixed_minimum") is not None and (
+        contract.size_step is not None or saved.get("size_step") is not None
+    ):
+        # A newly published step or conflicting size rules require a fresh review.
+        return {}
+    # Read values through their own evidence. A legacy amount can remain in the
+    # journal for review without being eligible for a new ticket, even if zero.
+    for key, proof in saved.get("evidence", {}).items():
+        if key in ("size_step", "fixed_minimum") or saved.get(key) is None:
+            continue
+        if not today and key not in ("min_stop", "min_limit"):
+            continue
+        if _current_proof(proof, scope, identity, now):
+            data[key] = number(saved[key])
+    if today and data:
+        data.update({k: saved[k] for k in ("day", "week", "expiry") if k in saved})
     if not contract.size_step:
         step, _ = documented_step(saved, scope, contract, now)
         if step is not None:
             data["size_step"] = step
+        else:
+            single, proof = documented_minimum(saved, scope, contract, now)
+            if proof:
+                data["fixed_minimum"] = single
+                data["hypothetical"] = proof["documented"] is not True
+                data["fixed_profile"] = proof["profile_version"]
     return data
+
+
+def previous_costs(saved, scope, contract, now):
+    """Previous daily provisions for the form only, never for a new ticket."""
+    if not saved.get("day") or saved["day"] >= periods(now)[0]:
+        return {}
+    # Reuse the per-value checks at the end of the original Paris trading day.
+    last = datetime.combine(date.fromisoformat(saved["day"]), time.max, PARIS)
+    previous = current_contract(saved, scope, contract, last)
+    return {
+        key: previous[key]
+        for key in (
+            "commission_open",
+            "commission_close",
+            "slippage",
+            "other",
+            "financing",
+            "conversion",
+        )
+        if key in previous
+    }
 
 
 def restore(log, account, now):
@@ -261,6 +396,8 @@ def restore(log, account, now):
         terms = {k: v for k, v in data.items() if k not in REFERENCES}
         if "size_step" not in proofs:
             terms.pop("size_step", None)
+        if "fixed_minimum" not in proofs:
+            terms.pop("fixed_minimum", None)
         settings[s["contract"]] = dict(
             terms,
             day=s["day"],

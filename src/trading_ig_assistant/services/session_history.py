@@ -190,7 +190,7 @@ def aggregate(bars: Iterable[Bar], minutes: int) -> tuple[Bar, ...]:
 def _frames(rows: Iterable[Bar], now: datetime, issues: set[str]):
     native = {n: {} for n in _FRAMES}
     supplemental = {n: {} for n in _FRAMES}
-    chart_hours = {}
+    chart_hours, chart_quarters = {}, {}
     for b in rows:
         t = b.start
         if (
@@ -212,6 +212,8 @@ def _frames(rows: Iterable[Bar], now: datetime, issues: set[str]):
         frame = (supplemental if b.source == "REST" else native)[b.minutes]
         if b.minutes == 60 and b.source == "CHART/M1":
             frame = chart_hours
+        elif b.minutes == 15 and b.source == "CHART/M1":
+            frame = chart_quarters
         if t in frame:
             issues.add("Doublon exclu")
             frame[t] = None
@@ -228,6 +230,14 @@ def _frames(rows: Iterable[Bar], now: datetime, issues: set[str]):
         # the M5 built from its five locally observed M1 closes.
         for t, b in supplemental[n].items():
             by_start.setdefault(t, b)
+        if n == 15:
+            for t, b in chart_quarters.items():
+                by_start.setdefault(t, b)
+            # A complete independent native M5 series is evidence for its own M15.
+            # Do not mix it with the locally selected children across a gap.
+            rest = (b for _, b in sorted(supplemental[5].items()) if b is not None)
+            for b in aggregate(rest, 15):
+                by_start.setdefault(b.start, b)
         if n == 60:
             # Aggregating the preferred child at each timestamp may have
             # mixed two sources even though one complete series exists.

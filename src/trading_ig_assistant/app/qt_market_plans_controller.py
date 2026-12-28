@@ -95,8 +95,10 @@ from trading_ig_assistant.services.market_plan_journal import (
     indicators_event,
     outcome_event,
     plan_event,
+    review_event,
     simulation_event,
 )
+from trading_ig_assistant.services.market_plan_retry import ProviderPause
 from trading_ig_assistant.services.market_plan_service import (
     build_market_plans,
     build_market_snapshot,
@@ -116,6 +118,7 @@ from trading_ig_assistant.services.openai_activity import (
     OpenAIActivityJournal,
     OpenAIRequestActivity,
     failure_detail,
+    provider_failure,
 )
 from trading_ig_assistant.services.openai_web_research import WebResearchResult
 from trading_ig_assistant.services.session_advice import SessionInput
@@ -126,6 +129,7 @@ from trading_ig_assistant.v2.analysis_packet import technical
 
 _REFRESH = REPORT_LIFETIME
 _RETRY = timedelta(minutes=5)
+_MAX_PROVIDER_RETRY = timedelta(hours=1)
 _RESUME_SYNTHESIS = "reprise unique de synthèse"
 _MAX_ANALYSIS_LATENCY = timedelta(seconds=MARKET_PLANS_CYCLE_TIMEOUT_SECONDS)
 _M1_LOAD = 1_500
@@ -310,6 +314,7 @@ class _ResearchWorker(QtCore.QThread):
         self.status = "Analyse suspendue"
         self.late = False
         self.failure_code = ""
+        self.provider_failure = None
 
     def _allowed(self) -> bool:
         now = self.now()
@@ -420,6 +425,7 @@ class _ResearchWorker(QtCore.QThread):
             self.received = self.now()
         except Exception as exc:
             self.failure_code = failure_detail(exc)
+            self.provider_failure = provider_failure(exc)
             self.status = f"{self.phase} · {self.failure_code}"
         finally:
             if self.lease is not None:
@@ -427,7 +433,8 @@ class _ResearchWorker(QtCore.QThread):
                     self.lease.release()
                     self.allowance = self.budget.status(
                         max_requests_per_day=self.limit, now_utc=self.now(),
-                        request_count=MARKET_PLANS_WEB_REQUEST_COST,
+                        request_count=1 if self.research and self.research[1].sources
+                        else MARKET_PLANS_WEB_REQUEST_COST,
                     )
                 except Exception:
                     self.status = "Journal du budget automatique indisponible"
@@ -484,6 +491,10 @@ class MarketPlansController(QtCore.QObject):
         self.v2_book = AnalysisBook()
         self.v2_technical = {}
         self._reviewed: set[tuple[str, str]] = set()
+        self._structure_seen = {}
+        self._priority: dict[str, tuple[str, str, datetime]] = {}
+        self._provider: ProviderPause | None = None
+        self._provider_waiting = False
         self.seance = SessionFeed(self, getattr(getattr(candle_repo, "_store", None), "path", None))
         self.seance.changed.connect(self._session_changed)
         self._journal, self._budget_repository = MarketPlanJournal(journal), journal
@@ -588,6 +599,7 @@ class MarketPlansController(QtCore.QObject):
     def can_analyze(self) -> bool:
         return (
             self.enabled
+            and (not self._provider or self._now() >= self._provider.until)
             and not self._closing
             and self._session is not None
             and self._research is None
@@ -597,15 +609,32 @@ class MarketPlansController(QtCore.QObject):
         )
 
     @property
+    def provider_status(self) -> str:
+        if self._provider:
+            failure = self._provider.failure
+            codes = dict.fromkeys(filter(None, (failure.code, failure.error_type)))
+            label = self._provider.label(self._now())
+            return f"{label} · {' / '.join(codes)}" if codes else label
+        if self._preferences.market_plans_automatic and self._allowance and (
+            self._allowance.reason in ("daily_limit", "disabled", "insufficient_limit")
+        ):
+            return "Budget automatique local · " + _budget_reason(self._allowance.reason)
+        return ""
+
+    @property
     def next_automatic(self) -> datetime | None:
         if (
             not self.enabled or self._session is None
             or not self._preferences.market_plans_automatic
             or self._preferences.ai_daily_limit < MARKET_PLANS_WEB_REQUEST_COST
+            or (self._provider and self._provider.stop)
         ):
             return None
         due = self._next_automatic
-        if self.analysis and self.last_report and not self._research_reason.startswith("événement"):
+        if self._priority:
+            due = self._last_request + _RETRY if self._last_request else self._now()
+        elif (self.analysis and self.last_report
+              and not self._research_reason.startswith("événement")):
             # A manual comparison can cover a pending automatic review. Never bill
             # twice for the same current report, or move the saved schedule.
             due = max(due or self._now(), self.last_report.expires_at_utc)
@@ -613,6 +642,8 @@ class MarketPlansController(QtCore.QObject):
             due = max(due or self._now(), self._synthesis_retry)
         elif self._automatic_pause:
             due = max(due or self._now(), self._automatic_pause)
+        if self._provider:
+            due = max(due or self._now(), self._provider.until)
         if self._allowance and self._allowance.next_utc:
             due = max(due or self._now(), self._allowance.next_utc)
         if self.seance.engaged:
@@ -637,7 +668,7 @@ class MarketPlansController(QtCore.QObject):
                 if limit < MARKET_PLANS_WEB_REQUEST_COST else _budget_reason(budget.reason)
                 if budget and budget.reason != "ready" else self._research_reason
             )
-        if auto and self._synthesis_retry:
+        if auto and self._synthesis_retry and not self._provider:
             reason = "Reprise unique de synthèse sous réserve de données fraîches et du budget"
         elif auto and self._automatic_pause and self._now() < self._automatic_pause:
             reason = f"{self._automatic_failure} · reprise au prochain créneau ou fait matériel"
@@ -647,8 +678,10 @@ class MarketPlansController(QtCore.QObject):
         ):
             reason = "Attente de cotations récentes ou d’un événement matériel"
         due = self.next_automatic
+        provider = self.provider_status
         return " · ".join(filter(None, (
-            self.status, mode, f"Quota auto restant {remaining}/{limit}", reason,
+            self.status, provider if provider not in self.status else "",
+            mode, f"Quota auto restant {remaining}/{limit}", reason,
             self.seance.wait_reason if auto else "",
             f"Échéance {due:%d/%m %H:%M UTC}" if due and due > self._now() else "",
             "Clic manuel potentiellement facturé hors quota auto",
@@ -692,6 +725,7 @@ class MarketPlansController(QtCore.QObject):
             previous.market_plans_model, previous.market_plans_automatic,
             previous.market_plans_web_timeout_seconds,
             previous.market_plans_synthesis_timeout_seconds, previous.plan_priority,
+            previous.session_hours, previous.idea_families,
         ) != (
             preferences.market_plans_enabled,
             preferences.ai_daily_limit,
@@ -700,6 +734,7 @@ class MarketPlansController(QtCore.QObject):
             preferences.market_plans_model, preferences.market_plans_automatic,
             preferences.market_plans_web_timeout_seconds,
             preferences.market_plans_synthesis_timeout_seconds, preferences.plan_priority,
+            preferences.session_hours, preferences.idea_families,
         ):
             self._budget = AutomaticMarketNewsBudget(
                 self._budget_repository, priority_hours_utc=preferences.plan_priority,
@@ -742,6 +777,8 @@ class MarketPlansController(QtCore.QObject):
         self.v2_book = AnalysisBook()
         self.v2_technical.clear()
         self._reviewed.clear()
+        self._structure_seen.clear()
+        self._priority.clear()
         self._session = session
         self._materials = frozenset()
         self._last_evidence = None
@@ -995,9 +1032,76 @@ class MarketPlansController(QtCore.QObject):
         self._research_reason = "événement · " + reason
         self._dirty = True
 
+    def _trace_priority(self, key, now, cause, cycle=""):
+        epic, reason, until = self._priority[key]
+        self._pending.append(review_event(
+            _journal_scope(self._session), key, now, epic=epic, reason=reason,
+            until=until, due=self.next_automatic, cause=cause, cycle=cycle,
+        ))
+        self._dirty = True
+
+    def _queue_priority(self, key, epic, reason, until, now):
+        if (key, reason) in self._reviewed or epic not in self.followed:
+            return
+        self._reviewed.add((key, reason))
+        self._priority[key] = epic, reason, until
+        due = self.next_automatic
+        if until <= now:
+            cause = "Validité épuisée"
+        elif self._provider and (self._provider.stop or now < self._provider.until):
+            cause = self.provider_status
+        elif self._allowance and self._allowance.reason != "ready":
+            cause = "Budget automatique local · " + _budget_reason(self._allowance.reason)
+        elif not due:
+            cause = "Budget automatique local ou autorisation indisponible"
+        elif due > now:
+            cause = self.seance.wait_reason or "Intervalle de recherche"
+        elif not self._has_inputs(now):
+            cause = "Cours ou dossier à actualiser"
+        else:
+            cause = "Priorité au prochain dossier"
+        self._trace_priority(key, now, cause)
+        if until <= now:
+            del self._priority[key]
+
     def _review_v2(self, now: datetime) -> None:
         if not self.seance.active or self._research or not self._preferences.market_plans_automatic:
             return
+        if self.seance.v2_monitoring:
+            for key, (epic, _, until) in tuple(self._priority.items()):
+                if now >= until or epic not in self.followed:
+                    self._trace_priority(key, now, "Validité épuisée ou favori retiré")
+                    del self._priority[key]
+            for request in self.v2_book.level_requests.values():
+                epic = request["epic"]
+                h = self.seance._loaded.get(epic)
+                if (not h or (request["expiry"], request["basis"]) != (h.expiry, h.basis)
+                        or not request["operation"] or len(request["evidence"]) != 1):
+                    continue
+                self._queue_priority(
+                    request["request_id"], epic, "niveau demandé par GPT",
+                    datetime.fromisoformat(request["until"]), now,
+                )
+            for epic, h in self.seance._loaded.items():
+                if epic not in self.followed or self._structure_seen.get(epic, (None,))[0] is h:
+                    continue
+                levels = frozenset(
+                    z.id for z in h.levels
+                    if z.minutes == 15 and z.observed_utc and z.observed_utc <= now
+                )
+                previous = self._structure_seen.get(epic)
+                self._structure_seen[epic] = h, levels
+                if previous and previous[0].expiry == h.expiry and levels - previous[1]:
+                    # The priority lasts only as long as this M15 close is fresh.
+                    # It does not shorten or extend the local plan's lifetime.
+                    close = max((b.end for b in h.bars if b.minutes == 15
+                                 and b.end <= now and b.ready <= now), default=None)
+                    if close:
+                        for level in sorted(levels - previous[1]):
+                            self._queue_priority(
+                                digest([epic, h.expiry, h.basis, level]), epic,
+                                "nouvelle structure M15", close + timedelta(minutes=15), now,
+                            )
         for result in reversed(self.v2_book.history):
             for plan in result.plans:
                 action = self.v2_book.get(plan.market, "action")
@@ -1133,6 +1237,12 @@ class MarketPlansController(QtCore.QObject):
 
     def _tick(self) -> None:
         now = self._now()
+        waiting = bool(self._provider and self._provider.until > now)
+        if waiting != self._provider_waiting:
+            self._provider_waiting = waiting
+            if self._provider and "HTTP 429" in self.status:
+                self.status = self.provider_status
+            self._dirty = True
         if self._automatic_pause and now >= self._automatic_pause:
             self._automatic_pause = None
             self._drop_synthesis_retry()
@@ -1284,6 +1394,7 @@ class MarketPlansController(QtCore.QObject):
                 # Reconcile a response delivered while the read worker was running.
                 for result in self.v2_book.history:
                     worker.indicators.apply(result)
+                worker.indicators.active = self.v2_book.active
                 self.v2_book = worker.indicators
             self.last_report = self.last_report or previous
             self.late_report = self.late_report or late
@@ -1577,7 +1688,8 @@ class MarketPlansController(QtCore.QObject):
             market = snapshot.market
             _sentiment, _coverage, items = watch_inputs(self._watch, market, now)
             records = []
-            for item in select_market_sources(market, items, now):
+            stats = {}
+            for item in select_market_sources(market, items, now, stats=stats):
                 if entry := source_entry(item):
                     if self.seance.v2_monitoring and entry.get("material"):
                         # source_id identifie une édition. L'identité de la veille reste stable.
@@ -1590,6 +1702,12 @@ class MarketPlansController(QtCore.QObject):
                 )
             )
             rows[-1]["source_health"] = self.source_health(market, now)
+            if self.seance.v2_monitoring:
+                n = len({r["source_id"] for r in rows[-1]["events"]})
+                if stats["joints"] > n:
+                    stats["motifs"]["serialisation"] = stats["joints"] - n
+                stats.update(joints=n, exclus=stats["lus"]-n)
+                rows[-1]["selection_stats"] = stats
             requested = [
                 epic for epic in self.followed
                 if self._session and self._session[1] == "demo"
@@ -1642,12 +1760,23 @@ class MarketPlansController(QtCore.QObject):
                         worker.session_inputs[market.value] = SessionInput(
                             empty, None, None, None, None,
                         )
+                if worker.v2:
+                    prefs = self._preferences
+                    for name in tuple(worker.session_inputs):
+                        if (worker.origin is AnalysisOrigin.AUTOMATIC and
+                            not prefs.session_open(name, now)):
+                            del worker.session_inputs[name]
+                            continue
+                        if prefs.idea_families != ("breakout","retest","rebound"):
+                            indicators = worker.previous_indicators.setdefault(name, {})
+                            indicators["families"] = list(prefs.idea_families)
                 if not worker.session_inputs:
                     self.status = "Pas de dossier de séance vérifié · synthèse annulée"
                     return
             worker.refreshed = True
             label = "Manuel" if worker.origin is AnalysisOrigin.MANUAL else "Automatique"
-            self.status = f"{label} · synthèse des cinq marchés en cours"
+            subject = "marchés suivis" if worker.v2 else "cinq marchés"
+            self.status = f"{label} · synthèse des {subject} en cours"
             self._dirty = True
             self._publish()
         except Exception:
@@ -1665,8 +1794,15 @@ class MarketPlansController(QtCore.QObject):
     def _start_research(self, now: datetime, origin: AnalysisOrigin) -> None:
         self._sync_material_context(now)
         manual = origin is AnalysisOrigin.MANUAL
+        if self._provider and (now < self._provider.until or (not manual and self._provider.stop)):
+            self._pending_origin = None
+            self.status = self.provider_status
+            self._dirty = True
+            return
         retrying = not manual and self._synthesis_retry is not None
         reason = "analyse demandée" if manual else self._research_reason
+        if self._priority and not manual and not reason.startswith("événement"):
+            reason = "événement · " + next(iter(self._priority.values()))[1]
         self._drop_synthesis_retry()
         self._pending_origin = None
         leads = self._new_leads(now)
@@ -1685,6 +1821,7 @@ class MarketPlansController(QtCore.QObject):
             dossier["reused_research_at_utc"] = self._cached[0].isoformat()
         elif retrying:
             self.status = "Reprise annulée · recherche ou périmètre à renouveler"
+            self._next_automatic = now + _RETRY
             self._dirty = True
             return
         worker = _ResearchWorker(
@@ -1706,6 +1843,7 @@ class MarketPlansController(QtCore.QObject):
         )
         worker.verification_keys = tuple(leads)[:3]
         worker.retrying = retrying
+        worker.review_keys = tuple(self._priority)
         self._research = worker
         if not manual:
             self._last_request = now
@@ -1836,8 +1974,10 @@ class MarketPlansController(QtCore.QObject):
             )
             if applicable:
                 # A WAIT with no usable price plan can still change a DEMO decision.
-                if worker.retrying:
+                if worker.retrying or self._provider:
                     self._automatic_pause = None
+                if self._provider and worker.origin is AnalysisOrigin.MANUAL:
+                    self._research_reason = "cycle"
                 self._set_advice(notes)
                 self._end_assisted("ANALYSIS_REVISED")
                 self.analysis = worker.analysis
@@ -1897,8 +2037,43 @@ class MarketPlansController(QtCore.QObject):
                 if self._cached:
                     suffix = f"Reprise disponible · recherche du {self._cached[0]:%d/%m %H:%M UTC}"
                 self.status = f"{worker.status} · {suffix}"
+        if worker.provider_failure:
+            # This restriction belongs to the provider, even if a new fact or
+            # a local change invalidated the dossier while the call was running.
+            self._provider = ProviderPause.after(
+                worker.provider_failure, now, worker.phase, self._provider,
+                cache_until=self._cached[0] + _REFRESH if self._cached else None,
+            )
+            # Keep the full provider deadline even when automatic retries stop.
+            if not self._provider.stop and (
+                self._provider.until > now + _MAX_PROVIDER_RETRY
+                or (worker.v2 and self._provider.attempt > 1)
+            ):
+                self._provider = replace(
+                    self._provider,
+                    stop="automatique suspendu · vérifier le fournisseur avant un essai manuel",
+                )
+            self._provider_waiting = True
+            if current:
+                self.status = self.provider_status
+                if (
+                    worker.origin is AnalysisOrigin.AUTOMATIC and not self._provider.stop
+                    and (not worker.v2 or (
+                        applicable and worker.phase == "Recherche Web"
+                        and not self._preferences.plan_priority
+                    ))
+                ):
+                    self._research_reason = "reprise après limite de débit"
+                    start = now if worker.v2 else worker.started_at
+                    self._next_automatic = max(self._provider.until, start + _RETRY)
+                    if worker.phase == "Synthèse":
+                        self._synthesis_retry = self._next_automatic
+        elif applicable and worker.analysis:
+            self._provider = None
+            self._provider_waiting = False
         if (
             current and worker.origin is AnalysisOrigin.AUTOMATIC and worker.sent
+            and (not worker.provider_failure or (worker.v2 and worker.phase == "Synthèse"))
             and now.date() == worker.started_at.date()
             and (not applicable or not worker.analysis)
         ):
@@ -1906,30 +2081,67 @@ class MarketPlansController(QtCore.QObject):
             # new scheduled cycle, UTC day or material observation can start another.
             midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
             hours = self._preferences.plan_priority or ()
-            self._automatic_pause = next(
-                (midnight + timedelta(hours=h) for h in hours if h > now.hour),
-                midnight + timedelta(days=1),
-            )
+            # V2 unscheduled cycles wait two report periods on a failed or
+            # ambiguous analysis. Configured UTC slots keep their full authority.
+            if worker.v2 and not hours:
+                self._automatic_pause = now + 2 * _REFRESH
+            else:
+                self._automatic_pause = next(
+                    (midnight + timedelta(hours=h) for h in hours if h > now.hour),
+                    midnight + timedelta(days=1, hours=hours[0] if hours else 0),
+                )
             self._automatic_failure = worker.failure_code or "Cycle expiré"
             # Resume the synthesis once, never the Web request. The original
             # pause remains the fallback after an expired cache, denied lease
             # or second timeout. Explicit UTC slots keep their full authority.
+            retry_at = None
+            if worker.provider_failure and self._provider and not self._provider.stop:
+                retry_at = max(now + _RETRY, self._provider.until)
+            elif worker.failure_code == "TIMEOUT" and not self._provider:
+                retry_at = now + _RETRY
             if (
-                worker.v2 and applicable and worker.failure_code == "TIMEOUT"
+                worker.v2 and applicable and retry_at
                 and worker.phase == "Synthèse" and not hours and not worker.cached
                 and self._cached and worker.sent == MARKET_PLANS_WEB_REQUEST_COST
                 # Respect the last comparison reserved for material events.
                 and worker.allowance
                 and worker.allowance.remaining >= 2 * MARKET_PLANS_WEB_REQUEST_COST
-                and now + _RETRY + _MAX_ANALYSIS_LATENCY < self._cached[0] + _REFRESH
-                and now + _RETRY < self._automatic_pause
+                and retry_at + _MAX_ANALYSIS_LATENCY < self._cached[0] + _REFRESH
+                and retry_at < self._automatic_pause
             ):
-                self._synthesis_retry = now + _RETRY
+                self._synthesis_retry = retry_at
                 self._research_reason = _RESUME_SYNTHESIS
                 self.status += (
                     " · reprise auto unique dès "
                     f"{self._synthesis_retry:%H:%M:%S} UTC si cotations et budget disponibles"
                 )
+        scheduling = {
+            "automatic_limit": worker.limit,
+            "automatic_remaining": self._allowance.remaining if self._allowance else None,
+            "budget_reason": self._allowance.reason if self._allowance else None,
+            "reservation": worker.lease.reason if worker.lease else None,
+            "cached_web": bool(worker.cached),
+            "review_ids": worker.review_keys,
+        }
+        if worker.provider_failure:
+            scheduling.update(self._provider.diagnostic(now))
+        elif worker.lease and worker.lease.status is not AutoNewsReservation.RESERVED:
+            scheduling["category"] = "local_budget"
+        elif worker.failure_code:
+            scheduling["category"] = worker.failure_code
+        if current:
+            for key in worker.review_keys:
+                if key not in self._priority:
+                    continue
+                epic = self._priority[key][0]
+                covered = any(v.history.epic == epic for v in worker.session_inputs.values())
+                done = bool(applicable and worker.analysis and covered)
+                self._trace_priority(
+                    key, now, "Dossier reçu" if done else self.provider_status or worker.status,
+                    worker.cycle_id,
+                )
+                if done:
+                    del self._priority[key]
         cycle = cycle_event(
             cycle_id=worker.cycle_id, origin=worker.origin.value, started_at_utc=worker.started_at,
             ended_at_utc=now, duration_seconds=round(elapsed, 3), phase=worker.phase,
@@ -1940,6 +2152,7 @@ class MarketPlansController(QtCore.QObject):
             retained=retained, cached_at=worker.cached[0] if worker.cached else None,
             scheduled_at=worker.scheduled_at, trigger=worker.dossier["analysis_trigger"],
             next_due=self.next_automatic if current else None,
+            scheduling=scheduling,
             refusals=tuple(
                 f"{market.value}_{reason}" for market, reasons in self.refusals.items()
                 for reason in reasons

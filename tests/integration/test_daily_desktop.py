@@ -12,6 +12,7 @@ from PyQt5 import QtCore, QtTest, QtWidgets
 from test_market_plans_cycle import Replay
 from test_market_plans_five import _collect, _configure, _price, _push, _watch
 
+from trading_ig_assistant import __version__
 from trading_ig_assistant.app.projections.common import Amount, Availability, DataProvenance
 from trading_ig_assistant.domain.instruments import Account
 from trading_ig_assistant.domain.market_data import ChartCandleUpdate, Quote
@@ -139,7 +140,7 @@ def test_daily_layout_keyboard_and_actual_retry_with_zero_automatic_budget(deskt
     for control in (desk.plans.analyze, desk.favourite, desk.list_filter, desk.details):
         assert win.rect().contains(control.mapTo(win, control.rect().bottomRight()))
     assert win.account_header.account_combo.currentText().count("OFFLINE") == 0
-    assert "2.0.0+20261223.2" in win.windowTitle()
+    assert "+" in __version__ and f"TradingIG v{__version__} " in win.windowTitle()
     assert desk.split.widget(0).horizontalScrollBar().maximum() == 0
     assert desk.split.widget(0).verticalScrollBar().maximum() == 0
     assert all(len(s.horizon("M5").candles) >= 14 for s in replay.controller.snapshots.values())

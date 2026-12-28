@@ -18,7 +18,7 @@ def test_separate_authority_journal_and_economic_capacity(tmp_path):
         assert r.preparation.preference == "automatic"
         assert r.preparation.status == "Inconnu"
         assert r.preparation.theoretical == D(16)
-        assert r.preparation.usable == 0
+        assert r.preparation.usable is None and not r.preparation.authorized
         assert all(
             any(name in c for c in r.preparation.causes) for name in ("jour", "semaine", "sommet")
         )
@@ -65,5 +65,26 @@ def test_explicit_capacity_exhaustion_not_confused_with_missing_data(tmp_path):
         r.poll(("configure", EPIC, dict(ASSUMPTIONS, day_start=D(3320), peak=D(3320))))
         assert r.preparation.status == "Épuisé"
         assert r.preparation.usable == 0 and not r.http.writes
+    finally:
+        r.close()
+
+
+def test_automatic_choice_and_recovery_belong_to_the_confirmed_connection(tmp_path):
+    app = W.QApplication.instance() or W.QApplication([])
+    r = Replay(tmp_path, "observation", app)
+    try:
+        r.connect()
+        r.poll(("configure", EPIC, ASSUMPTIONS.copy()))
+        scope = r.session.desk.scope
+        initial = r.conn
+        r.connect()
+        assert r.conn is not initial and r.session.desk.scope == scope
+        assert r.preparation.can_activate
+        r.poll(("mode", Mode.AUTO, scope, True, initial))
+        assert r.session.desk.mode == Mode.OBSERVE and r.session.valid
+        assert not r.session.allow_recovery and "remplacée" in r.session.notice
+        r.poll(("mode", Mode.AUTO, scope, True, r.conn))
+        assert r.session.desk.mode == Mode.AUTO and r.session.allow_recovery
+        assert not r.http.writes
     finally:
         r.close()

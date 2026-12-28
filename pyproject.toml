@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trading-ig-assistant"
-version = "2.0.0+20261223.2"
+version = "2.1.0+20261224.4"
 description = "Safe MVP skeleton for an assisted IG trading desktop application."
 readme = "README.md"
 requires-python = ">=3.11"

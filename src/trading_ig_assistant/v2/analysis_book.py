@@ -7,13 +7,14 @@ from dataclasses import replace
 from datetime import datetime
 
 from .analysis import AnalysisResult, Observation, digest, packet_digest, plan_error_code
-from .analysis_packet import VERSION
+from .analysis_packet import LEGACY, VERSION
 from .level_review import level_reports
 
 
 class AnalysisBook:
     def __init__(self):
         self.history: list[AnalysisResult] = []
+        self.active: dict[str, dict] = {}
         self.latest: dict[tuple[str, ...], Observation] = {}
         self.previous: dict[tuple[str, ...], Observation] = {}
         self.last_errors: dict[str, tuple[datetime, tuple[str, ...]]] = {}
@@ -22,6 +23,33 @@ class AnalysisBook:
         self._reference: dict[str, datetime] = {}
         self._previous_bias: dict[str, Observation] = {}
         self._bias_at: datetime | None = None
+
+    def update_active(self, cards):
+        """Copie publique de la progression. Ne jamais transmettre un ticket ni un compte."""
+        active = {}
+        for card in cards:
+            p = card.plan
+            if card.ended or not p.scenario_id or getattr(card, "manual", False):
+                continue
+            active[p.market] = dict(
+                epic=p.epic,
+                expiry=p.expiry,
+                basis=p.invalidation.side,
+                revision=p.revision,
+                idea_id=p.scenario_id,
+                direction=p.direction,
+                scenario=p.scenario,
+                zone_id=p.zone_id,
+                entry=str(p.entry),
+                stop=str(p.stop),
+                target=str(p.target),
+                threshold=str(p.steps[-1].threshold),
+                invalidation=str(p.invalidation.threshold),
+                progress=card.progress,
+                suspended=card.state == "Suspendu",
+                until=min(p.advice_until, p.thesis_until, p.expires_at).isoformat(),
+            )
+        self.active = active
 
     def get(self, market, field, *, epic="", horizon="INTRADAY", previous=False):
         table = self.previous if previous else self.latest
@@ -34,12 +62,17 @@ class AnalysisBook:
                 result,
                 observations=(),
                 plans=(),
+                reviews=(),
                 errors=(*result.errors, "Hors session ou réponse tardive"),
             )
         seen = digest([result.dossier_id, result.response, result.errors])
         if seen in self._seen:
             return replace(
-                result, observations=(), plans=(), errors=(*result.errors, "Réponse déjà traitée")
+                result,
+                observations=(),
+                plans=(),
+                reviews=(),
+                errors=(*result.errors, "Réponse déjà traitée"),
             )
         self._seen.add(seen)
         accepted = []
@@ -76,7 +109,11 @@ class AnalysisBook:
             if issues:
                 self.last_errors[market] = result.received_at, tuple(dict.fromkeys(issues))
         delta = replace(
-            result, observations=tuple(accepted), plans=plans, errors=tuple(dict.fromkeys(errors))
+            result,
+            observations=tuple(accepted),
+            plans=plans,
+            errors=tuple(dict.fromkeys(errors)),
+            reviews=tuple(r for r in result.reviews if r.revision in valid_actions),
         )
         for o in accepted:
             if o.field == "action":
@@ -122,6 +159,8 @@ class AnalysisBook:
                     "as_of": o.as_of.isoformat(),
                     "until": o.expires_at.isoformat(),
                 }
+        for market, plan in self.active.items():
+            result.setdefault(market, {})["active_plan"] = plan.copy()
         for market, request in self.level_requests.items():
             result[market]["level_request"] = request
         for item in self.history:
@@ -162,7 +201,10 @@ class AnalysisBook:
             if event.timestamp_utc > now or not record.get("applied"):
                 continue
             packet = record["packet"]
-            if packet["prompt_version"] != VERSION or packet_digest(packet) != event.correlation_id:
+            if (
+                packet["prompt_version"] not in (VERSION, LEGACY)
+                or packet_digest(packet) != event.correlation_id
+            ):
                 raise ValueError("Dossier d'avis incohérent")
             observations = []
             for fields in record["observations"]:

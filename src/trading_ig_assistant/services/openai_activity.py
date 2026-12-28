@@ -10,7 +10,7 @@ import ssl
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from http.client import IncompleteRead, RemoteDisconnected
@@ -91,6 +91,8 @@ class OpenAIRequestActivity:
     response_bytes: int | None = None
     request_sha256: str = ""
     response_sha256: str = ""
+    provider_error_code: str = ""
+    provider_error_type: str = ""
 
     def with_cycle(self, event: JournalEvent) -> OpenAIRequestActivity:
         """Attach local conversion separately from provider schema acceptance."""
@@ -169,12 +171,15 @@ class ActivityTransport:
         except Exception as exc:
             detail = failure_detail(exc)
             http = _http_error(exc)
+            failure = provider_failure(exc)
             sent = sent and detail not in {"DNS", "TLS_HANDSHAKE", "CONNECTION_REFUSED"}
             delivery = "received" if http else "no_response" if sent else "not_sent"
             provider_id = _http_header(http, "x-request-id")
             self._emit(replace(
                 started, status="failed", detail=detail, delivery=delivery,
                 provider_request_id=_safe_id(provider_id, secrets),
+                provider_error_code=failure.code if failure else "",
+                provider_error_type=failure.error_type if failure else "",
                 timeout_seconds=timeout_seconds, duration_seconds=max(0., self.monotonic() - start),
                 finished_at_utc=max(started.started_at_utc, self._now()),
             ))
@@ -296,6 +301,8 @@ class OpenAIActivityJournal:
                     "origin": activity.origin.value if activity.origin is not None else None,
                     "cycle_id": activity.cycle_id,
                     "provider_request_id": activity.provider_request_id,
+                    "provider_error_code": _provider_code(activity.provider_error_code),
+                    "provider_error_type": _provider_code(activity.provider_error_type),
                     "timeout_seconds": activity.timeout_seconds,
                     "duration_seconds": activity.duration_seconds,
                     "delivery": activity.delivery,
@@ -333,6 +340,86 @@ def _http_header(http: HTTPError | None, key: str) -> str:
     return next((v for k, v in http.headers.items() if k.lower() == key.lower()), "")
 
 
+@dataclass(frozen=True)
+class ProviderFailure:
+    """Only allowlisted metadata. The provider body is consumable exactly once."""
+
+    category: str
+    status: int
+    code: str
+    error_type: str
+    delay_ms: int | None = None
+    retry_at: datetime | None = None
+    delay_source: str = ""
+
+    def deadline(self, now: datetime) -> datetime | None:
+        if self.delay_ms is not None:
+            return now + timedelta(milliseconds=self.delay_ms)
+        if self.retry_at and self.retry_at > now:
+            return self.retry_at
+        return None
+
+
+_LIMITS = {
+    "billing_hard_limit_reached": "spending_limit",
+    "project_spend_limit_exceeded": "spending_limit",
+    "organization_spend_limit_exceeded": "spending_limit",
+    "organization_usage_limit_exceeded": "usage_limit",
+    "usage_limit_reached": "usage_limit",
+    "usage_limit_exceeded": "usage_limit",
+    "insufficient_quota": "quota",
+    "credit_balance_exhausted": "quota",
+    "quota_exceeded": "quota",
+    "rate_limit_exceeded": "rate_limit",
+    "rate_limit_error": "rate_limit",
+    "slow_down": "rate_limit",
+}
+_PROVIDER_CODES = frozenset(_LIMITS) | {"tokens", "requests", "invalid_request_error"}
+
+
+def _provider_code(value: object) -> str:
+    return value if isinstance(value, str) and value in _PROVIDER_CODES else ""
+
+
+def provider_failure(error: Exception) -> ProviderFailure | None:
+    """Parse an HTTP incident, also when the adapter has wrapped the HTTPError."""
+    http = _http_error(error)
+    if http is None or http.code != 429:
+        return None
+    if hasattr(http, "_safe_limit"):
+        return http._safe_limit
+    record = {}
+    try:
+        body = json.loads(http.read(16_384))
+        if isinstance(body, dict) and isinstance(body.get("error"), dict):
+            record = body["error"]
+    except (ValueError, TypeError, RecursionError, AttributeError, OSError, IncompleteRead):
+        pass
+    code = _provider_code(record.get("code"))
+    kind = _provider_code(record.get("type"))
+    # A firm limit always takes precedence over a generic rate error.
+    category = next((v for k, v in _LIMITS.items() if k in (code, kind)), "unknown_429")
+    result = ProviderFailure(category, 429, code, kind)
+    for name, scale in (("retry-after-ms", 1), ("retry-after", 1000)):
+        raw = _http_header(http, name)
+        if not isinstance(raw, str) or len(raw) > 64 or not (value := raw.strip()):
+            continue
+        if re.fullmatch(r"[0-9]{1,11}" if scale == 1 else r"[0-9]{1,9}", value):
+            if scale == 1 and not int(value):
+                continue
+            result = replace(result, delay_ms=int(value) * scale, delay_source=name)
+            break
+        if name == "retry-after":
+            try:
+                dt = parsedate_to_datetime(value)
+                if dt.tzinfo:
+                    result = replace(result, retry_at=dt.astimezone(UTC), delay_source=name)
+            except (TypeError, ValueError, OverflowError):
+                pass
+    http._safe_limit = result
+    return result
+
+
 def _http_detail(http: HTTPError) -> str:
     detail = getattr(http, "_safe_openai_detail", None)
     if detail is not None:
@@ -340,25 +427,27 @@ def _http_detail(http: HTTPError) -> str:
     if type(http.code) is not int or not 100 <= http.code <= 599:
         return "HTTP"
     detail = f"HTTP {http.code}"
-    if http.code == 429:
-        try:
-            body = json.loads(http.read(16_384))
-            reason = body["error"].get("code") or body["error"].get("type")
-            if reason in {"insufficient_quota", "billing_hard_limit_reached"}:
-                detail += " QUOTA"
-            elif reason in {"rate_limit_exceeded", "rate_limit_error"}:
-                detail += " RATE_LIMIT"
-        except (ValueError, KeyError, TypeError, RecursionError, AttributeError, OSError,
-                IncompleteRead):
-            pass
+    failure = provider_failure(http)
+    if failure:
+        detail += {
+            "quota": " QUOTA",
+            "spending_limit": " SPENDING_LIMIT",
+            "usage_limit": " USAGE_LIMIT",
+            "rate_limit": " RATE_LIMIT",
+        }.get(failure.category, "")
     retry = _http_header(http, "Retry-After")
+    retry = retry.strip() if isinstance(retry, str) and len(retry) <= 64 else ""
+    if failure and failure.delay_source == "retry-after-ms":
+        detail += f" Retry-After {failure.delay_ms}ms"
+        retry = ""
     if retry:
         if re.fullmatch(r"[0-9]{1,9}", retry):
             detail += f" Retry-After {retry}s"
         else:
             try:
-                instant = parsedate_to_datetime(retry).astimezone(UTC)
-                detail += f" Retry-After {instant:%Y-%m-%dT%H:%M:%SZ}"
+                instant = parsedate_to_datetime(retry)
+                if instant.tzinfo:
+                    detail += f" Retry-After {instant.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
             except (TypeError, ValueError, OverflowError):
                 pass
     http._safe_openai_detail = detail
@@ -396,8 +485,8 @@ def _safe_code(value: object) -> str:
     if not isinstance(value, str) or _CREDENTIAL_SIGNATURE.search(value):
         return ""
     if re.fullmatch(
-        r"HTTP [1-5][0-9]{2}(?: QUOTA| RATE_LIMIT)?"
-        r"(?: Retry-After (?:[0-9]{1,9}s|[0-9T:Z-]{20}))?|[A-Z0-9_]{1,96}", value,
+        r"HTTP [1-5][0-9]{2}(?: QUOTA| RATE_LIMIT| SPENDING_LIMIT| USAGE_LIMIT)?"
+        r"(?: Retry-After (?:[0-9]{1,9}s|[0-9]{1,11}ms|[0-9T:Z-]{20}))?|[A-Z0-9_]{1,96}", value,
     ):
         return value
     return ""
@@ -450,6 +539,8 @@ def _read_activity(event: JournalEvent) -> OpenAIRequestActivity | None:
         origin=AnalysisOrigin(origin) if origin in ("manual", "automatic") else None,
         cycle_id=_safe_id(payload.get("cycle_id")),
         provider_request_id=_safe_id(payload.get("provider_request_id")),
+        provider_error_code=_provider_code(payload.get("provider_error_code")),
+        provider_error_type=_provider_code(payload.get("provider_error_type")),
         timeout_seconds=_seconds(payload.get("timeout_seconds")),
         duration_seconds=_seconds(payload.get("duration_seconds")),
         delivery=delivery if delivery in ("received", "not_sent", "sending", "no_response") else "",

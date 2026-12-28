@@ -1,5 +1,19 @@
 # CODEBASE_MAP.md — carte humaine courte
 
+[TradingIG 2.1 · correctif du 28 décembre et vérifications hors ligne](tasks/2026-12-28_publication_github/verification.md)
+
+## Préparation P0 · 2.1.0+20261224.4
+
+`v2/readiness.py` produit le bilan de préparation pour `v2/runtime.py`, `v2/dealing.py`, le bandeau de `ui/shell/decision_v2.py` et la page Préparation. `v2/assumptions.py` contrôle les pièces par valeur. `v2/references.py` traite les relevés. `v2/observability.py` mesure les durées. `services/market_plan_retry.py` et `app/qt_market_plans_controller.py` distinguent les délais du fournisseur et du budget local. `scripts/recette_20261224.py --proof --p0` produit les traces.
+
+## Décision de séance 2.1
+
+`v2/demo_restart.py` vérifie la confirmation locale du seul compte DÉMO autorisé. `v2/runtime.py` attend le rapprochement. `ui/shell/decision_v2.py` mémorise aussi les coupures brèves et les demandes de suspension. `v2/references.py` distingue le verrou de lecture occupé d’un échec après départ de requête.
+
+`v2/benchmark.py` sépare la relecture des entrées historiques de l’écriture des résultats virtuels.
+
+`app/qt_session_archive.py` conserve la collecte sans démarrer le Scanner. `v2/structures.py` dérive les idées du dossier. `v2/analysis_packet.py`, `analysis.py`, `analysis_book.py` et `trigger.py` assurent le suivi des révisions et des clôtures. `v2/runtime.py`, `dealing.py`, `risk.py` et `exits.py` partagent les contrôles du ticket et le rapprochement. `v2/observability.py` mesure les durées observées. `ui/shell/decision_v2.py` présente la séance et reçoit les choix explicites.
+
 ## Décision de séance 2.0
 
 - `v2/analysis.py` centralise les contrôles de disponibilité et les motifs de refus. `v2/references.py` établit les suggestions de capital. `app/projections/session_archive.py` et `services/session_history.py` assurent la récupération H1 sur série complète. [Rejeu du Nasdaq et des tickets simulés](tasks/2026-12-23_conventions/verification.md).

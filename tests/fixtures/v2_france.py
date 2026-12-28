@@ -124,13 +124,63 @@ def answer_for(packet, *, sell=False):
         }
 
     return {
-        "version": VERSION,
+        "version": packet["prompt_version"],
         "dossier_id": packet["dossier_id"],
         "horizon": "INTRADAY",
         "global": None,
         "priority_market": dossier["markets"][0]["market"],
         "summary": "Cas fictif · cassure conditionnelle.",
         "markets": [row(m) for m in dossier["markets"]],
+    }
+
+
+def selection_for(packet, *, sell=False, scenario="breakout"):
+    """Réponse synthétique fermée. Le modèle ne fournit aucun prix."""
+    assert packet["prompt_version"] == VERSION
+    dossier = packet["dossier"]
+    at = datetime.fromisoformat(dossier["as_of_utc"])
+    until = (at + timedelta(minutes=120)).isoformat()
+
+    def row(item):
+        h = item["session"]
+        direction = "SELL" if sell else "BUY"
+        idea = next(
+            i for i in h["ideas"] if i["direction"] == direction and i["scenario"] == scenario
+        )
+        refs = [h["bars"][k][-1][0] for k in ("H4", "H1", "M15")]
+        points = [
+            dict(
+                field=k,
+                value=value,
+                reason="Contrôle sur cours synthétiques.",
+                evidence=refs,
+                expires_at=until,
+            )
+            for k, value in (
+                ("bias", "NEUTRAL"),
+                ("action", "WATCH"),
+                ("trend", "Structure H1 et H4 fictive"),
+                ("counter", "Le retour dans la zone pourrait invalider la cassure."),
+            )
+        ]
+        return dict(
+            market=item["market"],
+            epic=h["epic"],
+            expiry=h["expiry"],
+            observations=points,
+            contracts=[],
+            manage=None,
+            plan=dict(idea_id=idea["id"], rationale="Scénario fictif", evidence=refs.copy()),
+        )
+
+    return {
+        "version": VERSION,
+        "dossier_id": packet["dossier_id"],
+        "horizon": "INTRADAY",
+        "global": None,
+        "summary": "Exercice synthétique",
+        "priority_market": None,
+        "markets": [row(item) for item in dossier["markets"]],
     }
 
 
@@ -150,6 +200,8 @@ def envelope(answer):
 
 def france_case(*, sell=False, epic=EPIC):
     dossier, inputs = inputs_for_case(sell=sell, epic=epic)
-    payload = make_payload({"model": "fixture", "store": False}, dossier, inputs, {}, None, NOW)
+    payload = make_payload(
+        {"model": "fixture", "store": False}, dossier, inputs, {}, None, NOW, selection_only=False
+    )
     packet = json.loads(payload["input"])
     return packet, envelope(answer_for(packet, sell=sell)), NOW

@@ -195,7 +195,10 @@ def test_rest_never_replaces_existing_local_m5_confirmation():
     rows.extend(_bar(start + i * 5 * M, 5, "REST", value=99) for i in range(3))
     result = build_history(OIL, "APR-27", rows, T)
     assert [b.close for b in result.bars if b.minutes == 5] == [102, 100, 100]
-    assert result.counts["M15"] == 0
+    # An independent complete native set can now describe M15, never replace local M5.
+    (m15,) = [b for b in result.bars if b.minutes == 15]
+    assert m15.source == "REST/M5" and m15.close == 100
+    assert not build_history(OIL, "APR-27", rows[:-1], T).counts["M15"]
 
 
 @pytest.mark.parametrize("status", (200, 429))

@@ -175,9 +175,22 @@ class Watch:
         ):
             self.stop("Objectif déjà atteint avant entrée")
             return False
+        if event.frame == "M5" and now - event.at >= timedelta(minutes=5):
+            self.reset(now, "Clôture M5 tardive · nouvelles confirmations requises")
+            return False
         if self.completed:
             if event.frame != "TICK" or event.at <= self.completed:
                 return False
+            if p.scenario_id and p.reconfirm:
+                # Ne pas poursuivre une cassure déjà réintégrée à la première cotation.
+                side = event.bid if p.steps[-1].side == "BID" else event.ask
+                if (
+                    side <= p.steps[-1].threshold
+                    if p.direction == "BUY"
+                    else side >= p.steps[-1].threshold
+                ):
+                    self.reset(now, "Seuil réintégré · nouvelles clôtures requises")
+                    return False
             if event.ask > p.entry if p.direction == "BUY" else event.bid < p.entry:
                 self.reason = f"Prix hors plan · borne {p.entry}"
                 if p.reconfirm:
@@ -223,6 +236,10 @@ class Watch:
         self.index = end
         if end < len(p.steps):
             self.reason = "Étape suivante · " + condition_text(p.steps[end])
+            return False
+        if p.steps[-1].kind == "TOUCH":
+            self.state = "Alerte"
+            self.reason = "Contact observé · aucune confirmation M5 ni transmission"
             return False
         self.completed = event.received
         self.reason = "Attendre une cotation fraîche postérieure"

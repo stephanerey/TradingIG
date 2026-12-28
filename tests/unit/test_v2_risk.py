@@ -33,6 +33,7 @@ H = D("0.5")
 CFD = Terms(
     "TEST.FR", D(1), D(1), H, H, D(".01"), D(4), D(4), D(50), D(1), D(0), D(0), D(0), D(0), D(0)
 )
+FIXED = replace(CFD, size_step=None, fixed_minimum=H, fixed_profile=Profile().version)
 A = Account("fictif", "DEMO", "EUR", *(D(3200) for _ in range(5)))
 BUY = ("BUY", D("8317.50"), D(8319), D(8290), D(8380), D(8320))
 SELL = ("SELL", D(8319), D("8320.50"), D(8348), D(8258), D(8318))
@@ -64,6 +65,82 @@ def test_acceptance_even_at_exact_ratio(direction, env):
     assert (t.cost, t.stop_cost, t.cost_fraction) == (D("1.25"), D("1.25"), D(".04"))
     assert round(t.break_even * 100, 2) == D("33.33")
     assert t.adverse_risk == D("15.5")
+
+
+@pytest.mark.parametrize("direction", [BUY, SELL])
+def test_verified_minimum_is_a_single_size_even_with_spare_capacity(direction):
+    a = _account(10000)
+    assert ticket(a, CFD, *direction).size > H
+    expected = ticket(a, CFD, *direction, size=H)
+    assert expected.ok and expected.max_entry == 8319
+    assert FIXED.checked(direction[0], a, NOW).size_step is None
+    assert ticket(a, FIXED, *direction) == ticket(a, FIXED, *direction, size=H) == expected
+    for q in (D(".49"), D(".5000001"), 1):
+        refused = ticket(a, FIXED, *direction, size=q)
+        assert not refused.ok and "minimum uniquement" in refused.reasons[0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"size_step": None},
+        {"size_step": None, "fixed_minimum": True},
+        {"size_step": None, "fixed_minimum": "yes"},
+        {"fixed_minimum": H},
+        {"size_step": 0, "fixed_minimum": H},
+    ],
+)
+def test_no_implicit_or_contradictory_minimum_authority(change):
+    terms = replace(CFD, fixed_profile=Profile().version, **change)
+    assert not ticket(A, terms, *BUY).ok
+    assert not ticket(A, terms, *BUY, size=H).ok
+
+
+@pytest.mark.parametrize(
+    "account,change",
+    [
+        (replace(A, available=D("24.99")), {}),
+        (_account(2999), {}),
+        (A, {"max_size": D(".49")}),
+        (A, {"min_commission_open": D("1.01")}),
+        (A, {"valid_until": NOW}),
+        (A, {"min_size": 0}),
+        (A, {"commission_open": None}),
+        (replace(A, week_start=None), {}),
+        (replace(A, environment="LIVE"), {}),
+    ],
+)
+def test_single_size_retains_the_normal_risk_and_price_checks(account, change):
+    regular = replace(CFD, **change)
+    fixed = replace(
+        regular, size_step=None, fixed_minimum=regular.min_size, fixed_profile=Profile().version
+    )
+    expected = ticket(account, regular, *BUY, size=H, at=NOW)
+    assert not expected.ok
+    assert ticket(account, fixed, *BUY, at=NOW) == expected
+    assert ticket(account, fixed, *BUY, size=H, at=NOW) == expected
+
+
+@pytest.mark.parametrize("direction", [BUY, SELL])
+def test_minimum_only_reservation_and_claim(direction):
+    a = _account(10000)
+    with closing(RiskBook(":memory:")) as book:
+        args = (a, FIXED, *direction)
+        assert not book.reserve("larger", "other", *args, size=1, **KW).ok
+        assert not book.commitments(a)
+        quoted = book.quote(*args, **KW)
+        assert quoted.ok and quoted.size == H
+        assert book.reserve("fixed", "idea", *args, **KW) == quoted
+        assert book.recheck("fixed", *args, **KW) == quoted
+        assert not book.recheck("fixed", *args, **KW).ok
+
+
+@pytest.mark.parametrize("terms,size", [(CFD, H), (None, D(1))])
+def test_changed_rule_or_quantity_prevents_minimum_only_claim(terms, size):
+    with closing(RiskBook(":memory:")) as book:
+        assert book.reserve("fixed", "idea", A, FIXED, *BUY, **KW).ok
+        assert not book.recheck("fixed", A, terms or FIXED, *BUY, size=size, **KW).ok
+        assert not book.commitments(A)
 
 
 @pytest.mark.parametrize(

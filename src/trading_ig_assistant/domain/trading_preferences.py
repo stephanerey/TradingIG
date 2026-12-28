@@ -167,10 +167,37 @@ class TradingPreferences:
     market_plans_synthesis_timeout_seconds: int = 60
     plan_estimates: tuple[tuple[CanonicalUnderlyingId, PlanCostEstimate], ...] = ()
     market_plans_priority_hours_utc: tuple[int, ...] = ()
+    # Paris hours for discretionary automatic idea generation and V2 entries only.
+    session_hours: tuple[tuple[str, int, int], ...] = ()
+    idea_families: tuple[str, ...] = ("breakout", "retest", "rebound")
+
+    def next_session(self, market, now):
+        from datetime import timedelta
+        from zoneinfo import ZoneInfo
+        local = now.astimezone(ZoneInfo("Europe/Paris"))
+        start, end = self.interval(market)
+        if local.weekday() < 5 and start <= local.hour < end:
+            return now
+        day = local + timedelta(days=int(local.hour >= end))
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        return day.replace(hour=start, minute=0, second=0, microsecond=0).astimezone(now.tzinfo)
+
+    def session_open(self, market, now):
+        return self.next_session(market, now) == now
+
+    def interval(self, market):
+        return next(((a,b) for k,a,b in self.session_hours if k == market), (8,22))
 
     def __post_init__(self) -> None:
         if type(self.ai_daily_limit) is not int or not 0 <= self.ai_daily_limit <= _SPIN_BOX_LIMIT:
             raise ValueError("OpenAI daily limit must be a nonnegative integer")
+        if (len({r[0] for r in self.session_hours}) != len(self.session_hours)
+            or any(m not in set(CanonicalUnderlyingId) or type(a) is not int or type(b) is not int
+                   or not 8 <= a < b <= 22 for m,a,b in self.session_hours)
+            or not self.idea_families
+            or not set(self.idea_families) <= {"breakout", "retest", "rebound"}):
+            raise ValueError("Invalid intraday hours or plan families")
         if not valid_plan_hours(self.market_plans_priority_hours_utc):
             raise ValueError("use distinct increasing whole hours in UTC")
         if not isinstance(self.market_plans_model, str) or not _MODEL.fullmatch(
@@ -234,6 +261,8 @@ class TradingPreferences:
             "market_plans_enabled": self.market_plans_enabled,
             "market_plans_automatic": self.market_plans_automatic,
             "market_plans_priority_hours_utc": list(self.market_plans_priority_hours_utc),
+            "session_hours": [list(r) for r in self.session_hours],
+            "idea_families": list(self.idea_families),
             "market_plans_model": self.market_plans_model,
             "market_plans_web_timeout_seconds": self.market_plans_web_timeout_seconds,
             "market_plans_synthesis_timeout_seconds": self.market_plans_synthesis_timeout_seconds,
@@ -283,6 +312,8 @@ class TradingPreferences:
             market_plans_enabled=data.get("market_plans_enabled") is not False,
             market_plans_automatic=data.get("market_plans_automatic") is True,
             market_plans_priority_hours_utc=hours,
+            session_hours=tuple(tuple(r) for r in data.get("session_hours", ())),
+            idea_families=tuple(data.get("idea_families", cls.idea_families)),
             market_plans_web_timeout_seconds=web,
             market_plans_synthesis_timeout_seconds=synthesis,
             plan_estimates=_plan_estimates(data.get("plan_estimates")),

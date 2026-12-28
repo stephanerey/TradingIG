@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     effective_argv = sys.argv[1:] if argv is None else argv
     if not effective_argv:
-        return launch_gui(argparse.Namespace())
+        return launch_gui(argparse.Namespace(ui="v2"))
 
     parser = build_parser()
     args = parser.parse_args(effective_argv)
@@ -177,7 +177,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--ui",
         choices=("legacy", "v2"),
         default="legacy",
-        help="Select the GUI shell. V2 remains opt-in during incremental migration.",
+        help="Use --ui v2 for the current desktop. The gui subcommand alone opens "
+        "the historical shell. Running without a subcommand opens V2.",
     )
     gui.add_argument(
         "--enable-live-manual",

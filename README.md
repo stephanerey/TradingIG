@@ -1,6 +1,12 @@
 # Trading IG Assistant
 
-## TradingIG 2.0 · Windows
+## TradingIG 2.1 · Windows
+
+[TradingIG 2.1 · correctif du 28 décembre et vérifications hors ligne](docs/codex/tasks/2026-12-28_publication_github/verification.md)
+
+Le bureau V2 démarre en Observation. Après rapprochement, le compte DÉMO qui bénéficie d’une autorisation de reprise locale retrouve le mode Automatique si sa préférence reste Automatique. Les autres comptes conservent le démarrage précédent. Dans Préparation, contrôler le budget utilisable et les contrats vérifiés. « Suspendre les entrées » et « Tout révoquer » suspendent aussi la reprise de ce compte. Le lancement sans argument ouvre V2. La commande explicite `gui --ui legacy` conserve le bureau historique.
+
+## TradingIG 2.0 · Archives
 
 [Bilan pour GPT · Nuit du 23 au 24 décembre 2026 · Aucun ordre et analyse des blocages](docs/codex/tasks/2026-12-24_bilan_nuit/rapport.md)
 

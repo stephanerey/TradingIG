@@ -235,11 +235,15 @@ def test_tech_restart_exact_hour_recovers_without_repairing_price_triggers(archi
         assert chart.append_closed(scope, row, ingested_at_utc=received)
     # Together both feeds cover every minute, but neither covers the full hour.
     before = load_history(path, OWNER, TECH, "-", T + H + 4 * M)
-    assert before.counts == {"M1": 57, "M5": 10, "M15": 2, "H1": 0}
+    assert before.counts == {"M1": 57, "M5": 10, "M15": 3, "H1": 0}
     assert any("57/60 M1 PRICE" in x and "flux interrompu" in x for x in before.issues)
     after = load_history(path, OWNER, TECH, "-", T + H + 5 * M)
-    assert after.counts == {**before.counts, "H1": 1}
-    assert [b for b in after.bars if b.minutes != 60] == list(before.bars)
+    assert after.counts == {**before.counts, "M15": 4, "H1": 1}
+    assert [b for b in after.bars if b.minutes < 15] == [
+        b for b in before.bars if b.minutes < 15
+    ]
+    repaired = next(b for b in after.bars if b.minutes == 15 and b.start == T + 15 * M)
+    assert repaired.source == "CHART/M1" and repaired.ready == T + H + 5 * M
     hour = next(b for b in after.bars if b.minutes == 60)
     assert hour.source == "CHART/M1" and hour.ohlc == (100, 127, 100, 100)
     assert hour.ready == T + H + 5 * M and not after.issues

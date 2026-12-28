@@ -113,7 +113,11 @@ def test_triggers_as_recorded_not_hypothetical_executions():
         assert len(missing) == len(results) == 3 and not witness.tech.holding
         for rejected, result in zip(missing, results, strict=True):
             assert rejected.at == date(result["calcul_original_utc"]) > date(result["trigger_utc"])
-            assert list(rejected.data["reasons"]) == result["rejet_original"]
+            # Le premier blocage historique est préservé. Le nouveau moteur
+            # énumère en plus toutes les autres inconnues du même instant.
+            original, = result["rejet_original"]
+            reason, = rejected.data["reasons"]
+            assert reason.startswith(original + " · ")
             assert D(rejected.data["ticket"]["size"]) == 0
             quote = next(q for q in data["quotes"] if date(q["at"]) == rejected.at)
             terms = quote["terms"]
@@ -141,6 +145,9 @@ def test_triggers_as_recorded_not_hypothetical_executions():
                     )
                     if terms[k] is None
                 ],
+            )
+            assert set(reason.removeprefix(original + " · ").split(" · ")) == set(
+                result["autres_absences"]
             )
         assert not journal.events(witness.tech.scope, kinds=("reservation",))
     finally:

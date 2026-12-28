@@ -27,7 +27,9 @@ def timing(plans):
     if not pref.market_plans_enabled or not pref.market_plans_automatic:
         return "Plans IA sur demande ou désactivés"
     window = (
-        "Priorités UTC " + ", ".join(f"{h} h" for h in hours)
+        "Créneaux par marché en heure de Paris"
+        if pref.session_hours
+        else "Priorités UTC " + ", ".join(f"{h} h" for h in hours)
         if hours
         else "Lun–ven de 8 h à 22 h Paris"
     )
@@ -35,6 +37,18 @@ def timing(plans):
     when = "en cours" if plans._research else clock(due) if due else "non programmé"
     reason = plans.seance.wait_reason
     return "   ·   ".join(filter(None, (window, "Prochain cycle " + when, reason)))
+
+
+def trading_hours(pref, market, now):
+    if not market:
+        return "Créneau à vérifier · marché non associé"
+    start, end = pref.interval(market)
+    due = pref.next_session(market, now)
+    when = "créneau en cours" if due == now else "prochain créneau le " + clock(due)
+    return (
+        f"Idées et ouvertures automatiques · lun–ven de {start:02} h à {end:02} h Paris "
+        f"· {when}. Suivi M5 et protections indépendants de ce créneau."
+    )
 
 
 def stage(plans, item, card, now):
@@ -80,6 +94,7 @@ class Preparation(W.QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setMinimumHeight(625)
         root = W.QVBoxLayout(self)
         root.setContentsMargins(2, 6, 2, 0)
         root.setSpacing(8)
@@ -98,15 +113,25 @@ class Preparation(W.QWidget):
             inside = W.QVBoxLayout(box)
             inside.setSpacing(3)
             heading = W.QLabel(title)
+            heading.setWordWrap(True)
             heading.setStyleSheet("color:#a7bdd6")
             inside.addWidget(heading)
             label = W.QLabel("—")
+            label.setWordWrap(True)
             self.fields.append(label)
             inside.addWidget(label)
             row.addWidget(box, 1)
         self.transition = self.caption(root)
         self.cycle = self.caption(root)
         self.reasons = self.caption(root, AMBER)
+        self.recover = W.QCheckBox(
+            "Reprendre après une coupure temporaire sur cette connexion DÉMO uniquement"
+        )
+        self.recover.setToolTip(
+            "Choix pris en compte à la confirmation. Compte à plat, rapprochement complet, "
+            "nouveau plan et nouvelles confirmations requis. Option limitée à la séance."
+        )
+        root.addWidget(self.recover)
         table = self.table = W.QTableWidget(0, 4)
         table.setHorizontalHeaderLabels(
             ("Contrat suivi", "Historique IA", "Plan", "Conditions du ticket")
@@ -116,15 +141,18 @@ class Preparation(W.QWidget):
         table.setSelectionMode(W.QAbstractItemView.SingleSelection)
         table.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(W.QHeaderView.Stretch)
-        table.setMinimumHeight(124)
+        table.setMinimumHeight(165)
         table.setAlternatingRowColors(True)
         root.addWidget(table, 3)
         bar = W.QHBoxLayout()
         self.title = W.QLabel()
+        self.title.setWordWrap(True)
         self.title.setTextFormat(C.Qt.PlainText)
         self.title.setStyleSheet("font-weight:600; color:#add6ff")
         bar.addWidget(self.title, 1)
-        self.review = W.QPushButton("Vérifier dans Risque")
+        self.prospective = W.QPushButton("Initialiser la simulation locale…")
+        bar.addWidget(self.prospective)
+        self.review = W.QPushButton("Vérifier ici")
         bar.addWidget(self.review)
         root.addLayout(bar)
         self.details = W.QPlainTextEdit()
@@ -167,6 +195,8 @@ class Preparation(W.QWidget):
         self.lines.clear()
         self.table.setRowCount(0)
         self.review.setEnabled(False)
+        self.prospective.setEnabled(False)
+        self.recover.setChecked(False)
         for label in [*self.fields, self.transition, self.cycle, self.reasons, self.title]:
             label.setText("—")
         self.details.clear()
@@ -177,7 +207,7 @@ class Preparation(W.QWidget):
             self.fields,
             (
                 (PREF.get(data.preference, "Inconnue"), BLUE),
-                (mode, BLUE if mode == "Observation" else GREEN),
+                (mode, BLUE if mode == "Observation" else GREEN if data.authorized else AMBER),
                 (money(data.theoretical), BLUE),
                 (
                     data.status + "e"
@@ -189,8 +219,10 @@ class Preparation(W.QWidget):
             ),
             strict=True,
         ):
+            style = f"font-size: 15px; font-weight: 600; color:{color}"
+            if label.styleSheet() != style:
+                label.setStyleSheet(style)
             if label.text() != text:
-                label.setStyleSheet(f"font-size: 15px; font-weight: 600; color:{color}")
                 label.setText(text)
         self.transition.setText(
             "Dernière transition   ·   "
@@ -200,17 +232,27 @@ class Preparation(W.QWidget):
         )
         self.cycle.setText(
             "Plans IA   ·   "
-            + timing(plans)
+            + (getattr(plans, "provider_status", "") or timing(plans))
             + ("\nVeille autorisée" if plans._preferences.public_watch else "\nVeille désactivée")
             + "   ·   Suivi local M5 indépendant de la plage IA"
         )
-        causes = list(data.causes)
-        if budget.reasons:
-            causes.append("Risque → vérifier les références de capital, limites et expositions")
-        if mode == "Observation":
+        self.recover.setEnabled(mode == "Observation")
+        causes = list(dict.fromkeys((*data.causes, *data.auto_blockers)))
+        self.prospective.setEnabled(mode == "Observation" and not data.prospective)
+        if data.prospective:
+            from datetime import datetime
+            from decimal import Decimal
+
+            info = data.prospective
             causes.append(
-                "Après vérification, choisir le mode de séance et confirmer avec Appliquer"
+                f"Simulation locale · {money(Decimal(info['amount']))} au "
+                f"{clock(datetime.fromisoformat(info['started']))} · aucune autorisation IG"
             )
+        if budget.reasons:
+            causes.append("Vérifier ici les capitaux et le contrat · limites dans Risque")
+        if mode == "Observation" and data.can_activate:
+            causes.append("Contrat prêt · choisir Automatique DÉMO puis confirmer")
+        self.reasons.setToolTip("\n".join((*causes, *data.capital)))
         self.reasons.setText(
             "   ·   ".join(causes)
             or "Contrôles du compte satisfaits. Chaque plan reste soumis au contrôle du ticket."
@@ -230,15 +272,40 @@ class Preparation(W.QWidget):
             if table.rowCount() != len(data.contracts):
                 table.setRowCount(len(data.contracts))
             for i, item in enumerate(data.contracts):
-                state, reason, color = stage(plans, item, cards.get(item.epic), now)
+                card = cards.get(item.epic)
+                state, reason, color = stage(plans, item, card, now)
                 obstacle = (
-                    "Taille incalculable"
+                    "Contrat non qualifié · taille incalculable"
                     if any("incalculable" in m for m in item.missing)
-                    else "À compléter"
+                    else "Contrat non qualifié"
                     if item.missing
                     else "Données disponibles"
                 )
-                checks = [reason, item.series, item.limits, *item.missing, item.costs]
+                if item.qualified:
+                    if data.status == "Épuisé":
+                        obstacle = "Budget épuisé"
+                    elif card and card.ticket and any(
+                        "Minimum trop risqué" in r for r in card.ticket.reasons
+                    ):
+                        obstacle = "Minimum trop risqué"
+                checks = [
+                    data.summary,
+                    *data.capital,
+                    reason,
+                    trading_hours(plans._preferences, item.market, now),
+                    item.series,
+                    item.limits,
+                    *item.missing,
+                    item.costs,
+                ]
+                if item.alternatives:
+                    checks.extend(
+                        [
+                            "Autres contrats cotés à choisir dans Rechercher une valeur. "
+                            "Aucune substitution automatique.",
+                            *item.alternatives,
+                        ]
+                    )
                 if item.delayed:
                     checks.append("À recalculer ensuite · " + " · ".join(item.delayed))
                 checks.append(
@@ -252,7 +319,7 @@ class Preparation(W.QWidget):
                         (item.label, "#f1f6fc"),
                         (item.series, GREEN if item.series == "Séries reçues" else AMBER),
                         (state, color),
-                        (obstacle, AMBER if item.missing else GREEN),
+                        (obstacle, GREEN if obstacle == "Données disponibles" else AMBER),
                     )
                 ):
                     cell = table.item(i, j)

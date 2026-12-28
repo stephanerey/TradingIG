@@ -16,13 +16,14 @@ from trading_ig_assistant.v2.assumptions import (
     cutoff,
     documented_step,
     prepare_contract,
+    previous_costs,
     protection_settings,
     restore,
 )
 from trading_ig_assistant.v2.capital import PARIS, Account, periods
 from trading_ig_assistant.v2.dealing import Mode
 from trading_ig_assistant.v2.ledger import Ledger
-from trading_ig_assistant.v2.risk import ExitPolicy, manage_position
+from trading_ig_assistant.v2.risk import ExitPolicy, Profile, manage_position
 
 CAPITAL = dict(day_start=D("3220"), week_start=D("3240"), peak=D("3300"))
 DOC = "Fiche IG fictive CFD 08/12/2026, réf. 8"
@@ -165,6 +166,69 @@ def test_documented_increment_exact_scope_no_price_precision_or_minimum_inferenc
     assert worker._suggestions(worker.clock())[IEN][1]["size_step"] == step
     worker.configure(IEN, COSTS | {"day_start": 3185})
     assert worker.settings[IEN]["evidence"]["size_step"] == proof
+
+
+def test_fixed_minimum_evidence_has_scope_expiry_and_no_implicit_step(desk):
+    _, runtime, worker, tick = desk
+    row = product(IEN)
+    contract = row.cfd_terms
+    runtime.read_catalogue = lambda: NS(generation_id=worker.identity[0], rows=(row,))
+    worker.followed = (IEN,)
+    worker.action(("references", CAPITAL, periods(NOW)[0]))
+    data = COSTS | dict(
+        minimum_only=True,
+        minimum_confirmed=contract.minimum_size,
+        size_step_source=DOC,
+        size_step_until="2026-12-09",
+    )
+    for edit in (
+        {"size_step_source": ""},
+        {"minimum_confirmed": D("999")},
+        {"size_step": D("0.1")},
+        {"size_step_until": "2026-12-07"},
+        {"minimum_confirmed": None},
+        {"minimum_only": "yes"},
+    ):
+        with pytest.raises(ValueError):
+            worker.configure(IEN, data | edit)
+        assert IEN not in worker.settings
+    worker.configure(IEN, data)
+    with pytest.raises(ValueError, match="fiche"):
+        worker.configure(IEN, data | {"size_step_source": "", "size_step_until": "2026-12-10"})
+    scope = worker.desk.scope
+    worker.change(worker.identity, worker.connection)
+    saved = worker.settings[IEN]
+    current = current_contract(saved, scope, contract, NOW)
+    assert current["fixed_minimum"] == contract.minimum_size and "size_step" not in current
+    assert not previous_costs(saved, scope, contract, NOW)
+    assert not current_contract(saved | {"size_step": D("0.1")}, scope, contract, NOW)
+    assert not current_contract(saved, "other", contract, NOW)
+    for changed in (
+        replace(contract, minimum_size=D("999")),
+        replace(contract, size_step=D("0.1")),
+        replace(contract, expiry="APR-27"),
+        replace(contract, currency="EUR"),
+    ):
+        assert not current_contract(saved, scope, changed, NOW)
+        assert not previous_costs(saved, scope, changed, NOW + timedelta(days=1))
+    tomorrow = NOW + timedelta(days=1)
+    assert current_contract(saved, scope, contract, tomorrow) == {
+        "fixed_minimum": contract.minimum_size,
+        "fixed_profile": Profile().version,
+        "hypothetical": False,
+    }
+    assert not current_contract(saved, scope, contract, NOW + timedelta(days=2))
+    drafts = previous_costs(saved, scope, contract, tomorrow)
+    assert drafts["slippage"] == 1 and drafts["commission_open"] == 0
+    assert not {"margin_per_unit", "min_stop", "min_limit", "size_step"}.intersection(drafts)
+    assert not previous_costs(saved, "other", contract, tomorrow)
+    tick(elapsed("2026-12-09T08:00:00"))
+    worker.followed = (IEN,)
+    _, hints, sources = worker._suggestions(worker.clock())[IEN]
+    assert hints["commission_open"] == 0 and "à reconfirmer" in sources["commission_open"]
+    assert "commission_open" not in current_contract(saved, scope, contract, worker.clock())
+    del saved["evidence"]["slippage"]
+    assert "slippage" not in previous_costs(saved, scope, contract, tomorrow)
 
 
 def test_legacy_increment_not_reconfirmed_without_primary_source(tmp_path):

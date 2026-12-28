@@ -101,6 +101,7 @@ class ResearchReadModelController(QtCore.QObject):
         self._draft_observations: dict[str, JournalEvent] = {}
         self._closing = False
         self._timer = QtCore.QTimer(self)
+        self._visible = True
         self._timer.setInterval(30_000)
         self._timer.timeout.connect(self._refresh_all)
 
@@ -114,8 +115,20 @@ class ResearchReadModelController(QtCore.QObject):
         self.data_quality_changed.emit(())
         if self._worker is not None:
             self._worker.requestInterruption()
-        self._timer.start()
-        self._refresh_all()
+        if self._visible:
+            self._timer.start()
+            self._refresh_all()
+
+    def set_visible(self, visible: bool):
+        if self._visible == visible:
+            return
+        self._visible = visible
+        if not visible:
+            self._timer.stop()
+            self._pending_diagnostics = None
+        elif self._scope and not self._closing:
+            self._timer.start()
+            self._refresh_all()
 
     def observe_scanner_draft(self, observation: ObservedScannerDraft) -> None:
         if self._closing or self._scope is None:
@@ -135,7 +148,8 @@ class ResearchReadModelController(QtCore.QObject):
 
     @QtCore.pyqtSlot()
     def refresh_dashboard(self) -> None:
-        self._request(include_diagnostics=False)
+        if self._visible or self._draft_observations:
+            self._request(include_diagnostics=False)
 
     @QtCore.pyqtSlot()
     def refresh_research(self) -> None:

@@ -496,13 +496,17 @@ class DailyWorkspace(TradingWorkspace):
             self.selection = choice
             self.market_changed.emit(choice.market)
             if self.details.currentWidget() is not self.intraday:
-                self.details.setCurrentIndex(0)
+                self._select_analysis()
             if self.chart_page:
                 self.chart_page.tabs.setCurrentIndex(0)
         self.proposals.setChecked(False)
         self._restore_selection()
         self._sync_selection()
         return True
+
+    def _select_analysis(self):
+        binding = getattr(self, "v2_binding", None)
+        self.details.setCurrentWidget(binding.panel if binding else self.analysis)
 
     def can_leave(self):
         ticket = self.ticket
@@ -530,7 +534,7 @@ class DailyWorkspace(TradingWorkspace):
             return False
         if not self.select(MarketSelection(self.session, row.market, row.reference_epic)):
             return False
-        self.details.setCurrentIndex(0)
+        self._select_analysis()
         self.list_scope.setCurrentIndex(1)
         self.list_filter.setCurrentIndex(0)
         return True
@@ -595,7 +599,7 @@ class DailyWorkspace(TradingWorkspace):
             self.ticket.discard()
         if self.chart_page:
             self.chart_page.reset_market_session()
-        self.details.setCurrentIndex(0)
+        self._select_analysis()
         self._focus_contract("")
         self.market_changed.emit("")
         self._render_market()

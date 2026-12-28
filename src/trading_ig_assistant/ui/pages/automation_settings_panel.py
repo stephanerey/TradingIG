@@ -149,6 +149,24 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self._priority_help.setWordWrap(True)
         data_form.addRow(self._priority_label, self.priority_hours)
         data_form.addRow(self._priority_help)
+        self.sessions = {}
+        data_form.addRow(QtWidgets.QLabel("Idées et entrées automatiques · Paris, lun–ven"))
+        for market, name in zip(CanonicalUnderlyingId, (
+            "US Tech 100", "France 40", "Allemagne 40", "Or Spot", "Pétrole US"
+        ), strict=True):
+            line = QtWidgets.QHBoxLayout()
+            start, end = QtWidgets.QSpinBox(), QtWidgets.QSpinBox()
+            for field in (start, end):
+                field.setRange(8, 22)
+                field.setSuffix(" h")
+                line.addWidget(field)
+            self.sessions[market.value] = start, end
+            data_form.addRow(name, line)
+        self.families = {k: QtWidgets.QCheckBox(text) for k,text in (
+            ("breakout","Cassure confirmée"),("retest","Cassure et retour sur le seuil"),
+            ("rebound","Rebond ou rejet"))}
+        for field in self.families.values():
+            data_form.addRow(field)
 
         self._active = QtWidgets.QLabel()
         self._active.setObjectName("marketPlansSavedMode")
@@ -185,13 +203,16 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         actions.addWidget(self._notice, 1)
         layout.addLayout(actions)
 
+        for start,end in self.sessions.values():
+            start.valueChanged.connect(self._edited)
+            end.valueChanged.connect(self._edited)
         self.mode.currentIndexChanged.connect(self._refresh_account_controls)
         self.limit_kind.currentIndexChanged.connect(self._refresh_account_controls)
         self._load_preferences()
         self.retranslate()
         for field in (
             self.public_watch, self.tavily_enabled, self.x_enabled, self.market_plans_enabled,
-            self.market_plans_automatic, *self.strategies.values(),
+            self.market_plans_automatic, *self.strategies.values(), *self.families.values(),
         ):
             field.toggled.connect(self._edited)
         for field in (
@@ -307,6 +328,12 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
 
     def _load_preferences(self) -> None:
         self._load_account()
+        for market, (start,end) in self.sessions.items():
+            a,b = self._preferences.interval(market)
+            start.setValue(a)
+            end.setValue(b)
+        for k,field in self.families.items():
+            field.setChecked(k in self._preferences.idea_families)
         self.public_watch.setChecked(self._preferences.public_watch)
         self.tavily_enabled.setChecked(self._preferences.tavily_enabled)
         self.x_enabled.setChecked(self._preferences.x_enabled)
@@ -377,6 +404,9 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
             x_enabled=self.x_enabled.isChecked(),
             ai_daily_limit=self.ai_daily_limit.value(),
             market_plans_priority_hours_utc=self._hours(),
+            idea_families=tuple(k for k,field in self.families.items() if field.isChecked()),
+            session_hours=tuple((m,a.value(),b.value()) for m,(a,b) in self.sessions.items()
+                                if (a.value(),b.value()) != (8,22)),
             market_plans_enabled=self.market_plans_enabled.isChecked(),
             market_plans_automatic=self.market_plans_automatic.isChecked(),
             market_plans_model=self.market_plans_model.text().strip(),
@@ -395,6 +425,10 @@ class AutomationSettingsPanel(QtWidgets.QWidget):
         self._set_status("")
 
     def _submit(self) -> None:
+        if (any(a.value() >= b.value() for a,b in self.sessions.values())
+            or not any(field.isChecked() for field in self.families.values())):
+            self._notice.setText("Vérifiez les plages de séance et sélectionnez une famille.")
+            return
         hours = self._hours()
         if hours is None or (
             self.market_plans_enabled.isChecked() and self.market_plans_automatic.isChecked()

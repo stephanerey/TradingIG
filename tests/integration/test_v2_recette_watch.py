@@ -19,7 +19,7 @@ import pytest
 import test_v2_delivery as wire
 from PyQt5 import QtCore, QtWidgets
 
-from tests.fixtures.v2_france import EPIC, FRANCE, NOW, answer_for, envelope, inputs_for_case
+from tests.fixtures.v2_france import EPIC, FRANCE, NOW, envelope, inputs_for_case, selection_for
 from trading_ig_assistant.adapters.credentials import SecretValue
 from trading_ig_assistant.adapters.ig_manual_demo import cash_cfd_terms_from_market_details
 from trading_ig_assistant.adapters.ig_rest import IG_DEMO_BASE_URL
@@ -65,8 +65,9 @@ ASSUMPTIONS = dict(
 class Gateway(wire.Http):
     """Observe la sérialisation des messages sans conserver d'en-tête ou de secret."""
 
-    def __init__(self):
+    def __init__(self, *, with_step=True):
         super().__init__()
+        self.with_step = with_step
         self.calls = []
         self.prices = (8317.5, 8319)
 
@@ -77,7 +78,11 @@ class Gateway(wire.Http):
         assert method == "GET" or (method, path) == ("POST", "/positions/otc")
         result = super().request(method, url, headers=headers, json_body=json_body, timeout=timeout)
         if path.startswith("/markets/"):
-            result.body["dealingRules"]["dealSizeIncrement"] = {"unit": "POINTS", "value": 0.5}
+            rules = result.body["dealingRules"]
+            if self.with_step:
+                rules["dealSizeIncrement"] = {"unit": "POINTS", "value": 0.5}
+            else:
+                assert "dealSizeIncrement" not in rules
             result.body["snapshot"].update(bid=self.prices[0], offer=self.prices[1])
         return result
 
@@ -88,7 +93,8 @@ class Replay:
         self.sell = scenario == "vente"
         self.now = NOW
         self.trace = {"cas": scenario, "chronologie": []}
-        self.http = Gateway()
+        self.minimum_only = scenario == "achat minimum exact"
+        self.http = Gateway(with_step=not self.minimum_only)
         self.app = app
         self.view = PlanPanel()
         self.view.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
@@ -146,7 +152,8 @@ class Replay:
             "GET", f"{IG_DEMO_BASE_URL}/markets/{EPIC}", headers={}, json_body=None, timeout=1
         ).body
         contract = cash_cfd_terms_from_market_details(body, expected_epic=EPIC)
-        assert contract and contract.size_step == contract.minimum_size == D(".5")
+        assert contract and contract.minimum_size == D(".5")
+        assert contract.size_step == (None if self.minimum_only else D(".5"))
         row = replace(
             cat.rows[0],
             expiry="-",
@@ -212,7 +219,7 @@ class Replay:
         assert payload["store"] is False and payload["text"]["format"]["strict"]
         assert wire.ACCOUNT.encode() not in body and b"PRIVE" not in body
         packet = json.loads(payload["input"])
-        answer = answer_for(packet, sell=self.sell)
+        answer = selection_for(packet, sell=self.sell)
         item = answer["markets"][0]
         if self.scenario in ("WAIT", "REQUEST_LEVEL"):
             item["plan"] = None
@@ -235,18 +242,21 @@ class Replay:
 
     def start(self):
         self.connect()
-        self.session.action(("configure", EPIC, ASSUMPTIONS.copy()))
-        if self.scenario == "capital absent":
-            # Simulate incomplete recovery BEFORE any mark with a valid peak.
-            # A previously confirmed peak would correctly survive a missing input.
-            self.session.settings[""] = {
-                k: v for k, v in self.session.settings[""].items() if k != "peak"
-            }
-        self.poll()
+        assumptions = ASSUMPTIONS.copy()
+        if self.minimum_only:
+            assumptions.update(
+                minimum_only=True,
+                minimum_confirmed=D(".5"),
+                size_step_source="Fiche IG fictive France 40 minimum exact",
+            )
+            assert "size_step" not in assumptions
+        if self.scenario != "capital absent":
+            self.poll(("configure", EPIC, assumptions))
         assert self.session.budget.ok == (self.scenario != "capital absent"), self.session.notice
         if self.scenario != "observation":
             self.poll(("mode", Mode.AUTO, self.session.desk.scope))
-            assert self.session.desk.mode == Mode.AUTO, self.session.notice
+            expected = Mode.OBSERVE if self.scenario == "capital absent" else Mode.AUTO
+            assert self.session.desk.mode == expected and self.session.valid, self.session.notice
         analyze_market_plans(
             self.dossier,
             api_key=SecretValue("fictif"),
@@ -293,6 +303,10 @@ class Replay:
             return
         assert len(result.plans) == 1 and not result.errors, result.errors
         assert card and card.plan.revision == result.plans[0].revision
+        if self.minimum_only:
+            terms = self.session.snapshot(card.plan).terms
+            assert terms.fixed_minimum == terms.min_size and terms.size_step is None
+            assert terms.min_size == D(".5")
         assert "0/2" in self.view.info.toPlainText()
         assert card.plan.revision in self.view.info.toPlainText()
         assert card.plan.steps[0].threshold == (8323 if self.sell else 8315)
@@ -364,11 +378,11 @@ class Replay:
                 )
             }
         self.trace["affichage"] = self.view.info.toPlainText()
-        if self.scenario in ("achat", "vente", "observation"):
+        if self.scenario in ("achat", "achat minimum exact", "vente", "observation"):
             assert (card.ticket.net, card.ticket.risk, card.ticket.ratio) == (30, 15, 2)
             assert card.ticket.size == D(".5") and card.ticket.budget == 16
             assert "30,00 EUR" in self.view.info.toPlainText()
-        if self.scenario in ("achat", "vente"):
+        if self.scenario in ("achat", "achat minimum exact", "vente"):
             self.reconcile(card)
         else:
             assert not self.http.writes
@@ -379,9 +393,11 @@ class Replay:
                 assert (t.net, t.risk, +t.ratio) == (D("29.50"), D("15.50"), D(59) / 31)
                 assert "ratio" in card.reason.lower()
             elif self.scenario == "capital absent":
-                assert self.session.desk.mode == Mode.AUTO and self.session.valid
+                assert self.session.desk.mode == Mode.OBSERVE and self.session.valid
+                assert self.session.log.rows(self.session.desk.scope, ["activation refusée"])
                 assert self.preparation.status == "Inconnu" and self.preparation.usable is None
-                assert not self.session.budget.ok and "sommet" in card.reason.lower()
+                assert not self.session.budget.ok
+                assert any("sommet" in reason for reason in self.preparation.causes)
             elif self.scenario == "M5 incomplète":
                 assert "1/2" in card.progress
             elif self.scenario == "avis expiré":
@@ -419,6 +435,7 @@ class Replay:
         assert len(self.session.desk.pending) == 1
         assert self.session.desk.pending[body["dealReference"]]["protected"]
         assert len(self.http.rows) == len(self.http.writes) == 1
+        assert self.http.calls.count(["POST", "/positions/otc"]) == 1
         self.trace["après_reconnexion"] = {
             "mode": self.session.desk.mode.name,
             "positions_protégées": 1,
@@ -456,6 +473,7 @@ def proofs():
     "scenario",
     [
         "achat",
+        "achat minimum exact",
         "vente",
         "ratio",
         "observation",

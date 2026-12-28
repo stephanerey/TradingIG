@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from trading_ig_assistant.app.config import IGEnvironment
 from trading_ig_assistant.domain.adapter_contracts import OrderDirection
 
 from .analysis import AnalysisResult, Condition, Plan
+from .assumptions import form_identity
 from .capital import Account
 from .ledger import digest
 from .level_review import level_reports
@@ -21,6 +23,48 @@ from .risk import Terms, Ticket
 from .trigger import Event, Watch
 
 D = Decimal
+
+
+class _NewQuote(DemoPreflightError):
+    """Raised only inside the guard preceding a possible HTTP write."""
+
+    def __init__(self, snapshot, cause):
+        self.snapshot, self.cause = snapshot, cause
+        super().__init__(
+            {
+                "PRICE": "Prix modifié",
+                "FX": "Change modifié",
+                "PRICE_FX": "Prix et change modifiés",
+            }[cause]
+        )
+
+
+def _execution_risk(data, p, pos):
+    """Revalue a full fill at the actual stop, with the original cost and FX assumptions."""
+    if pos.stop_level is None:
+        return None
+    sign = 1 if p.direction == "BUY" else -1
+    planned = sign * (D(data["entry"]) - p.stop)
+    if planned <= 0:
+        return None
+    distance = max(D(0), sign * (pos.level - pos.stop_level))
+    point = D(data["point"]) * D(data["fx"])
+    # Foreign CFDs carry a distance-dependent conversion provision on loss.
+    conversion = D(data["terms"]["stop_extra"]) / planned if data["currency"] != "EUR" else 0
+    return max(D(0), D(data["risk"]) + (distance - planned) * pos.size * (point + conversion))
+
+
+def _attested_opening(confirm, key, p, size):
+    return (
+        confirm.deal_reference == key
+        and confirm.deal_status == "ACCEPTED"
+        and confirm.epic == p.epic
+        and confirm.direction == OrderDirection(p.direction)
+        and confirm.size == size
+        and bool(confirm.deal_id)
+        and confirm.status == "OPEN"
+        and confirm.affected_deals == ((confirm.deal_id, "OPENED"),)
+    )
 
 
 class Mode(StrEnum):
@@ -39,6 +83,8 @@ class Snapshot:
     permission: bool = True
     alert: str = ""
     max_notional: Decimal | None = None
+    contract_identity: tuple = ()
+    fx_offer: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +98,7 @@ class Card:
     ended: bool
     approval: str = ""
     price: Event | None = None
+    manual: bool = False
 
 
 def _ticket_copy(data):
@@ -116,6 +163,8 @@ def validated(contract, p, source):
         or contract.size_step is not None
         and contract.size_step != t.size_step
         or D(1).scaleb(-contract.decimal_places) != t.price_step
+        or (source.contract_identity or t.fixed_minimum is not None)
+        and form_identity(contract) != source.contract_identity
     ):
         raise DemoPreflightError("Contrat ou pas IG modifié")
 
@@ -123,12 +172,17 @@ def validated(contract, p, source):
 class Desk:
     """All external actions require a volatile activation and a last-moment callback."""
 
-    def __init__(self, ledger, risk, account, clock, latest, broker=None, health=None):
+    def __init__(self, ledger, risk, account, clock, latest, broker=None, health=None,
+                 *, preparation=None, preflight=None):
+        self.preparation = preparation
+        self.preflight = preflight
         self.log, self.risk, self.account = ledger, risk, account
         self.clock, self.latest, self.broker, self.health = clock, latest, broker, health
         self.scope = account.scope
         self.mode = Mode.OBSERVE
+        self.protect_only = False
         self.ready = False
+        self.positions, self.orders = (), ()
         self.connected = False
         self.reason = "Ordres et positions à rapprocher"
         self.watches = {}
@@ -145,6 +199,8 @@ class Desk:
         self.last = {}
         self.manual = set()
         self.archived = {}
+        self._retry_links = {}
+        self._approvals = {}
         self._load()
         self.transition = (self.clock(), "Ouverture de séance en Observation")
 
@@ -170,7 +226,11 @@ class Desk:
             elif stage in ("attente GPT", "niveau demandé"):
                 self.waits[data["market"]] = datetime.fromisoformat(data["as_of"])
                 for w in self.watches.values():
-                    if w.plan.market == data["market"] and w.plan.revision not in self.manual:
+                    if (
+                        w.plan.market == data["market"]
+                        and w.plan.revision not in self.manual
+                        and not w.plan.scenario_id
+                    ):
                         w.stop(data["reason"])
             elif stage == "simulation":
                 simulations[key] = data
@@ -212,17 +272,33 @@ class Desk:
                 self.pending[key] = data
             elif stage in ("rejeté", "abandonné", "soldé", "annulation confirmée"):
                 self.pending.pop(key, None)
-            elif stage == "protection" and key in self.pending:
+                w = self.watches.get(epic)
+                if stage == "soldé" and w and w.plan.revision == row["revision"]:
+                    w.stop("Clôture rapprochée")
+            elif stage in ("protection", "exécution retrouvée") and key in self.pending:
                 self.pending[key].setdefault("opened", row["stamp"])
                 self.pending[key].update(data)
             elif stage == "sortie":
                 self.processed.add(data["event_id"])
                 if key in self.pending:
                     self.pending[key]["left"] = data["left"]
+                    if D(data["left"]) == 0:
+                        self.pending[key]["last_exit"] = (
+                            datetime.fromisoformat(row["stamp"]),
+                            data,
+                        )
         for w in self.watches.values():
             self._show(w)
 
-    def deactivate(self, reason="Observation · réarmement explicite", *, switching=False):
+    def deactivate(
+        self,
+        reason="Observation · réarmement explicite",
+        *,
+        switching=False,
+        keep_protection=False,
+        suspend_restart=False,
+    ):
+        self.protect_only = keep_protection and (self.mode == Mode.AUTO or self.protect_only)
         self.epoch += 1
         prior, self.mode = self.mode, Mode.OBSERVE
         if not switching:
@@ -232,6 +308,8 @@ class Desk:
                 self.transition[0],
                 "retour en observation",
                 prior=prior.value,
+                protection=self.protect_only,
+                suspend_restart=suspend_restart,
                 reason=reason,
                 value=self.mode.value,
             )
@@ -239,16 +317,23 @@ class Desk:
             w.reset(self.clock(), reason, suspend=True)
             self._show(w)
 
-    def activate(self, mode, scope):
+    def activate(self, mode, scope, *, restarting=False):
         if not isinstance(mode, Mode) or scope != self.scope:
             raise ValueError("Compte ou mode différent")
         if mode in (Mode.AUTO, Mode.MANUAL) and (
             self.account.environment != "DEMO" or not self.ready or not self.connected
         ):
             raise ValueError(self.reason or "Compte non rapproché")
+        if mode == Mode.AUTO:
+            if self.preparation is None:
+                raise ValueError("Évaluation de préparation indisponible")
+            decision = self.preparation()
+            if not decision.can_activate:
+                raise ValueError(" · ".join(decision.auto_blockers))
         self.deactivate(switching=True)
         now = self.clock()
-        reason = "Choix volontaire · " + mode.value
+        origin = "Reprise autorisée du compte" if restarting else "Choix volontaire"
+        reason = f"{origin} · {mode.value}"
         self.log.append(self.scope, now, "mode", value=mode.value, reason=reason)
         self.mode = mode
         self.transition = (now, reason)
@@ -277,6 +362,61 @@ class Desk:
             if w.plan.market == market and w.plan.direction == direction:
                 w.reset(self.clock(), reason or "Réexamen requis", suspend=True)
                 self._show(w)
+
+    def _reviews(self, result, now):
+        """Une réponse ne s'applique qu'à la révision effectivement examinée."""
+        from .structures import unchanged
+
+        replacements = set()
+        for item in result.reviews:
+            epic = item.epic
+            w = self.watches.get(epic)
+            if (
+                not w
+                or w.ended
+                or w.suspended
+                or item.until <= now
+                or item.active_revision != w.plan.revision
+                or item.market != w.plan.market
+                or w.plan.revision in self.manual
+                or not w.plan.scenario_id
+                or w.armed > result.as_of
+                or self.as_of[epic] >= result.as_of
+                or not w.check_time(now)
+            ):
+                continue
+            row = next(r for r in result.packet["dossier"]["markets"] if r["market"] == item.market)
+            op = item.operation
+            reason = "Révision et échéances inchangées"
+            if op == "KEEP" and not unchanged(w.plan, row, result.as_of):
+                op = "SUSPEND"
+                reason = "Preuves ou niveaux modifiés · nouveau plan requis"
+            if op == "REPLACE":
+                replacements.add(item.revision)
+                continue
+            if op == "CANCEL":
+                self.control(epic, w.plan.revision, "cancel")
+                reason = "Annulation explicite du plan"
+            elif op == "SUSPEND":
+                if item.operation == "SUSPEND":
+                    reason = "Suspension explicite du plan"
+                self.epoch += 1
+                w.reset(now, reason, suspend=True)
+                self._show(w)
+            self.as_of[epic] = result.as_of
+            self.log.append(
+                self.scope,
+                now,
+                "réexamen du plan",
+                w.plan,
+                operation=op,
+                reason=reason,
+                review=item.revision,
+                progress=w.progress,
+                dossier_id=result.dossier_id,
+                unique=("réexamen", item.revision),
+            )
+        return replacements
 
     def ingest(self, result: AnalysisResult):
         now = self.clock()
@@ -318,6 +458,7 @@ class Desk:
                 self.suspend(
                     o.market, side, o.reason or "Opposition documentée", until=o.expires_at
                 )
+        replacements = self._reviews(result, now)
         for o in result.observations:
             if o.field == "action" and o.value == "WATCH" and not o.epic and o.valid(now):
                 if reason := result.plan_rejection(o.market):
@@ -360,6 +501,7 @@ class Desk:
                 for epic, w in self.watches.items():
                     if (
                         w.plan.market == o.market
+                        and not w.plan.scenario_id
                         and o.as_of >= self.as_of[epic]
                         and w.plan.revision not in self.manual
                     ):
@@ -377,6 +519,31 @@ class Desk:
                 and self.as_of[p.epic] >= result.as_of
             ):
                 continue
+            current = self.watches.get(p.epic)
+            if p.scenario_id:
+                # Ne réarmer ni sur une réponse antérieure à un changement de séance,
+                # ni sur le retour tardif d'une décision visant un autre plan.
+                targeted = any(r.revision == p.revision for r in result.reviews)
+                if (
+                    self.transition[0] > result.as_of
+                    or targeted
+                    and p.revision not in replacements
+                    or current
+                    and not current.ended
+                    and p.revision not in replacements
+                ):
+                    continue
+                if current and p.revision in replacements:
+                    self.log.append(
+                        self.scope,
+                        now,
+                        "réexamen du plan",
+                        current.plan,
+                        operation="REPLACE",
+                        review=p.revision,
+                        dossier_id=result.dossier_id,
+                        progress=current.progress,
+                    )
             k = p.market, p.direction
             if (
                 k in self.until
@@ -460,6 +627,8 @@ class Desk:
 
     def _show(self, w, quote=None, approval="", ticket=None):
         p = w.plan
+        if not approval:
+            self._approvals.pop(p.epic, None)
         if w.ended and ticket is None:
             ticket = self.archived.get((p.epic, p.revision))
         if ticket is None and not w.ended:
@@ -468,7 +637,18 @@ class Desk:
                 quote = s.price
                 if quote.fresh(self.clock()):
                     ticket = self._quote(p, s, preview=not w.completed)
-        card = Card(p, w.progress, w.state, w.reason, ticket, self.mode, w.ended, approval, quote)
+        card = Card(
+            p,
+            w.progress,
+            w.state,
+            w.reason,
+            ticket,
+            self.mode,
+            w.ended,
+            approval,
+            quote,
+            p.revision in self.manual,
+        )
         self.cards[p.epic] = card
         stamp = (p.revision, w.state, w.reason, w.progress, ticket.reasons if ticket else ())
         if self.last.get(p.epic) != stamp:
@@ -580,6 +760,7 @@ class Desk:
         elif self.mode == Mode.MANUAL:
             w.state = "À confirmer"
             w.reason = "Confirmation explicite requise"
+            self._approvals[p.epic] = s
             return self._show(w, e, uuid4().hex, t)
         else:
             return self._submit(w, s, t)
@@ -595,11 +776,63 @@ class Desk:
             or self.mode != Mode.MANUAL
             or not w.check_time(self.clock())
             or self._block(w.plan, s)
-            or s.price != card.price
             or not card.ticket.ok
         ):
             raise ValueError("Aperçu périmé ou différent")
+        previous = self._approvals.pop(epic, None)
+        if not previous or not w.completed:
+            raise ValueError("Confirmation déjà utilisée")
+        if previous != s or replace(self._quote(w.plan, s), as_of=card.ticket.as_of) != card.ticket:
+            return self._renew(w, s, "Aperçu modifié", previous.price)
         return self._submit(w, s, card.ticket)
+
+    def _renew(self, w, s, cause, prior_price):
+        """A new quote never inherits a click or bypasses a trigger reset."""
+        p = w.plan
+        # IG can publish two distinct pairs at the same market timestamp. Arrival
+        # order alone cannot prove that a confirmed breakout is still valid.
+        pair_changed = (s.price.bid, s.price.ask) != (prior_price.bid, prior_price.ask)
+        if s.price.at < prior_price.at or (
+            pair_changed and s.price.at <= w.latest.get("TICK", prior_price.at)
+        ):
+            w.reset(self.clock(), "Prix modifié sans heure plus récente · reconfirmer le signal")
+            return self._show(w)
+        if s.price.at > w.latest.get("TICK", w.armed):
+            if not w.advance(s.price, self.clock()):
+                if w.ended:
+                    self.retired.add(p.plan_id)
+                    self.log.append(self.scope, self.clock(), "invalidé", p, reason=w.reason)
+                return self._show(w)
+        if not w.completed or not w.check_time(self.clock()):
+            return self._show(w)
+        if problem := self._block(p, s):
+            w.reset(self.clock(), problem, suspend=True)
+            return self._show(w)
+        updated = self._quote(p, s)
+        self.log.append(
+            self.scope,
+            self.clock(),
+            "réévaluation",
+            p,
+            self._retry_links.get((p.plan_id, p.revision), ""),
+            reason=cause,
+            quote=s.price,
+            ticket=updated,
+            fx=s.terms.fx,
+        )
+        if not updated.ok:
+            reason = cause + " · " + " · ".join(updated.reasons)
+            if p.reconfirm:
+                w.reset(self.clock(), reason)
+            w.state, w.reason = "Refusé", reason
+            return self._show(w, s.price, ticket=updated)
+        if self.mode == Mode.MANUAL:
+            w.state, w.reason = "À confirmer", cause + " · confirmer le nouveau ticket"
+            self._approvals[p.epic] = s
+            return self._show(w, s.price, uuid4().hex, updated)
+        if self.mode == Mode.AUTO:
+            return self._submit(w, s, updated)
+        return self._show(w)
 
     def _submit(self, w, s, t):
         p = w.plan
@@ -607,6 +840,24 @@ class Desk:
         mode = self.mode
         key = "V2" + uuid4().hex[:26]
         now = self.clock()
+        start = monotonic()
+        steps = []
+
+        def measure(stage, snapshot=s):
+            at = self.clock()
+            steps.append(
+                {
+                    "stage": stage,
+                    "at": at,
+                    "elapsed_ms": round((monotonic() - start) * 1000, 3),
+                    "price_age_ms": (at - snapshot.price.at).total_seconds() * 1000,
+                    "received_age_ms": (at - snapshot.price.received).total_seconds() * 1000,
+                }
+            )
+
+        measure("ticket")
+        identity = p.plan_id, p.revision
+        retry_of = self._retry_links.get(identity, "")
         ticket = self.risk.reserve(
             key,
             p.plan_id,
@@ -615,11 +866,14 @@ class Desk:
             at=now,
             size=t.size,
             revision=p.revision,
+            retry_of=retry_of,
         )
         if not ticket.ok:
             w.state = "Refusé"
             w.reason = " · ".join(ticket.reasons)
             return self._show(w, s.price, ticket=ticket)
+        measure("réservation")
+        self._retry_links.pop(identity, None)
         data = dict(
             definition=asdict(p),
             currency=s.currency,
@@ -631,6 +885,10 @@ class Desk:
             fx=s.terms.fx,
             terms=asdict(s.terms),
             planned=t,
+            retry_of=retry_of,
+            quote=s.price,
+            contract_identity=s.contract_identity,
+            fx_offer=s.fx_offer,
         )
         if mode == Mode.SIM:
             self.log.append(self.scope, now, "simulation", p, key, **data)
@@ -646,17 +904,38 @@ class Desk:
             if (
                 self.epoch != epoch
                 or mode != self.mode
-                or self.watches.get(p.epic) != w
+                or self.watches.get(p.epic) is not w
+                or w.plan != p
                 or not w.check_time(at)
-                or self._block(p, latest)
-                or latest.terms != s.terms
-                or latest.currency != s.currency
-                or latest.max_notional != s.max_notional
-                or (latest.price.bid, latest.price.ask) != (s.price.bid, s.price.ask)
+                or not w.completed
+            ):
+                raise DemoPreflightError("Mode, autorisation ou révision modifiés")
+            if problem := self._block(p, latest):
+                raise DemoPreflightError(problem)
+            if mode == Mode.AUTO and self.preflight is not None:
+                self.preflight(p, latest, at)
+            measure("session", latest)
+            if (
+                not s.price.fresh(at)
+                or monotonic() - start > 5
                 or latest.price.at < s.price.at
+                or latest.price.received < s.price.received
                 or latest.price.at <= w.completed
             ):
-                raise DemoPreflightError("Prix, autorisation ou preuves modifiés")
+                raise DemoPreflightError("Tentative périmée ou cotation antérieure")
+            if latest.currency != s.currency or latest.max_notional != s.max_notional:
+                raise DemoPreflightError("Devise ou plafond nominal modifié")
+            if latest.contract_identity != s.contract_identity:
+                raise DemoPreflightError("Fiche du contrat modifiée")
+            new_price = (latest.price.bid, latest.price.ask) != (s.price.bid, s.price.ask)
+            new_fx = (latest.terms.fx, latest.fx_offer) != (s.terms.fx, s.fx_offer)
+            if new_price or new_fx:
+                raise _NewQuote(
+                    latest,
+                    "PRICE_FX" if new_price and new_fx else "FX" if new_fx else "PRICE",
+                )
+            if latest.terms != s.terms:
+                raise DemoPreflightError("Conditions financières modifiées")
             recheck = self.risk.recheck(
                 key,
                 *self._args(p, latest),
@@ -665,13 +944,11 @@ class Desk:
                 size=t.size,
                 revision=p.revision,
             )
-            if (
-                not recheck.ok
-                or recheck.profile_version != t.profile_version
-                or recheck.risk != t.risk
-                or recheck.net != t.net
-            ):
+            if not recheck.ok:
+                raise DemoPreflightError(" · ".join(recheck.reasons))
+            if replace(recheck, as_of=t.as_of, budget=t.budget) != t:
                 raise DemoPreflightError("Révision financière refusée")
+            measure("dernier contrôle", latest)
             self.log.append(
                 self.scope,
                 at,
@@ -680,9 +957,20 @@ class Desk:
                 key,
                 quote=latest.price,
                 ticket=recheck,
+                fx_offer=latest.fx_offer,
+                retry_of=retry_of,
+                timings=steps,
             )
             self.archived[p.epic, p.revision] = recheck
             sent = True
+
+        def check_market(contract, market):
+            measure("compte et contrat")
+            validated(contract, p, s)
+            if market.min_stop.unit != "POINTS" or market.min_stop.value > min(
+                s.terms.min_stop, s.terms.min_limit
+            ):
+                raise DemoPreflightError("Distances IG modifiées")
 
         try:
             if mode == Mode.SIM:
@@ -698,17 +986,11 @@ class Desk:
                 with self.broker() as broker:
                     if broker.environment is not IGEnvironment.DEMO:
                         raise DemoPreflightError("Compte hors DÉMO")
-                    exact = broker.for_manual_cfd(
-                        p.epic, currency=s.currency, account_currency=s.account.currency
-                    )
-                    validated(exact.cfd_contract, p, s)
-                    market = exact.market(p.epic)
-                    if market.min_stop.unit != "POINTS" or market.min_stop.value > min(
-                        s.terms.min_stop, s.terms.min_limit
-                    ):
-                        raise DemoPreflightError("Distances IG modifiées")
                     self._verify_inventory(broker)
-                    exact.open_position(
+                    measure("inventaire")
+                    ref = broker.open_session_position(
+                        account_currency=s.account.currency,
+                        check_market=check_market,
                         epic=p.epic,
                         expiry=p.expiry,
                         currency=s.currency,
@@ -720,20 +1002,32 @@ class Desk:
                         before_send=final,
                         fixed_levels=(p.stop, p.target),
                     )
+                    measure("retour")
+                    if not sent or ref != key:
+                        sent = True
+                        raise ValueError("Référence de transmission divergente")
                     confirm = broker.confirmation(key)
+                    measure("confirmation")
+                    if confirm.deal_reference != key:
+                        raise ValueError("Référence de confirmation divergente")
                     if confirm.deal_status == "REJECTED":
+                        if confirm.affected_deals or any(
+                            row.deal_reference == key for row in broker.positions()
+                        ):
+                            raise ValueError("Rejet contradictoire")
                         self.risk.release(key, self.clock())
                         self.pending.pop(key, None)
-                        self.log.append(self.scope, self.clock(), "rejeté", p, key)
+                        self.log.append(
+                            self.scope,
+                            self.clock(),
+                            "rejeté",
+                            p,
+                            key,
+                            timings=steps,
+                        )
                         w.stop("Rejet du courtier · nouvelle décision requise")
                     else:
-                        if (
-                            confirm.deal_status != "ACCEPTED"
-                            or confirm.epic != p.epic
-                            or confirm.direction != OrderDirection(p.direction)
-                            or confirm.size != t.size
-                            or not confirm.deal_id
-                        ):
+                        if not _attested_opening(confirm, key, p, t.size):
                             raise ValueError("Confirmation ambiguë")
                         self.log.append(
                             self.scope,
@@ -745,29 +1039,73 @@ class Desk:
                         )
                         positions = broker.positions()
                         match = [v for v in positions if v.deal_id == confirm.deal_id]
-                        if len(match) != 1 or not self._adopt(key, match[0]):
+                        if (
+                            len(match) != 1
+                            or (confirm.level is not None and confirm.level != match[0].level)
+                            or not self._adopt(key, match[0])
+                        ):
                             raise ValueError("Protection à rapprocher")
+                        measure("protection")
                         self.positions, self.orders = positions, broker.working_orders()
                         self.inventory = self._signature(self.positions, self.orders)
                         self.reason = f"{len(positions)} position(s) · protections relues"
                         w.stop("Position relue · protections confirmées")
-                        self.log.append(self.scope, self.clock(), "exécuté", p, key)
+                        self.log.append(
+                            self.scope,
+                            self.clock(),
+                            "exécuté",
+                            p,
+                            key,
+                            timings=steps,
+                        )
         except Exception as exc:
             if sent:
                 self.ready = False
                 self.reason = "Issue incertaine · rapprochement requis"
                 self.risk.uncertain(key, self.clock())
                 self.log.append(
-                    self.scope, self.clock(), "incertain", p, key, error=type(exc).__name__
+                    self.scope,
+                    self.clock(),
+                    "incertain",
+                    p,
+                    key,
+                    error=type(exc).__name__,
+                    timings=steps,
                 )
                 w.stop(self.reason)
+                if self.mode in (Mode.AUTO, Mode.MANUAL):
+                    self.deactivate(self.reason, keep_protection=True)
             else:
-                self.risk.release(key, self.clock())
+                reason = str(exc) if isinstance(exc, DemoPreflightError) else type(exc).__name__
+                renewed = (
+                    isinstance(exc, _NewQuote)
+                    and not retry_of
+                    and mode in (Mode.AUTO, Mode.MANUAL)
+                    and self.risk.abandon_quote(key, self.clock(), exc.cause)
+                )
+                if not renewed:
+                    self.risk.release(key, self.clock())
+                    if retry_of and isinstance(exc, _NewQuote):
+                        reason += " · réévaluation déjà effectuée"
                 self.pending.pop(key, None)
                 self.log.append(
-                    self.scope, self.clock(), "abandonné", p, key, error=type(exc).__name__
+                    self.scope,
+                    self.clock(),
+                    "abandonné",
+                    p,
+                    key,
+                    error=type(exc).__name__,
+                    reason=reason,
+                    timings=steps,
+                    renewable=renewed,
                 )
-                w.reset(self.clock(), "Contrôle final refusé · " + type(exc).__name__, suspend=True)
+                if self.watches.get(p.epic) is not w:
+                    return self.cards.get(p.epic)
+                if renewed:
+                    self._retry_links[identity] = key
+                    return self._renew(w, exc.snapshot, reason, s.price)
+                if not w.suspended:
+                    w.reset(self.clock(), "Contrôle final refusé · " + reason, suspend=True)
         return self._show(w, s.price, ticket=t)
 
     def _record_fill(self, key, data, opening, event, at, price, qty, fee, net=None):
@@ -848,8 +1186,23 @@ class Desk:
         )
         link = digest(pos.deal_id)
         now = self.clock()
+        planned = data.get("planned")
+        if isinstance(planned, dict):
+            planned = _ticket_copy(planned)
+        bound = p.entry
+        if planned and planned.max_entry is not None:
+            bound = (min if p.direction == "BUY" else max)(bound, planned.max_entry)
         if not data.get("link"):
-            self.risk.fill(key, link, pos.size, now, protected=protected, price=pos.level)
+            actual = _execution_risk(data, p, pos)
+            self.risk.fill(
+                key,
+                link,
+                pos.size,
+                now,
+                protected=protected,
+                price=pos.level,
+                execution_risk=actual,
+            )
             self.log.append(
                 self.scope,
                 now,
@@ -859,7 +1212,16 @@ class Desk:
                 unique=("position", key),
                 price=pos.level,
                 size=pos.size,
+                stop=pos.stop_level,
+                target=pos.limit_level,
+                estimated_risk=data["risk"],
+                execution_risk=actual,
+                fx=data["fx"],
+                bound=bound,
+                difference=pos.level - D(data["entry"]),
             )
+            if actual is not None:
+                data["risk"] = actual
             self._record_fill(key, data, True, link, now, pos.level, pos.size, None)
             self._health(p, "opened")
         if (
@@ -877,6 +1239,7 @@ class Desk:
                 link=link,
                 protected=protected,
                 entry=pos.level,
+                risk=data["risk"],
                 stop=pos.stop_level,
                 target=pos.limit_level,
             )
@@ -888,7 +1251,7 @@ class Desk:
             target=pos.limit_level,
         )
         data.setdefault("opened", now.isoformat())
-        outside = pos.level > p.entry if p.direction == "BUY" else pos.level < p.entry
+        outside = pos.level > bound if p.direction == "BUY" else pos.level < bound
         if outside:
             self.log.append(
                 self.scope,
@@ -898,7 +1261,7 @@ class Desk:
                 key,
                 unique=("hors borne", key),
                 price=pos.level,
-                bound=p.entry,
+                bound=bound,
                 reason="Prix hors borne · vérifier la position et les protections",
             )
         return protected and not outside
@@ -931,8 +1294,115 @@ class Desk:
         self.processed.add(event_id)
         self._record_fill(key, d, False, event_id, at, price, quantity, fee, net)
         if d["left"] == 0:
-            self.log.append(self.scope, at, "soldé", p, key)
-            self.pending.pop(key)
+            self._finish(key, p, at)
+        return True
+
+    def _finish(self, key, p, at):
+        reason = "Clôture rapprochée"
+        self.log.append(self.scope, at, "soldé", p, key, unique=("soldé", key), reason=reason)
+        self.pending.pop(key)
+        watch = self.watches.get(p.epic)
+        if watch and watch.plan.revision == p.revision:
+            watch.stop(reason)
+            card = self.cards.get(p.epic)
+            if card and card.plan.revision == p.revision:
+                self.cards[p.epic] = replace(card, reason=reason, ended=True, approval="")
+
+    def _finish_interrupted(self, key, d):
+        """A committed final fill may precede both the health event and the closing marker."""
+        order = self.risk.commitment(key)
+        if (
+            not order
+            or order.scope != self.scope
+            or order.state != "CLOSED"
+            or order.filled != order.closed
+            or order.closed != D(d["size"])
+            or "last_exit" not in d
+        ):
+            return False
+        at, last = d["last_exit"]
+        self._record_fill(
+            key,
+            d,
+            False,
+            last["event_id"],
+            at,
+            D(last["price"]),
+            D(last["quantity"]),
+            D(last["fee"]) if last["fee"] is not None else None,
+            D(last["net"]),
+        )
+        self._finish(key, _restore(d["definition"]), at)
+        return True
+
+    def _recover_closed(self, key, d, p, confirmation, records):
+        """A confirmed position closed before its first read. Require exact complete fills."""
+        link = digest(confirmation.deal_id)
+        rows = [r for r in records.rows if digest(r.reference) == link]
+        order = self.risk.commitment(key)
+        if (
+            not order
+            or order.scope != self.scope
+            or order.state not in ("UNKNOWN", "SENT", "OPEN")
+            or order.size != D(d["size"])
+            or order.idea != p.plan_id
+            or not rows
+            or records.truncated
+            or confirmation.level is None
+        ):
+            return False
+        opened = rows[0].opened_at_utc
+        if (
+            not opened
+            or opened < datetime.fromisoformat(order.created).replace(microsecond=0)
+            or any(
+                not r.signed_size
+                or (r.signed_size > 0) != (p.direction == "BUY")
+                or r.currency != self.account.currency
+                or r.entry != confirmation.level
+                or r.exit is None
+                or r.realized_pnl is None
+                or r.opened_at_utc != opened
+                or r.closed_at_utc < opened
+                for r in rows
+            )
+            or sum(abs(r.signed_size) for r in rows) != order.size
+        ):
+            return False
+        if order.filled:
+            if order.filled != order.size or order.entry != confirmation.level:
+                return False
+            actual = order.risk
+        else:
+            actual = _execution_risk(d, p, confirmation)
+            self.risk.fill(
+                key,
+                link,
+                order.size,
+                opened,
+                protected=False,
+                price=confirmation.level,
+                execution_risk=actual,
+            )
+        recovered = dict(
+            link=link,
+            entry=confirmation.level,
+            opened=opened.isoformat(),
+            risk=actual if actual is not None else d["risk"],
+            protected=False,
+            reason="Ouverture et clôture attestées par l’historique",
+        )
+        d.update(recovered)
+        self._record_fill(key, d, True, link, opened, confirmation.level, order.size, None)
+        self.log.append(
+            self.scope,
+            self.clock(),
+            "exécution retrouvée",
+            p,
+            key,
+            unique=("exécution retrouvée", key),
+            **recovered,
+        )
         return True
 
     @staticmethod
@@ -968,6 +1438,70 @@ class Desk:
         missing = []
         for key, d in list(self.pending.items()):
             match = [v for v in positions if v.deal_reference == key]
+            records = None
+            if not match and d.get("link") and D(d.get("left", d["size"])) == 0:
+                if not self._finish_interrupted(key, d):
+                    missing.append(key)
+                continue
+            if not d.get("link"):
+                # Lost acknowledgement or delayed confirmation. A matching market
+                # alone cannot establish that the account owns this execution.
+                p = _restore(d["definition"])
+                try:
+                    confirmation = broker.confirmation(key)
+                except Exception as exc:
+                    self.log.append(
+                        self.scope,
+                        self.clock(),
+                        "confirmation en attente",
+                        p,
+                        key,
+                        unique=("confirmation en attente", key, type(exc).__name__),
+                        error=type(exc).__name__,
+                    )
+                    missing.append(key)
+                    continue
+                if (
+                    confirmation.deal_reference == key
+                    and confirmation.deal_status == "REJECTED"
+                    and not confirmation.affected_deals
+                    and not match
+                ):
+                    self.risk.release(key, self.clock())
+                    self.log.append(self.scope, self.clock(), "rejeté", p, key, reconciled=True)
+                    self.pending.pop(key)
+                    continue
+                if not _attested_opening(confirmation, key, p, D(d["size"])):
+                    missing.append(key)
+                    continue
+                if not match:
+                    now = self.clock()
+                    records = broker.closed_trades(
+                        starts_at_utc=now - timedelta(days=7),
+                        ends_at_utc=now,
+                        currency=self.account.currency,
+                        position_fills=True,
+                    )
+                    if not self._recover_closed(key, d, p, confirmation, records):
+                        missing.append(key)
+                        continue
+                elif (
+                    len(match) != 1
+                    or confirmation.deal_id != match[0].deal_id
+                    or confirmation.level is not None
+                    and confirmation.level != match[0].level
+                ):
+                    missing.append(key)
+                    continue
+                self.log.append(
+                    self.scope,
+                    self.clock(),
+                    "confirmation rapprochée",
+                    p,
+                    key,
+                    unique=("confirmation rapprochée", key),
+                    link=digest(confirmation.deal_id),
+                )
             if len(match) == 1 and self._adopt(key, match[0]):
                 continue
             if d.get("link") and (
@@ -975,7 +1509,7 @@ class Desk:
             ):
                 reduced = D(d.get("left", d["size"])) - (match[0].size if match else D(0))
                 now = self.clock()
-                records = broker.closed_trades(
+                records = records or broker.closed_trades(
                     starts_at_utc=now - timedelta(days=7),
                     ends_at_utc=now,
                     currency=self.account.currency,

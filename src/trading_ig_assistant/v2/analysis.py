@@ -54,6 +54,17 @@ class Plan:
     zone_id: str = ""
     event_key: str = ""
     event_at_utc: str = ""
+    scenario_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    market: str
+    epic: str
+    operation: str
+    active_revision: str
+    revision: str
+    until: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +98,7 @@ class AnalysisResult:
     packet: dict
     response: dict
     links: tuple[tuple[str, str], ...] = ()
+    reviews: tuple[Review, ...] = ()
 
     def plan_rejection(self, market: str) -> str:
         """Premier refus de plan du marché, distinct d'un avis secondaire rejeté."""
@@ -282,7 +294,7 @@ def plan_blocker(h: dict, as_of: datetime) -> str:
     return ""
 
 
-def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received):
+def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received, *, selected=""):
     h = row["session"]
     market = row["market"]
     quote = h["quote"]
@@ -334,7 +346,8 @@ def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received):
         "sens de l’invalidation",
     )
     entry, stop, target = (_price(raw[k]) for k in ("entry", "stop", "target"))
-    _require({entry, stop, target} <= prices, "prix sans preuve")
+    # Seule une borne recalculée par structures.unpack peut être absente des OHLC.
+    _require({stop, target} <= prices and (selected or entry in prices), "prix sans preuve")
     scenario = raw["scenario"]
     reversal = scenario in {"rebound", "pullback", "reversal", "range"}
     role = "resistance" if buy != reversal else "support"
@@ -386,6 +399,7 @@ def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received):
     }
     if scenario == "breakout":
         _require(set(kinds) <= {"TOUCH", "CLOSE"}, "séquence de cassure")
+        _require(kinds[-1] == "CLOSE", "contact seul · alerte informative, clôture M5 requise")
         last_close = _price(h["bars"]["M5"][-1][1].split()[-1])
         _require(max(sign * current, sign * last_close) <= sign * trigger, "cassure déjà passée")
     else:
@@ -409,7 +423,12 @@ def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received):
         utc(raw[k])
         for k in ("valid_from", "expires_at", "advice_until", "thesis_until", "review_at")
     )
-    minimum = max((s.count for s in steps if s.kind == "CLOSE"), default=0)
+    minimum = sum(s.count for s in steps if s.kind == "CLOSE" and not s.group)
+    minimum += sum(
+        max(s.count for s in steps if s.group == g and s.kind == "CLOSE")
+        for g in groups
+        if any(s.group == g and s.kind == "CLOSE" for s in steps)
+    )
     event = sources[steps[0].event_id] if scenario == "event" else {}
     earliest = max(valid, received, utc(event["scheduled_at_utc"]) if event else received)
     _require(
@@ -450,6 +469,7 @@ def _plan(raw, row, refs, observations, dossier_id, revision, as_of, received):
         zone_id,
         event.get("event_key", steps[0].event_id),
         event.get("scheduled_at_utc", ""),
+        selected,
     )
 
 
@@ -543,6 +563,32 @@ def _reason(exc):
     return "format ou date"
 
 
+def _review(row, source, spec, obs, revision, received):
+    active = source.get("previous", {}).get("active_plan")
+    instruction = row.get("manage")
+    if not active:
+        _require(instruction is None, "aucun plan actif à réviser")
+        return None
+    _require(instruction is not None, "gestion du plan actif manquante")
+    _fields(instruction, spec["manage"])
+    action = obs.get("action")
+    _require(action and active["revision"] == instruction["revision"], "révision active inconnue")
+    op = instruction["operation"]
+    _require(
+        (op == "REPLACE") == (action.value == "WATCH") == (row.get("plan") is not None),
+        "gestion incompatible avec l’action",
+    )
+    _require(received < utc(active["until"]), "révision active expirée")
+    return Review(
+        row["market"],
+        row["epic"],
+        op,
+        active["revision"],
+        revision,
+        min(utc(active["until"]), action.expires_at),
+    )
+
+
 def parse_response(packet: dict, response: dict, *, received_at: datetime, links=None):
     """Accepte l'enveloppe Responses ou le JSON déjà extrait par le transport épinglé."""
     from trading_ig_assistant.adapters.openai_market_context import (
@@ -551,14 +597,16 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
         OpenAIHttpResponse,
         _parse_response,
     )
-    from trading_ig_assistant.v2.analysis_packet import VERSION, private_data, schema
+    from trading_ig_assistant.v2.analysis_packet import LEGACY, VERSION, private_data, schema
+    from trading_ig_assistant.v2.structures import catalogue, unpack
 
     dossier = packet["dossier"]
     rows = {r["market"]: r for r in dossier["markets"]}
-    spec = schema(tuple(rows))["properties"]
+    selection = packet.get("prompt_version") == VERSION
+    spec = schema(tuple(rows), selection_only=selection)["properties"]
     dossier_id = packet["dossier_id"]
     as_of = utc(dossier["as_of_utc"])
-    accepted, plans, errors = [], [], []
+    accepted, plans, errors, reviews = [], [], [], []
     cached = (
         utc(dossier["reused_research_at_utc"]) if dossier.get("reused_research_at_utc") else None
     )
@@ -571,7 +619,7 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
             "chronologie incohérente",
         )
         _require(
-            dossier_id == packet_digest(packet) and packet["prompt_version"] == VERSION,
+            dossier_id == packet_digest(packet) and packet["prompt_version"] in (VERSION, LEGACY),
             "dossier altéré",
         )
         for key, link in (links or {}).items():
@@ -669,7 +717,7 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
             _require((h["epic"], h["expiry"]) == (row["epic"], row["expiry"]), "EPIC ou échéance")
             local = {r["source_id"] for r in source["events"]}
             refs = (
-                {z["id"]: z for z in h["levels"]},
+                catalogue(h) if selection else {z["id"]: z for z in h["levels"]},
                 {bar[0]: bar[1] for group in h["bars"].values() for bar in group},
                 {k: v for k, v in sources.items() if k in local or k.startswith("web_")},
             )
@@ -714,6 +762,9 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
                     revision,
                     epic,
                 )
+            review = (
+                _review(row, source, row_spec, obs, revision, received_at) if selection else None
+            )
             idea = row.get("plan")
             if idea is not None:
                 _require(
@@ -721,11 +772,33 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
                     "suspension à clarifier",
                 )
                 _fields(idea, row_spec["plan"])
+                selected = ""
+                if selection:
+                    _require(
+                        row.keys() == row_spec.keys() and response.keys() == spec.keys(),
+                        "sélection incomplète",
+                    )
+                    selected = idea["idea_id"]
+                    _references(idea["evidence"], refs[1], refs[0], refs[2])
+                    idea = unpack(h, idea, obs, as_of)
+
                 plans.append(
-                    _plan(idea, source, refs, obs, dossier_id, revision, as_of, received_at)
+                    _plan(
+                        idea,
+                        source,
+                        refs,
+                        obs,
+                        dossier_id,
+                        revision,
+                        as_of,
+                        received_at,
+                        selected=selected,
+                    )
                 )
             elif "action" in obs and obs["action"].value == "WATCH":
                 errors.append(f"{key} · ticket absent")
+            if review:
+                reviews.append(review)
         except _INVALID as exc:
             errors.append(f"{key} · {_reason(exc)}")
     if not response["markets"] and not accepted:
@@ -740,4 +813,5 @@ def parse_response(packet: dict, response: dict, *, received_at: datetime, links
         packet,
         response,
         tuple(links.items()),
+        tuple(reviews),
     )
